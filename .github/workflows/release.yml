@@ -142,7 +142,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum -c SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes *.tgz images.json SHA256SUMS
+          version="${GITHUB_REF_NAME#v}"
+          cat > notes.md <<'END'
+          Run your first app locally with Node.js 22+, Docker Compose 2.33.1+, Bash and OpenSSL.
+
+          ```sh
+          npm install -g https://github.com/RootCX/goverun/releases/download/vVERSION/goverun-cli-VERSION.tgz
+          goverun init tasks
+          ```
+
+          To deploy an existing HTTP server, run `goverun deploy` in the directory containing its Dockerfile.
+
+          [Getting started](https://github.com/RootCX/goverun/tree/vVERSION#getting-started) · [Kubernetes](https://github.com/RootCX/goverun/blob/vVERSION/deploy/onprem/README.md)
+
+          The CLI bundles all three Helm charts. `images.json` pins the Linux AMD64 and ARM64 images by digest. Verify the downloads with `sha256sum -c SHA256SUMS`.
+          END
+          sed -i "s/VERSION/$version/g" notes.md
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Goverun $version" --notes-file notes.md *.tgz images.json SHA256SUMS
   npm:
     needs: release
     if: vars.GOVERUN_NPM_OIDC == 'true'

@@ -37,5 +37,13 @@ goverun stop
 goverun up
 (cd tasks && goverun deploy) | sed 's/#.*/#redacted/'
 export NODE_PATH="$repo/tests/web/node_modules" GOVERUN_CLI="$(command -v goverun)"
+cp -R "$repo/tests/web/fixture" probe
+(cd probe && goverun deploy) | sed 's/#.*/#redacted/'
+export COMPOSE_PROJECT_NAME="$GOVERUN_PROJECT"
+export COMPOSE_FILE="$state/bin/lib/node_modules/goverun/runtime/compose.yaml"
+for file in "$GOVERUN_HOME"/.goverun/*/app.yaml; do COMPOSE_FILE+=":$file"; done
+docker compose exec -T web-probe python3 - < "$repo/tests/web/isolation.py"
+node "$repo/tests/web/transport.cjs"
+node "$repo/tests/web/load.cjs"
 node "$repo/tests/web/browser.cjs"
 goverun audit portal >/dev/null

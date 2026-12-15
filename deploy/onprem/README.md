@@ -1,8 +1,8 @@
 # Deploy Goverun on Kubernetes
 
-Run one tenant per namespace. Each app has its own Kubernetes Deployment. Its users share a pod and a database connection pool. Add replicas for availability as needed.
+Run one tenant per namespace. Each app has its own Kubernetes Deployment. Users share the app’s pods and connection pools. Add replicas for availability as needed.
 
-[Try Docker Compose](../../README.md#getting-started) · [Test on kind](#test-on-kind) · [Install a tenant](#install-a-tenant) · [Deploy an app](#deploy-an-app) · [Back up and restore](#back-up-and-restore)
+[Try Docker Compose](../../README.md#getting-started) · [Test on kind](#test-on-kind) · [Install a tenant](#install-a-tenant) · [Deploy an app](#deploy-an-app) · [Operations](#operations)
 
 ```mermaid
 flowchart LR
@@ -21,181 +21,120 @@ flowchart LR
 | Base | One pod with persistent storage | One instance | Cold snapshot of both volumes |
 | Replicated | Two pods with ephemeral workspaces | Three CloudNativePG instances on separate nodes | Online logical snapshot |
 
-Both profiles use PgBouncer, pg_cron and pgmq. The CLI, Helm releases and some API paths keep their `rootcx` names.
+Both profiles use PgBouncer, pg_cron and pgmq.
 
-## Test on kind
+## Deploy an app
 
-Run either suite from the repository root with a local Docker socket, kind, Helm, kubectl compatible with Kubernetes 1.36, Rust, Python 3.11+, Node.js, npm, curl and OpenSSL 3. Use a fresh output path for each run.
+Your platform team provides a Goverun URL and an approved image digest. Set `DIGEST` to the 64 hex characters after `sha256:` and sign in with your company account. You only need the [CLI](../../README.md#getting-started) and the `admin:workloads.deploy:portal` permission. You can leave kubectl and the cluster credentials with the platform team.
 
-```bash
-out=$(mktemp -d)
-bash deploy/onprem/qualify-local.sh "$out/base.json"
-bash deploy/onprem/qualify-enterprise.sh "$out/replicated"
+```sh
+goverun login --server https://core.example.com
+goverun deploy --server https://core.example.com --app portal \
+  --image "registry.example.com/portal@sha256:$DIGEST" --wait
 ```
 
-Each suite builds images, creates a disposable cluster, deploys two tenants, tests recovery and deletes the cluster. The base suite saves its report and Helm packages. The replicated suite uses synthetic accounts, a local OIDC provider, Traefik, Chromium, a deterministic agent and three ORMs. It tests a five-minute web load, 280 concurrent requests to one Core, loss of a Core pod, an app pod and the PostgreSQL primary, and a restore into a fresh namespace.
+The CLI sends the digest and a request ID. The operator controls the image repository, data contract and permissions. Grant `app:portal:invoke` separately to people who use the app.
 
-Verify the replicated report offline. Runs longer than ten minutes also renew sessions halfway through. For a 15-minute run, set `GOVERUN_SOAK_SECONDS=900` before running the suite and replace `300` with `900` below.
-
-```bash
-(cd "$out/replicated" && shasum -a 256 -c SHA256SUMS)
-python3 -B deploy/onprem/tests/enterprise/verify_results.py "$out/replicated" 300
-```
-
-A single host can exercise failover paths. Test site loss and capacity on your own infrastructure.
+Run `goverun status ID --server https://core.example.com --app portal` to check a deployment. For CI, supply a short-lived access token through `GOVERUN_TOKEN` or `--token-file`. Reuse `--request-id UUID` to retry the same request.
 
 ## Install a tenant
 
-Choose a cluster with a CNI that enforces NetworkPolicies and a StorageClass for persistent ReadWriteOnce volumes. The replicated profile requires at least three worker nodes and [CloudNativePG](https://cloudnative-pg.io/docs/1.29/installation_upgrade/). The local suite uses version 1.29.3.
-
-Core holds superuser privileges in the tenant’s dedicated database. Restrict changes to pods, images, Secrets, labels and NetworkPolicies to platform administrators. Workloads receive neither a kubeconfig nor a ServiceAccount token. Review code that handles user data. An app can keep data in memory across requests. Row policies apply to managed tables. External stores and app caches need separate controls.
-
-### Build the operator CLI and images
-
-Run these commands from the repository root in Bash. Choose a registry and a unique image tag. Configure your cluster to pull from that registry.
-
-```bash
-cargo build --locked -p rootcx-cli --bin rootcx
-helm package deploy/onprem/chart deploy/onprem/workload deploy/onprem/database
-registry=registry.example.org/goverun
-tag=$(git rev-parse HEAD)
-docker build -t "$registry/core:$tag" .
-docker build -t "$registry/connector:$tag" deploy/onprem/connector
-docker push "$registry/core:$tag"
-docker push "$registry/connector:$tag"
-```
-
-Save the digests from the registry. Pin images by digest in your values files. Reserve `localImages` for development.
-
-### Select the cluster
-
-Set the kubeconfig, context and tenant namespace explicitly. The CLI uses Python 3, Helm and kubectl.
+Start with the base profile on a cluster that enforces NetworkPolicies and provisions ReadWriteOnce volumes. On the operator’s machine, install the [CLI](../../README.md#getting-started), Helm, kubectl, Python 3.11+ and OpenSSL 3.
 
 ```bash
 conf=/secure/kubeconfig
 ctx=onprem
 ns=tenant-a
-k=(kubectl --kubeconfig "$conf" --context "$ctx" -n "$ns")
-h=(helm --kubeconfig "$conf" --kube-context "$ctx" -n "$ns")
-op=(./target/debug/rootcx onprem --kubeconfig "$conf" --context "$ctx" --namespace "$ns")
-"${k[@]}" create namespace "$ns"
-"${k[@]}" label namespace "$ns" pod-security.kubernetes.io/enforce=restricted
+tenant=(--kubeconfig "$conf" --context "$ctx" --namespace "$ns")
+goverun operator bootstrap "${tenant[@]}" --pki /secure/tenant-a --app portal
 ```
 
-### Prepare credentials
+This creates a restricted namespace, database credentials and certificates for Core, PostgreSQL and `portal`. Back up the private CA directory outside the cluster. Use a different directory for each tenant.
 
-Use a separate certificate authority (CA) per tenant. Keep its private key in your PKI. Use PEM files with `ca.crt`, `tls.crt` and `tls.key` for TLS Secrets unless specified below. In DNS names and Secret names, replace underscores in app IDs with hyphens.
+### Connect your identity provider
 
-| Secret | Contents |
-| --- | --- |
-| `database` | `password` with 32 random bytes encoded as hex. For CloudNativePG, use type `kubernetes.io/basic-auth` and add `username=rootcx`. |
-| `core-keys` | `master` with 32 random bytes encoded as hex for the vault. Generate an independent `jwt` secret of at least 32 bytes. |
-| `rootcx-pool-users` | An empty `users` key. The CLI populates SQL identities and reloads PgBouncer. |
-| `postgres-tls` | Base profile only. Server certificate with SAN `postgres.<namespace>.svc`. CloudNativePG manages its own certificate and `pg-ca`. |
-| `gateway` | Server certificate with SAN `gateway.rootcx.internal`. |
-| `ingress-client` | `ca.crt` and `client.p12`. Package the client certificate and key with an empty PKCS#12 password. Use SAN `core-ingress.workload.invalid`. |
-| `rx-<app>-tls` | Create before deploying each app. Use both client and server purposes, CN `pool_<appId>` with the original ID, and SAN `pool-<app>.workload.invalid`. |
+Register `https://core.example.com/api/v1/auth/oidc/callback` with your OIDC provider. Put the following keys in a private env file and limit the first sign-in to the designated administrator.
 
-Prepare the following files in a private directory outside the repository. Write secret values without trailing newlines. Choose `base` or `replicated` and keep the same shell for the rest of the install.
+```dotenv
+ROOTCX_OIDC_ISSUER=https://id.example.com
+ROOTCX_OIDC_CLIENT_ID=goverun
+ROOTCX_OIDC_CLIENT_SECRET=replace-with-your-client-secret
+ROOTCX_PUBLIC_URL=https://core.example.com
+```
 
 ```bash
-profile=replicated
-(
-  set -eu
-  umask 077
-  cd /secure/tenant-a
-  if [[ "$profile" == replicated ]]; then
-    "${k[@]}" create secret generic database --type=kubernetes.io/basic-auth \
-      --from-literal=username=rootcx --from-file=password=pg-password
-  else
-    "${k[@]}" create secret generic database --from-file=password=pg-password
-    "${k[@]}" create secret generic postgres-tls --from-file=ca.crt \
-      --from-file=tls.crt=postgres-tls.crt --from-file=tls.key=postgres-tls.key
-  fi
-  "${k[@]}" create secret generic core-keys --from-file=master --from-file=jwt
-  "${k[@]}" create secret generic rootcx-pool-users --from-literal=users=
-  "${k[@]}" create secret generic gateway --from-file=ca.crt \
-    --from-file=tls.crt=gateway.crt --from-file=tls.key=gateway.key
-  openssl pkcs12 -export -in ingress-client.crt -inkey ingress-client.key -passout pass: -out client.p12
-  "${k[@]}" create secret generic ingress-client --from-file=ca.crt --from-file=client.p12
-)
+k=(kubectl --kubeconfig "$conf" --context "$ctx" -n "$ns")
+"${k[@]}" create secret generic goverun-identity --from-env-file=/secure/tenant-a.env
 ```
 
-Protect the PKCS#12 file like a private key. Remove local credential copies according to your PKI policy.
-
-### Configure Helm
-
-Create `tenant.yaml` from the [tenant values](./chart/values.yaml). Replace both digests and choose a StorageClass. To enable app calls to Core, [prepare the second CA](#call-core-from-an-app) before installation.
+Save the following as `tenant.yaml`. Replace the example address with your identity provider’s HTTPS addresses and match the labels to your ingress controller. See [all chart values](./chart/values.yaml).
 
 ```yaml
-coreImage: registry.example.org/goverun/core@sha256:<core-digest>
-connectorImage: registry.example.org/goverun/connector@sha256:<connector-digest>
-storageClass: persistent
-coreStorage: 4Gi
-postgresStorage: 50Gi
+delivery: true
+identitySecret: goverun-identity
+coreHttpsCidrs: ["192.0.2.1/32"]
+ingressPeer:
+  namespaceLabels: {kubernetes.io/metadata.name: ingress-system}
+  podLabels: {app.kubernetes.io/component: controller}
+webIngress:
+  domain: apps.example.com
+  className: ingress
+  tlsSecret: wildcard-apps
+  namespaceLabels: {kubernetes.io/metadata.name: ingress-system}
+  podLabels: {app.kubernetes.io/component: controller}
 ```
 
-For the **base profile**, continue to [start Core](#start-core).
+Provide wildcard DNS and the `wildcard-apps` TLS Secret for `*.apps.example.com`. Route `https://core.example.com` to `service/core` on port `9100` through your HTTPS ingress. The chart routes browser traffic to port `9101`. Preserve `Host`, `Origin`, streaming responses and WebSocket upgrades.
 
-For the **replicated profile**, add `cloudNativePG: true` and `replicatedCore: true` to `tenant.yaml`. Store business files in PostgreSQL. Mount the same trusted agent adapter on both replicas.
+```bash
+goverun operator bootstrap "${tenant[@]}" --pki /secure/tenant-a --app portal \
+  --install --values tenant.yaml
+```
 
-Create `database.yaml` from the [database values](./database/values.yaml). Use a PostgreSQL 16 image with pg_cron, pgmq and pgaudit, a version tag and a digest. Replace the example addresses with the exact Kubernetes API Service and endpoint IPs as `/32` or `/128` networks.
+The CLI installs the bundled Helm chart with versioned images pinned by digest. For GitOps, download the [Helm archives](https://github.com/RootCX/goverun/releases/latest) and supply the same values and Secrets. Keep the release name `goverun`.
+
+### Approve an image
+
+Use a private directory on the operator’s machine. Set `DIGEST` to the 64 hex characters from your registry. For an HTTP service listening on port `8080`, `portal/workload.json` is the only file you need. Replace the digest with the image you reviewed.
+
+```bash
+mkdir -p portal
+printf '{"image":"registry.example.com/portal@sha256:%s"}\n' "$DIGEST" > portal/workload.json
+op=(goverun operator "${tenant[@]}")
+token=$(goverun login --server https://core.example.com)
+"${op[@]}" sync ./portal --token-file "$token" --watch
+```
+
+Run the watcher under operator control. It checks every ten seconds and reads the installer’s token for each deployment. Renew the short-lived token before it expires. For a single reconciliation, omit `--watch`. To install directly as an operator, use `deploy` in place of `sync` and omit `--watch`.
+
+The employee can now [deploy the app](#deploy-an-app). Core queues a request for up to 15 minutes or until the employee’s token expires. The operator checks current permissions and the approved digest before applying it. A request can’t grant SQL access or change the pod spec. For browser access, authenticated clients call `POST /api/v1/apps/portal/web-session` and open the returned link within 90 seconds.
+
+## Operations
+
+Core administers a dedicated database. Restrict changes to pods, images, Secrets, labels and policies to platform administrators. App pods receive no Kubernetes credentials. Review app code that handles user data. Shared memory, caches and external stores need their own controls.
+
+<details>
+<summary>Replicate Core and PostgreSQL</summary>
+
+Use three worker nodes and [CloudNativePG](https://cloudnative-pg.io/docs/1.29/installation_upgrade/). Choose this profile before the initial bootstrap. Pass `--database-values database.yaml` to both bootstrap commands. The installer deploys `goverun-db` first, waits for PostgreSQL, then enables two Core replicas. Store business files in PostgreSQL.
+
+Use a PostgreSQL 16 image with pg_cron, pgmq and pgaudit. Replace the example addresses with the exact Kubernetes API Service and endpoint IPs as `/32` or `/128` networks. See [database values](./database/values.yaml).
 
 ```yaml
-image: registry.example.org/goverun/postgresql:16.13@sha256:<postgres-digest>
+image: registry.example.org/postgresql:16.13@sha256:<postgres-digest>
 storage: 50Gi
 storageClass: persistent
 apiCidrs: ["192.0.2.1/32", "192.0.2.2/32"]
 ```
 
-```bash
-"${h[@]}" install goverun-db ./goverun-database-0.1.0.tgz -f database.yaml
-"${k[@]}" wait --for=condition=Ready cluster.postgresql.cnpg.io/pg --timeout=10m
-```
+Writes wait for at least one synchronous replica.
 
-The database waits for at least one synchronous replica to confirm each write. Writes can stall when the cluster loses quorum.
+</details>
 
-### Start Core
+<details>
+<summary>Grant access to PostgreSQL tables</summary>
 
-```bash
-"${h[@]}" install rootcx ./rootcx-tenant-0.2.0.tgz -f tenant.yaml --wait --timeout 5m
-"${k[@]}" rollout status deployment/core
-```
-
-Configure your identity provider before opening traffic. For OIDC, create a `rootcx-identity` Secret with `ROOTCX_OIDC_ISSUER`, `ROOTCX_OIDC_CLIENT_ID`, `ROOTCX_OIDC_CLIENT_SECRET` and `ROOTCX_PUBLIC_URL`. Allow the provider’s HTTPS addresses in `coreHttpsCidrs`. Apply these variables only to Core and keep the configuration for future upgrades and restores.
-
-```bash
-"${k[@]}" set env --from=secret/rootcx-identity deployment/core --containers=core
-"${k[@]}" rollout status deployment/core
-"${k[@]}" port-forward --address 127.0.0.1 service/core 19100:9100
-```
-
-Stop the port forward after setup. Restrict the first sign-in to the designated administrator in your IdP. Configure subsequent roles in your IdP and Goverun.
-
-### Route web traffic
-
-Use a separate hostname for the control API on port `9100`. Restrict access to your HTTPS ingress controller with `ingressPeer.namespaceLabels` and `ingressPeer.podLabels`.
-
-For browser apps, configure [`webIngress`](./chart/values.yaml) in the tenant values. Supply a tenant-specific DNS suffix, wildcard TLS Secret, ingress class and controller labels. Apply changes with `"${h[@]}" upgrade rootcx ./rootcx-tenant-0.2.0.tgz -f tenant.yaml --wait`. Preserve `Host`, `Origin`, streaming responses and WebSocket upgrades on the web entry point (port `9101`).
-
-Authenticated clients call `POST /api/v1/apps/{app}/web-session`. Open the single-use link within 90 seconds to set an installation-specific cookie. Sessions expire with the original token. Periodic access checks can close open streams after revocation.
-
-Core sends `X-Goverun-User`, `X-Goverun-Email`, `X-Goverun-Trace` and `X-Goverun-Ticket` over the workload’s mTLS connection. Use the [Next.js transaction helper](../../next/app/database.ts) to bind the ticket.
-
-## Deploy an app
-
-Package the app as an OCI image. Its HTTP server must accept connections on `127.0.0.1:8080` inside the pod. Use `DATABASE_URL` or `JDBC_URL` for the local connector. Only the connector holds SQL credentials. By default, NetworkPolicies limit app egress to the tenant SQL gateway.
-
-For the checklist, prepare a [manifest](../../next/manifest.json) and build the Next.js image from the repository root.
-
-```bash
-cp -R next tasks
-sed 's/__APP_ID__/tasks/g' next/manifest.json > tasks/manifest.json
-docker build -t "$registry/tasks:$tag" tasks
-docker push "$registry/tasks:$tag"
-```
-
-Save the image digest and allowed columns in `tasks/workload.json`. This example matches the [Kubernetes test](./tests/enterprise/tasks.py).
+Run `goverun create tasks`, build and push its Dockerfile, and save the image digest and allowed columns in `tasks/workload.json` next to the generated `manifest.json`. Include `--app tasks` in bootstrap to provision its certificates.
 
 ```json
 {
@@ -211,10 +150,8 @@ Save the image digest and allowed columns in `tasks/workload.json`. This example
 
 Each table needs a direct owner field. Omitting `insert`, `update` or `delete` disables that operation. Keep sensitive columns out of the projection. For a business action, declare it in the manifest and register a callback in `workload.json`. A delegated native callback can target one field on one record.
 
-Create `rx-tasks-tls` and save a short-lived install token in a private file. The CLI needs operator access to the namespace. Core applies schema changes and rejects migrations that would discard existing values. Review those separately.
-
 ```bash
-"${op[@]}" deploy ./tasks --chart ./rootcx-workload-0.2.0.tgz --token-file /secure/bearer
+"${op[@]}" deploy ./tasks --token-file "$token"
 ```
 
 Assign users the `app:tasks:invoke` permission and the appropriate `app:tasks:tasks.read.own`, `app:tasks:tasks.create.own` and `app:tasks:tasks.update.own` permissions. Installing an app grants no automatic data administration rights.
@@ -234,14 +171,12 @@ with Session(engine) as db, db.begin():
 
 A ticket covers one committed transaction within its validity window. Without a binding, the transaction cannot access governed rows. Native JSON requests and responses each have a 64 KiB limit. Use Core’s storage API for files.
 
-## Call Core from an app
+</details>
 
-Enable `directApi: true` in the tenant values. Create a second CA per tenant for this API. Keep its keys separate from the SQL connector. Both Secrets use `ca.crt`, `tls.crt` and `tls.key` in PEM format.
+<details>
+<summary>Delegate access to files, tools, agents and workflows</summary>
 
-| Secret | Certificate |
-| --- | --- |
-| `core-direct` | Server SAN `api.direct.rootcx.internal` |
-| `rx-<app>-direct` | Client with one DNS SAN `<app>.direct.rootcx.internal`. The Java demo uses an EC P-256 key in PKCS#8 format. |
+Add `--direct` to bootstrap to issue the dedicated certificates and enable the direct API on install. Keep this option on subsequent upgrades and renewals.
 
 Keep policy files under operator control, outside app packages. For example, grant `expenses` access to its description and the caller’s file only on `POST /api/v1/native/pooled/expenses/services`.
 
@@ -256,8 +191,8 @@ Keep policy files under operator control, outside app packages. For example, gra
 ```
 
 ```bash
-"${op[@]}" deploy ./expenses --chart ./rootcx-workload-0.2.0.tgz \
-  --token-file /secure/bearer --direct-policy /secure/expenses.json
+"${op[@]}" deploy ./expenses \
+  --token-file "$token" --direct-policy /secure/expenses.json
 ```
 
 Routes match the uppercase method and relative path exactly. Omit the leading slash. A new policy revision invalidates existing delegations. Redeploy without `--direct-policy` to remove direct access while keeping SQL access.
@@ -283,7 +218,10 @@ Workflow submission stores the graph and permission ceiling when queuing work in
 
 Use `assistantConfigMap` with `agent.json` and `index.ts` to mount a trusted adapter. Run an external harness under its own NetworkPolicy. Treat adapters loaded in Core and registered stdio MCP services as trusted infrastructure. Live MCP sessions stay on their original process.
 
-### Size connection pools
+</details>
+
+<details>
+<summary>Size connection pools and replicas</summary>
 
 Start with one pod per app. Use `--replicas 2` for a stateless app that needs redundancy. Each replica has a separate connector and pool.
 
@@ -293,12 +231,17 @@ Start with one pod per app. Use `--replicas 2` for a stateless app that needs re
 
 One scheduler acquires messages. Jobs can run again after a failure. Use idempotency keys and check for a committed write before retrying. Measure queue times and throughput under your own workload.
 
-## Back up and restore
+</details>
+
+<details>
+<summary>Back up, restore and upgrade a tenant</summary>
+
+Set `profile=base` or `profile=replicated`. Use the same context and namespace variables as the installation commands.
 
 Use OpenSSL 3 with CMS AES-GCM. Keep the decryption key outside the cluster. Save the SHA-256 receipt, immutable images, exact Helm packages, operator configuration and infrastructure certificates separately. Back up ingress configuration and external services with the platform.
 
 ```bash
-ops=(python3 deploy/onprem/recovery.py --kubeconfig "$conf" --context "$ctx" --namespace "$ns")
+ops=(goverun operator recover --kubeconfig "$conf" --context "$ctx" --namespace "$ns")
 "${ops[@]}" backup /vault/snapshot-001 --certificate backup-public.pem
 "${ops[@]}" audit --output /vault/audit-001.cms --certificate backup-public.pem
 "${ops[@]}" metrics --textfile /var/lib/node_exporter/textfile_collector/goverun-tenant-a.prom
@@ -320,9 +263,9 @@ args=()
 if [[ "$profile" == replicated ]]; then
   args+=(--manifest-sha256 "${MANIFEST_SHA256:?Set the digest from the backup receipt}")
 fi
-python3 deploy/onprem/recovery.py --kubeconfig "$conf" --context "$ctx" --namespace "$destination" \
+goverun operator recover --kubeconfig "$conf" --context "$ctx" --namespace "$destination" \
   restore /vault/snapshot-001 --certificate backup-public.pem --key backup-private.pem \
-  --tenant-chart ./rootcx-tenant-0.2.0.tgz --workload-chart ./rootcx-workload-0.2.0.tgz "${args[@]}"
+  --tenant-chart ./goverun-0.1.0.tgz --workload-chart ./goverun-workload-0.1.0.tgz "${args[@]}"
 ```
 
 Recovery rebinds routes and invalidates temporary SQL tickets. The replicated restore keeps the vault master key, rotates app passwords and excludes sessions, nonces and temporary tickets. Reconcile revocations since the snapshot. Check the queue, roles, providers, files and external workloads.
@@ -331,7 +274,7 @@ Replicated recovery leaves Core in maintenance mode and disables cron jobs. Fenc
 
 ```bash
 restore_helm=(helm --kubeconfig "$conf" --kube-context "$ctx" -n "$destination")
-"${restore_helm[@]}" upgrade rootcx ./rootcx-tenant-0.2.0.tgz --reuse-values --set maintenance=false --wait
+"${restore_helm[@]}" upgrade goverun ./goverun-0.1.0.tgz --reuse-values --set maintenance=false --wait
 "${restore_helm[@]}" upgrade goverun-db ./goverun-database-0.1.0.tgz --reuse-values --set recovery=false --wait
 ```
 
@@ -341,9 +284,12 @@ Verify a read and a write as a limited user before reopening traffic.
 
 Take a backup and retain the current charts and images before `helm upgrade`. Freeze writes or plan to replay changes after the snapshot. If the previous Core cannot read a migrated schema, restore the pre-upgrade snapshot with its original binaries in a fresh namespace. Verify recovery before switching traffic.
 
-For the base profile, replace leaf certificates under the same CA in the existing Secrets. Restart PostgreSQL, Core and the apps in a controlled sequence. Verify a limited read and write. Changing the root CA requires a separate transition plan.
+Re-run bootstrap with the same PKI directory and all `--app` IDs at least weekly. Omit `--install` for routine certificate checks. Leaf certificates last 90 days. From day 60 the command renews them and restarts affected deployments. Use `--rotate` for early renewal. Plan for a restart window. Changing the CA needs a separate transition plan.
 
-## Audit and monitoring
+</details>
+
+<details>
+<summary>Audit and monitor activity</summary>
 
 `rootcx_system.audit_log` records committed changes with the actor and, when available, the delegator. `pooled.http_audit` records route templates, methods, timestamps, HTTP status and the authenticated user when available. It excludes raw URLs, tokens and request bodies. These logs do not enumerate every row an app reads.
 
@@ -351,10 +297,25 @@ Join native requests to changes by trace ID. For direct calls, `parent_trace` li
 
 Export both logs as encrypted JSONL to storage with independent retention controls. Run the metrics command every minute for the Prometheus textfile collector and load [the alert rules](./alerts.yaml). They monitor replica counts, freshness, SQL connections, synchronous replicas and traces open for two minutes to one hour. Long-lived streams can trigger this alert.
 
-For a local check of the deployment rules and CLI, run the following from the repository root.
+</details>
+
+## Test on kind
+
+Run either suite from the repository root with a local Docker socket, kind, Helm, kubectl compatible with Kubernetes 1.36, Rust, Python 3.11+, Node.js, npm, curl and OpenSSL 3. Use a fresh output path for each run.
 
 ```bash
-python3 -B deploy/onprem/tests/direct_contract.py
-python3 -B deploy/onprem/tests/replica_contract.py
-cargo test --locked -p rootcx-cli --bin rootcx
+out=$(mktemp -d)
+bash deploy/onprem/qualify-local.sh "$out/base.json"
+bash deploy/onprem/qualify-enterprise.sh "$out/replicated"
 ```
+
+Each suite builds images, creates a disposable cluster, deploys two tenants, tests recovery and deletes the cluster. The base suite saves its report and Helm packages. The replicated suite uses synthetic accounts, a local OIDC provider, Traefik, Chromium, a deterministic agent and three ORMs. It tests a five-minute web load, 280 concurrent requests to one Core, loss of a Core pod, an app pod and the PostgreSQL primary, and a restore into a fresh namespace.
+
+Verify the replicated report offline. Runs longer than ten minutes also renew sessions halfway through. For a 15-minute run, set `GOVERUN_SOAK_SECONDS=900` before running the suite and replace `300` with `900` below.
+
+```bash
+(cd "$out/replicated" && shasum -a 256 -c SHA256SUMS)
+python3 -B deploy/onprem/tests/enterprise/verify_results.py "$out/replicated" 300
+```
+
+A single host can exercise failover paths. Test site loss and capacity on your own infrastructure.

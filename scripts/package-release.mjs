@@ -8,8 +8,10 @@ import { fileURLToPath } from 'node:url'
 const [directory, manifest] = process.argv.slice(2)
 if (!directory || !manifest) throw new Error('Usage: node scripts/package-release.mjs OUT IMAGES.json')
 const out = resolve(directory)
-const images = JSON.parse(readFileSync(manifest, 'utf8'))
+const input = JSON.parse(readFileSync(manifest, 'utf8'))
+const images = {}
 for (const name of ['core','sql','connector']) {
+  images[name] = input[name]
   if (!/^[a-z0-9][a-z0-9._:/-]+@sha256:[a-f0-9]{64}$/.test(images[name]))
     throw new Error(name + ' requires an immutable image reference')
 }
@@ -21,7 +23,8 @@ const stage = mkdtempSync(join(tmpdir(), 'goverun-package-'))
 mkdirSync(join(out,'npm'), { recursive: true })
 const dist = join(stage, 'package')
 const copy = (from, to) => cpSync(from, to, { recursive: true, filter: path =>
-  !['node_modules','.git','.next','dist','.env'].includes(basename(path)) })
+  !['node_modules','.git','.next','dist','__pycache__','.DS_Store','.npmrc'].includes(basename(path))
+  && !basename(path).startsWith('.env') })
 const save = (path, data) => writeFileSync(join(dist, path), data)
 try {
   for (const dir of ['runtime/docker','operator','templates']) mkdirSync(join(dist,dir), { recursive: true })
@@ -49,7 +52,7 @@ try {
     copy('deploy/onprem/'+source,target)
     const chart = join(target,'Chart.yaml')
     const values = join(target,'values.yaml')
-    writeFileSync(chart,read(chart).replace(/^name: .+$/m,'name: '+name)
+    writeFileSync(chart,read(chart).replace('annotations:', 'annotations:\n  org.opencontainers.image.source: https://github.com/RootCX/goverun').replace(/^name: .+$/m,'name: '+name)
       .replace(/^version: .+$/m,'version: '+pkg.version).replace('RootCX shared native application tenant','Goverun tenant'))
     writeFileSync(values,read(values).replace('coreImage: ""','coreImage: '+images.core)
       .replace('connectorImage: ""','connectorImage: '+images.connector))

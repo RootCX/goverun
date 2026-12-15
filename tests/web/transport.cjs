@@ -3,7 +3,7 @@ const { execFileSync } = require("node:child_process")
 const http = require("node:http")
 const assert = require("node:assert/strict")
 const cli = (...args) =>
-  execFileSync("./goverun", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
+  execFileSync(process.env.GOVERUN_CLI || "./goverun", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
 const host = "probe.localhost:9101"
 const origin = "http://" + host
 function request(path, headers = {}, method = "GET") {

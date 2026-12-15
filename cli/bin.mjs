@@ -20,9 +20,10 @@ const help = `Goverun ${version}
   goverun access APP ROLE [USER]        Grant editor, viewer or none
   goverun logs APP | audit APP          Inspect a local deployment
 
+  goverun login --server URL [--provider ID]   Sign in with your company account
   goverun deploy --server URL --app ID --image REPO@sha256:DIGEST
   goverun status ID --server URL --app APP
-  Remote commands use GOVERUN_TOKEN or --token-file. Add --wait to follow a deployment.
+  For automation, use GOVERUN_TOKEN or --token-file. Add --wait to follow a deployment.
   goverun operator --help               Manage a tenant as a platform operator`
 
 function run(cmd, args, extra = {}) {
@@ -46,10 +47,14 @@ async function main([command, ...args]) {
     return run('python3', ['-B', join(root, 'operator', script + '.py'), ...args])
   }
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
-    app: { type: 'string' }, server: { type: 'string' }, image: { type: 'string' },
+    provider: { type: 'string' }, app: { type: 'string' }, server: { type: 'string' }, image: { type: 'string' },
     'token-file': { type: 'string' }, 'request-id': { type: 'string' }, wait: { type: 'boolean' }
   } })
-  if (['status'].includes(command) || Object.keys(values).some(key => key !== 'app')) {
+  if (command === 'login' && values.server && !positionals.length &&
+      Object.keys(values).every(key => ['server','provider'].includes(key)))
+    return remote(command, null, values, [])
+  if (values.provider || (values.server && !['deploy','status'].includes(command))) throw new Error(help)
+  if (command === 'status' || Object.keys(values).some(key => key !== 'app')) {
     if (!values.server || !values.app) throw new Error('Remote deployments require --server and --app.')
     return remote(command, appId(values.app), values, positionals)
   }
