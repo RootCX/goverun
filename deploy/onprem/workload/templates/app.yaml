@@ -13,6 +13,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata: {name: {{ $name }}}
 data:
+  {{- if .Values.sqlAccess }}
   users: |
     "app" ""
   connector.ini: |
@@ -31,6 +32,7 @@ data:
     pool_mode = session
     server_connect_timeout = 4
     server_login_retry = 1
+  {{- end }}
   workload.conf: |
     foreground = yes
     pid =
@@ -65,6 +67,7 @@ spec:
       labels:
         component: application
         execution: {{ $app }}-pool
+        goverun.io/sql: {{ .Values.sqlAccess | quote }}
         rootcx.io/direct: {{ .Values.directApi | quote }}
     spec:
       automountServiceAccountToken: false
@@ -94,8 +97,10 @@ spec:
             - {name: PORT, value: "8080"}
             - {name: ROOTCX_APP_ID, value: {{ $app | quote }}}
             - {name: ROOTCX_POOLED, value: "1"}
+            {{- if .Values.sqlAccess }}
             - {name: DATABASE_URL, value: "postgresql://app@127.0.0.1:15432/rootcx?sslmode=disable"}
             - {name: JDBC_URL, value: "jdbc:postgresql://127.0.0.1:15432/rootcx?sslmode=disable"}
+            {{- end }}
             {{- if .Values.directApi }}
             - {name: ROOTCX_DIRECT_URL, value: "https://api.direct.rootcx.internal:9443"}
             {{- end }}
@@ -107,11 +112,15 @@ spec:
         - name: connector
           image: {{ include "rx.image" (list . .Values.connectorImage) }}
           command: [/bin/bash, -ec]
+          {{- if .Values.sqlAccess }}
           args: ["pgbouncer /config/connector.ini & stunnel /config/workload.conf & wait -n; exit 1"]
+          {{- else }}
+          args: ["exec stunnel /config/workload.conf"]
+          {{- end }}
           resources: {{ toJson .Values.resources.connector }}
           securityContext: {{ include "rx.security" . }}
           readinessProbe:
-            exec: {command: [python3, -c, "import socket; [socket.create_connection(('127.0.0.1',p),1).close() for p in (8080,15432,8443)]"]}
+            exec: {command: [python3, -c, "import socket; [socket.create_connection(('127.0.0.1',p),1).close() for p in (8080,{{ if .Values.sqlAccess }}15432,{{ end }}8443)]"]}
             timeoutSeconds: 3
           volumeMounts:
             - {name: config, mountPath: /config, readOnly: true}

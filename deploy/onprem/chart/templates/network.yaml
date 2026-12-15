@@ -14,6 +14,15 @@ spec:
   ingress:
     - from: [{podSelector: {matchLabels: {component: core}}}]
       ports: [{port: 8443}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: app-sql}
+spec:
+  podSelector:
+    matchLabels: {component: application}
+    matchExpressions: [{key: goverun.io/sql, operator: NotIn, values: ["false"]}]
+  policyTypes: [Egress]
   egress:
     - to: [{podSelector: {matchLabels: {component: core}}}]
       ports: [{port: 6432}]

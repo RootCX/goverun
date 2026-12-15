@@ -28,6 +28,15 @@ spec:
           resources: {{ toJson .Values.resources.core }}
           securityContext: {{ include "rx.security" . }}
           env:
+            {{- if .Values.delivery }}
+            - {name: GOVERUN_DELIVERY, value: "1"}
+            {{- end }}
+            {{- with .Values.identitySecret }}
+            {{- range $key := list "ROOTCX_OIDC_ISSUER" "ROOTCX_OIDC_CLIENT_ID" "ROOTCX_OIDC_CLIENT_SECRET" "ROOTCX_PUBLIC_URL" }}
+            - name: {{ $key }}
+              valueFrom: {secretKeyRef: {name: {{ $.Values.identitySecret | quote }}, key: {{ $key }}}}
+            {{- end }}
+            {{- end }}
             {{- if .Values.replicatedCore }}
             - {name: GOVERUN_REPLICATED_CORE, value: "1"}
             {{- end }}

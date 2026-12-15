@@ -1,0 +1,168 @@
+name: Release Goverun
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+concurrency: goverun-release
+env:
+  REGISTRY: ghcr.io/rootcx/goverun
+jobs:
+  checks:
+    if: github.repository == 'RootCX/goverun' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - id: version
+        run: |
+          version=$(node -p "require('./cli/package.json').version")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF_NAME" = "v$version"; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - run: |
+          bash -n goverun
+          node --test tests/distribution/checks.mjs
+          python3 -B deploy/onprem/tests/direct_contract.py
+          python3 -B deploy/onprem/tests/replica_contract.py
+  images:
+    needs: checks
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, arch: amd64}
+          - {runner: ubuntu-24.04-arm, arch: arm64}
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build and push candidates
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for image in sql connector core; do
+            case "$image" in
+              sql) args=(-f docker/Sql.Dockerfile docker) ;;
+              connector) args=(deploy/onprem/connector) ;;
+              core) args=(.) ;;
+            esac
+            docker build --provenance=false --platform "linux/$ARCH" \
+              --label org.opencontainers.image.source="https://github.com/$GITHUB_REPOSITORY" \
+              --label org.opencontainers.image.revision="$GITHUB_SHA" \
+              -t "$REGISTRY/$image:$GITHUB_RUN_ID-$ARCH" "${args[@]}"
+            docker push "$REGISTRY/$image:$GITHUB_RUN_ID-$ARCH"
+          done
+  distribution:
+    needs: [checks, images]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.checks.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Pin both architectures and package the CLI and charts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          echo '{}' > images.json
+          for image in core sql connector; do
+            repo="$REGISTRY/$image"
+            docker buildx imagetools create -t "$repo:candidate-$GITHUB_RUN_ID" \
+              "$repo:$GITHUB_RUN_ID-amd64" "$repo:$GITHUB_RUN_ID-arm64"
+            digest=$(docker buildx imagetools inspect "$repo:candidate-$GITHUB_RUN_ID" | awk '/^Digest:/{print $2}')
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            docker buildx imagetools inspect --raw "$repo@$digest" | jq -e '[.manifests[].platform.architecture] | sort == ["amd64","arm64"]'
+            jq --arg key "$image" --arg ref "$repo@$digest" '.[$key]=$ref' images.json > next.json
+            mv next.json images.json
+          done
+          node scripts/package-release.mjs dist images.json
+          mv "dist/npm/goverun-$VERSION.tgz" "dist/goverun-cli-$VERSION.tgz"
+          rmdir dist/npm
+          (cd dist && sha256sum *.tgz images.json > SHA256SUMS)
+      - name: Test release artifacts
+        run: |
+          npm ci --prefix tests/web --ignore-scripts
+          tests/web/node_modules/.bin/playwright-core install --with-deps chromium
+          tests/distribution/package.sh "$PWD/dist/goverun-cli-$VERSION.tgz"
+          helm template goverun "dist/goverun-$VERSION.tgz" --set delivery=true >/dev/null
+          helm template app "dist/goverun-workload-$VERSION.tgz" --set appId=demo,gatewayIP=192.0.2.1 --set-string image="$(jq -r .core images.json)" >/dev/null
+          helm template db "dist/goverun-database-$VERSION.tgz" --set-string 'apiCidrs[0]=192.0.2.1/32' --set-string image="registry.invalid/db:16.13@sha256:$(printf 'a%.0s' {1..64})" >/dev/null
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: distribution
+          path: dist/
+          if-no-files-found: error
+      - name: Publish tested image tags and Helm charts
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for image in core sql connector; do
+            docker buildx imagetools create -t "$REGISTRY/$image:$VERSION" "$(jq -r --arg key "$image" '.[$key]' images.json)"
+          done
+          for chart in goverun goverun-workload goverun-database; do
+            helm push "dist/$chart-$VERSION.tgz" oci://ghcr.io/rootcx/charts
+          done
+  release:
+    if: github.ref_type == 'tag'
+    needs: [distribution]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: distribution
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes *.tgz images.json SHA256SUMS
+  npm:
+    needs: release
+    if: vars.GOVERUN_NPM_OIDC == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: distribution
+          path: dist
+      - run: |
+          cd dist
+          sha256sum -c SHA256SUMS
+          npm publish --access public --provenance goverun-cli-*.tgz

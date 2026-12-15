@@ -31,3 +31,7 @@ resources:
   core: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: "2", memory: 768Mi}}
   connector: {requests: {cpu: 15m, memory: 24Mi}, limits: {cpu: "1", memory: 128Mi}}
   postgres: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: "2", memory: 1Gi}}
+# Accept authenticated requests for operator-approved images.
+delivery: false
+# Optional Secret containing the four ROOTCX_OIDC_* and ROOTCX_PUBLIC_URL settings.
+identitySecret: ""

@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$(dirname "$0")"
+bundle=$(cd "$(dirname "$0")" && pwd)
+cd "$bundle"
+packaged=false
+if [[ -f images.json ]]; then
+  packaged=true
+  umask 077
+  mkdir -p "${GOVERUN_STATE_DIR:?}"
+  cd "$GOVERUN_STATE_DIR"
+fi
 umask 022
 
 usage() {
@@ -17,7 +25,7 @@ HELP
 }
 
 compose() {
-  local files=(-f compose.yaml) file
+  local files=(-f "$bundle/compose.yaml") file
   for file in .goverun/*/app.yaml; do
     if [[ -f "$file" ]]; then files+=(-f "$file"); fi
   done
@@ -27,13 +35,16 @@ compose() {
 case "${1:-}" in
   up)
     mkdir -p .goverun
-    echo "Starting Goverun. The first run builds Core from source."
-    if ! compose up --wait --build --quiet-pull >.goverun/start.log 2>&1; then
+    echo "Starting Goverun…"
+    build=--build
+    if $packaged; then build=--no-build; fi
+    if ! compose up --wait "$build" --quiet-pull >.goverun/start.log 2>&1; then
       tail -30 .goverun/start.log >&2
       echo "Full build log in .goverun/start.log" >&2
       exit 1
     fi
     echo "Goverun is ready at http://127.0.0.1:9100/ready"
+    if $packaged; then exit; fi
     if [[ -d apps/tasks ]]; then echo "Run ./goverun login tasks or ./goverun deploy tasks."
     else echo "Run ./goverun create tasks and ./goverun deploy tasks."; fi
     exit ;;
@@ -49,6 +60,7 @@ if [[ ! "$app" =~ ^[a-z][a-z0-9_]{0,30}$ || "$app" =~ ^(core|rootcx|postgres|roo
   exit 2
 fi
 project="apps/$app"
+if $packaged; then project="${GOVERUN_PROJECT_DIR:-}"; fi
 state=".goverun/$app"
 host=${app//_/-}
 
@@ -61,23 +73,43 @@ web_deploy() {
   echo "Building $app…"
   local image="${COMPOSE_PROJECT_NAME:-goverun}-app-$app:local"
   docker build -q -t "$image" "$project" >/dev/null
-  docker build -q -f docker/Sql.Dockerfile -t goverun-sql:local docker >/dev/null
   umask 077
   mkdir -p "$state"
-  if [[ ! -s "$state/password" ]]; then
-    openssl rand -hex 32 > "$state/password"
-  fi
-  export CONNECTOR_SECRET
-  CONNECTOR_SECRET=$(cat "$state/password")
-  [[ "$CONNECTOR_SECRET" =~ ^[a-f0-9]{64}$ ]] || { echo "Invalid local SQL credential." >&2; exit 1; }
-  cat > "$state/app.yaml" <<YAML
+  local services=(core "web-$host")
+  local sql=goverun-sql:local pull=never
+  if [[ ! -f "$project/manifest.json" ]]; then
+    if [[ -s "$state/password" ]]; then
+      echo "This app has a data contract. Restore its manifest before redeploying." >&2
+      exit 1
+    fi
+    cat > "$state/app.yaml" <<YAML
+services:
+  core:
+    networks:
+      net-$host: {}
+YAML
+  else
+    services+=("sql-$host")
+    if $packaged; then
+      sql=${GOVERUN_SQL_IMAGE:?}
+      pull=missing
+    else
+      docker build -q -f docker/Sql.Dockerfile -t "$sql" docker >/dev/null
+    fi
+    if [[ ! -s "$state/password" ]]; then
+      openssl rand -hex 32 > "$state/password"
+    fi
+    export CONNECTOR_SECRET
+    CONNECTOR_SECRET=$(cat "$state/password")
+    [[ "$CONNECTOR_SECRET" =~ ^[a-f0-9]{64}$ ]] || { echo "Invalid local SQL credential." >&2; exit 1; }
+    cat > "$state/app.yaml" <<YAML
 services:
   core:
     networks:
       net-$host: {}
   sql-$host:
-    image: goverun-sql:local
-    pull_policy: never
+    image: $sql
+    pull_policy: $pull
     environment:
       APP: $app
       PASSWORD: "$CONNECTOR_SECRET"
@@ -88,15 +120,24 @@ services:
     tmpfs: [/tmp]
     depends_on:
       postgres: {condition: service_healthy}
+YAML
+  fi
+  cat >> "$state/app.yaml" <<YAML
   web-$host:
     image: $image
     pull_policy: never
     environment:
       PORT: "8080"
       GOVERUN_APP: $app
+YAML
+  if [[ -f "$project/manifest.json" ]]; then
+    cat >> "$state/app.yaml" <<YAML
       DATABASE_URL: postgresql://app@sql-$host:6432/goverun?sslmode=disable
-    networks: [net-$host]
     depends_on: [sql-$host]
+YAML
+  fi
+  cat >> "$state/app.yaml" <<YAML
+    networks: [net-$host]
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     pids_limit: 256
@@ -105,7 +146,7 @@ networks:
   net-$host:
     internal: true
 YAML
-  if ! compose up -d --wait core "sql-$host" "web-$host" >"$state/start.log" 2>&1; then
+  if ! compose up -d --wait "${services[@]}" >"$state/start.log" 2>&1; then
     cat "$state/start.log" >&2
     exit 1
   fi
@@ -134,7 +175,11 @@ case "$1" in
       static) template=starter ;;
       *) usage >&2; exit 2 ;;
     esac
-    mkdir -p apps
+    if $packaged; then
+      template="$bundle/../templates/$template"
+    else
+      mkdir -p apps
+    fi
     mkdir "$project" || { echo "Choose a new name. Existing files are never replaced." >&2; exit 1; }
     cp -R "$template/." "$project/"
     sed "s/__APP_ID__/$app/g" "$template/manifest.json" > "$project/manifest.json"
@@ -142,7 +187,8 @@ case "$1" in
       touch "$project/.goverun-static"
       sed "s/__APP_ID__/$app/g" starter/index.html > "$project/index.html"
     fi
-    echo "Created $project. Run ./goverun deploy $app"
+    if $packaged; then echo "Created $project"
+    else echo "Created $project. Run ./goverun deploy $app"; fi
     ;;
   deploy)
     if [[ "$GOVERUN_WEB" == 1 ]]; then web_deploy; exit; fi

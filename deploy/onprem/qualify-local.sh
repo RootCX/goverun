@@ -28,19 +28,31 @@ cleanup() {
 trap cleanup EXIT
 kind create cluster --name "$name" --kubeconfig "$KUBECONFIG" --image kindest/node:v1.36.1@sha256:3489c7674813ba5d8b1a9977baea8a6e553784dab7b84759d1014dbd78f7ebd5 --wait 120s
 helm package deploy/onprem/chart deploy/onprem/workload -d "$state"
-if [[ -z "${ROOTCX_TEST_CLI:-}" ]]; then cargo build --locked -p rootcx-cli --bin rootcx; fi
-docker build --provenance=false -t rootcx-onprem-core:qualification-6 .
-docker build --provenance=false -t rootcx-sql-connector:qualification-1 deploy/onprem/connector
-images=(rootcx-onprem-core:qualification-6 rootcx-sql-connector:qualification-1)
-for app in expenses procurement support review-agent; do
-  tag="rootcx-$app:qualification-2"
-  if [[ "$app" == review-agent ]]; then tag=rootcx-review-agent:poc; fi
-  docker build --provenance=false -t "$tag" "examples/onprem-governance/apps/$app"
-  images+=("$tag")
+if [[ -z "${ROOTCX_TEST_CLI:-}" ]]; then
+  cargo build --locked -p rootcx-cli --bin rootcx
+  export ROOTCX_TEST_CLI="${CARGO_TARGET_DIR:-$root/target}/debug/rootcx"
+fi
+images=()
+staged=()
+build() {
+  local unique="$1-$name"
+  docker build --provenance=false -t "$unique" "$2"
+  images+=("$1")
+  staged+=("$unique")
+}
+build rootcx-onprem-core:qualification-6 .
+build rootcx-sql-connector:qualification-1 deploy/onprem/connector
+for app in expenses procurement support; do
+  build "rootcx-$app:qualification-2" "examples/onprem-governance/apps/$app"
 done
-docker build --provenance=false -t rootcx-travel:qualification-1 deploy/onprem/tests/travel
-images+=(rootcx-travel:qualification-1)
-kind load docker-image "${images[@]}" --name "$name"
+build rootcx-review-agent:poc examples/onprem-governance/apps/review-agent
+build rootcx-travel:qualification-1 deploy/onprem/tests/travel
+kind load docker-image "${staged[@]}" --name "$name"
+for tag in "${images[@]}"; do
+  docker exec "$name-control-plane" ctr -n k8s.io images tag --force \
+    "docker.io/library/$tag-$name" "docker.io/library/$tag"
+done
+docker image rm --no-prune "${staged[@]}" >/dev/null
 python3 -B deploy/onprem/tests/images.py "$state" "${images[@]}"
 for tenant in rootcx-poc-a rootcx-poc-b; do
   for step in initialize demos agents; do python3 -B deploy/onprem/tests/profile.py "$step" "$state" "$tenant"; done

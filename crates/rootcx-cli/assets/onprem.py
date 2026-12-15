@@ -25,14 +25,18 @@ def checked(name, pattern):
 
 
 def package(path):
-    manifest = json.loads((path/"manifest.json").read_text())
+    source = path/"manifest.json"
+    app_id = path.name.replace("-", "_")
+    manifest = json.loads(source.read_text()) if source.exists() else {
+        "appId": app_id, "name": app_id, "version": "1.0.0", "dataContract": []
+    }
     work = json.loads((path/"workload.json").read_text())
     app = checked(manifest["appId"], ID)
     if app in {"core","postgres","rootcx","pooled","public","information_schema","rootcx_system","rootcx_ext","cron","pgmq"} or app.startswith("pg_"):
         raise ValueError("reserved application")
     tables = {t["entityName"]:t for t in manifest["dataContract"]}
     grants = {}
-    for item in work["collections"]:
+    for item in work.get("collections", []):
         if item.keys()-{"entity","select","update","insert","delete"}: raise ValueError("unknown projection field")
         entity = checked(item["entity"], COLUMN)
         table = tables[entity]
@@ -57,7 +61,8 @@ def package(path):
         if set(inserted)-allowed or set(inserted)&{"id","created_at","updated_at"}: raise ValueError("invalid insert column")
         grants[entity]=(selected,updated,inserted,deleted)
     if work.keys()-{"image","collections","callbacks","command","arguments"}: raise ValueError("unknown workload field")
-    if not grants: raise ValueError("at least one declared projection is required")
+    if not grants and tables:
+        raise ValueError("a data contract requires at least one approved projection")
     callbacks = {}
     for item in work.get("callbacks",[]):
         method=checked(item["method"],METHOD)
@@ -181,6 +186,14 @@ def direct_policy(path):
 
 def activate(t,app,secret,address,grants,callbacks,policy):
     login="pool_"+app
+    if not grants:
+        if policy:
+            raise ValueError("HTTP-only workloads do not receive direct API credentials")
+        installed = t.sql(f"""INSERT INTO pooled.workloads SELECT id,'{address}'::inet
+            FROM rootcx_system.app_installations WHERE app_id='{app}' AND active RETURNING installation;""")
+        if not installed:
+            raise RuntimeError("active installation required")
+        return
     sql=[f"""BEGIN;
       DO $$ BEGIN
       IF NOT EXISTS(SELECT FROM pg_roles WHERE rolname='{login}') THEN
@@ -240,21 +253,64 @@ def activate(t,app,secret,address,grants,callbacks,policy):
     t.sql("\n".join(sql))
 
 
+def claim(t, app, image):
+    """Only operator-owned input selects the image repository, chart and grants."""
+    digest = image.rpartition("@")[2]
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        raise ValueError("the operator must approve an immutable image")
+    result = t.sql(f"""WITH decision AS (
+        SELECT id, CASE
+          WHEN expires_at<=clock_timestamp() THEN 'expired'
+          WHEN digest='{digest}' AND EXISTS (
+            SELECT 1 FROM rootcx_system.users u WHERE u.id=d.actor AND u.disabled_at IS NULL
+              AND NOT EXISTS (SELECT FROM rootcx_system.public_execution_principals WHERE user_id=u.id)
+              AND (rootcx_system.has_permission(u.id, 'admin:workloads.deploy:{app}')
+                OR rootcx_system.has_permission(u.id, 'admin:workloads.deploy'))
+          ) THEN 'applying' ELSE 'denied' END result
+        FROM rootcx_system.oci_deployments d WHERE app_id='{app}' AND state='pending' FOR UPDATE
+      )
+      UPDATE rootcx_system.oci_deployments d SET state=decision.result,
+        finished_at=CASE WHEN decision.result<>'applying' THEN clock_timestamp() END
+      FROM decision WHERE d.id=decision.id RETURNING d.id,d.state;""")
+    if not result:
+        return None
+    request_id, state = result.split("|")
+    print(request_id, state, flush=True)
+    return UUID(request_id) if state == "applying" else None
+
+
+def finish(t, request_id, state):
+    if state not in ("failed", "deployed"):
+        raise ValueError("invalid deployment result")
+    if not t.sql(f"""UPDATE rootcx_system.oci_deployments SET state='{state}', finished_at=clock_timestamp()
+        WHERE id='{UUID(str(request_id))}' AND state='applying' RETURNING id;"""):
+        raise RuntimeError("check the operator journal before retrying")
+    print(request_id, state, flush=True)
+
+
 def run(args):
     t=Tenant(args)
-    if args.action=="deploy":
+    if args.action in ("deploy", "sync"):
         app,manifest,work,grants,callbacks=package(args.directory)
         # Render and validate before touching an installed version.
         address=str(ipaddress.ip_address(t.read("get","service","core","-o","jsonpath={.spec.clusterIP}")))
-        values=json.loads(subprocess.check_output(t.h+["get","values","rootcx","--all","-o","json"]))
+        tenant = json.loads(t.read("get","svc","core","-o","json"))["metadata"]["annotations"]["meta.helm.sh/release-name"]
+        values=json.loads(subprocess.check_output(t.h+["get","values",tenant,"--all","-o","json"]))
+        if args.action == "sync" and not values.get("delivery"):
+            raise ValueError("enable delivery in the tenant chart first")
+        if values.get("maintenance"):
+            raise ValueError("tenant is in maintenance")
         config={"appId":app,"replicas":args.replicas,"image":work["image"],"connectorImage":values["connectorImage"],"localImages":values["localImages"],
-                "gatewayIP":address,"command":work.get("command",[]),"arguments":work.get("arguments",[])}
+                "gatewayIP":address,"sqlAccess":bool(grants),"command":work.get("command",[]),"arguments":work.get("arguments",[])}
         policy = direct_policy(args.direct_policy) if args.direct_policy else None
         if policy:
+            if not grants: raise ValueError("direct API requires a governed data contract")
             if values.get("directApi") is not True:
                 raise ValueError("direct API disabled for this tenant")
             config["directApi"] = True
             t.read("get", "secret", "rx-" + app.replace("_", "-") + "-direct", "-o", "name")
+        if not args.chart:
+            raise ValueError("supply --chart with the workload package")
         chart=str(args.chart)
         release="rx-"+app.replace("_","-")
         subprocess.run(t.h+["template",release,chart,"-f","-"],input=json.dumps(config),text=True,stdout=subprocess.DEVNULL,check=True)
@@ -265,40 +321,69 @@ def run(args):
         app=checked(args.app_id,ID)
         release="rx-"+app.replace("_","-")
     lock="rootcx-onprem-operation"
-    t.read("create","configmap",lock,"--from-literal=operation="+args.action)
+    request_id = None
+    uid = t.read("create","configmap",lock,"--from-literal=operation="+args.action,"-o","jsonpath={.metadata.uid}")
     try:
         # Interrupting an upgrade leaves native access closed until reconciled.
-        if args.action=="deploy":
+        if args.action in ("deploy", "sync"):
+            if args.action == "sync":
+                request_id = claim(t, app, work["image"])
+                if not request_id:
+                    return
             # Core performs its own authorization and data-loss preflight.
             # Close the data plane before applying any schema changes.
             close_access(t,app)
             t.manifest(manifest,token)
-            secret=t.credentials("pool_"+app)
+            secret=t.credentials("pool_"+app,remove=not grants)
             subprocess.run(t.h+["upgrade","--install",release,chart,"-f","-","--wait","--timeout","4m"],
                            input=json.dumps(config),text=True,check=True)
             address=str(ipaddress.ip_address(t.read("get","service",release,"-o","jsonpath={.spec.clusterIP}")))
             activate(t,app,secret,address,grants,callbacks,policy)
         else:
+            t.sql(f"""UPDATE rootcx_system.oci_deployments SET state='denied',finished_at=clock_timestamp()
+               WHERE app_id='{app}' AND state IN ('pending','applying');""")
             close_access(t,app)
             t.credentials("pool_"+app,remove=True)
             subprocess.run(t.h+["uninstall",release,"--ignore-not-found","--wait"],check=True)
+    except Exception:
+        if request_id:
+            finish(t, request_id, "failed")
+        raise
+    else:
+        if request_id:
+            finish(t, request_id, "deployed")
     finally:
-        t.read("delete","configmap",lock)
+        if uid == t.read("get","configmap",lock,"-o","jsonpath={.metadata.uid}"):
+            t.read("delete","configmap",lock)
 
 
 def main():
     parser=argparse.ArgumentParser(prog="rootcx onprem")
     for field in ("kubeconfig","context","namespace"): parser.add_argument("--"+field,required=True)
     sub=parser.add_subparsers(dest="action",required=True)
-    dep=sub.add_parser("deploy")
+    dep=argparse.ArgumentParser(add_help=False)
     dep.add_argument("directory",type=Path)
     dep.add_argument("--direct-policy", type=Path, help="Operator-approved direct API grants by route")
     dep.add_argument("--replicas",type=int,choices=(1,2),default=1,help="Shared pods for a stateless application")
-    dep.add_argument("--chart",required=True,type=Path)
+    bundled = Path(__file__).with_name("goverun-workload.tgz") if "__file__" in globals() else None
+    dep.add_argument("--chart",type=Path,default=bundled if bundled and bundled.exists() else None)
     dep.add_argument("--token-file",required=True,type=Path)
+    sub.add_parser("deploy", parents=[dep], help="Install an approved package as operator")
+    sync=sub.add_parser("sync", parents=[dep], help="Apply a matching user request for an operator-approved package")
+    sync.add_argument("--watch",action="store_true",help="Reconcile incoming requests until stopped")
     rem=sub.add_parser("revoke")
     rem.add_argument("app_id")
-    run(parser.parse_args())
+    args=parser.parse_args()
+    if args.action=="sync" and args.watch:
+        tenant=Tenant(args)
+        app=package(args.directory)[0]
+        while True:
+            pending=tenant.sql(f"SELECT 1 FROM rootcx_system.oci_deployments WHERE app_id='{app}' AND state='pending'")
+            if pending and not tenant.read("get","configmap","rootcx-onprem-operation","-o","name","--ignore-not-found"):
+                run(args)
+            time.sleep(10)
+    else:
+        run(args)
 
 
 if __name__=="__main__":

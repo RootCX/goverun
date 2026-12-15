@@ -49,7 +49,8 @@ class Operations:
         self.a=args
         self.k=["kubectl","--kubeconfig",str(args.kubeconfig),"--context",args.context,"-n",args.namespace]
         self.h=["helm","--kubeconfig",str(args.kubeconfig),"--kube-context",args.context,"-n",args.namespace]
-        self.values=json.loads(subprocess.check_output(self.h+["get","values","rootcx","--all","-o","json"]))
+        self.release=json.loads(self.kube("get","service","core","-o","json"))["metadata"]["annotations"]["meta.helm.sh/release-name"]
+        self.values=json.loads(subprocess.check_output(self.h+["get","values",self.release,"--all","-o","json"]))
 
     def kube(self,*args,body=None):
         return subprocess.check_output(self.k+list(args),input=body,text=True).strip()
@@ -89,7 +90,7 @@ class Operations:
         releases=json.loads(subprocess.check_output(self.h+["list","-o","json"]))
         apps={}
         for rel in releases:
-            if rel["chart"].startswith("rootcx-workload-"):
+            if rel["chart"].startswith(("rootcx-workload-","goverun-workload-")):
                 apps[rel["name"]]=json.loads(subprocess.check_output(self.h+["get","values",rel["name"],"--all","-o","json"]))
         protected={s:json.loads(self.kube("get","secret",s,"-o","json"))["data"] for s in SECRETS}
         return {"format":1,"namespace":self.a.namespace,"apps":apps,"secrets":protected,
@@ -226,7 +227,11 @@ class Operations:
                 self.kube("patch","secret",name,"--type=merge","--patch-file=/dev/stdin",body=json.dumps({"data":meta["secrets"][name]}))
             self.scale("postgres",1)
             gateway=str(ipaddress.ip_address(self.kube("get","svc","core","-o","jsonpath={.spec.clusterIP}")))
-            sql=["BEGIN;", """DO $$ BEGIN IF to_regclass('pooled.version') IS NOT NULL THEN
+            sql=["BEGIN;", """DO $$ BEGIN
+                   IF to_regclass('rootcx_system.oci_deployments') IS NOT NULL THEN
+                       UPDATE rootcx_system.oci_deployments SET state='expired',finished_at=now() WHERE state IN ('pending','applying');
+                   END IF;
+                   IF to_regclass('pooled.version') IS NOT NULL THEN
                    TRUNCATE pooled.requests, pooled.context;
                    IF to_regclass('pooled.web_sessions') IS NOT NULL THEN TRUNCATE pooled.web_sessions CASCADE; END IF;
                    IF to_regclass('pooled.direct_leases') IS NOT NULL THEN TRUNCATE pooled.direct_leases; END IF;
@@ -246,7 +251,7 @@ class Operations:
                 for table in ("workloads","routes"):
                     sql.append(f"UPDATE pooled.{table} SET address='{address}' FROM rootcx_system.app_installations i WHERE installation=i.id AND i.active AND i.app_id='{app}';")
             self.kube("exec","-i","deploy/postgres","--","sh","-ec",'PGPASSWORD="$POSTGRES_PASSWORD" exec psql -Xq -v ON_ERROR_STOP=1 -h /tmp -U rootcx -d rootcx',body="\n".join(sql+["COMMIT;"]))
-            subprocess.run(self.h+["upgrade","rootcx",str(a.tenant_chart),"--reuse-values","--set","maintenance=false","--wait","--timeout","4m"],check=True)
+            subprocess.run(self.h+["upgrade",self.release,str(a.tenant_chart),"--reuse-values","--set","maintenance=false","--wait","--timeout","4m"],check=True)
         return {"seconds_to_ready":round(time.monotonic()-t0,2),"checkpoint_unix":meta["checkpoint_unix"],"workloads":len(meta["apps"])}
 
 

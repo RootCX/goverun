@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Exercise the packaged CLI from a clean directory, with no checkout on the CLI path.
+set -euo pipefail
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+archive=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+state=$(mktemp -d)
+export GOVERUN_HOME="$state/home" GOVERUN_PROJECT="gvrtest$(openssl rand -hex 6)"
+export npm_config_cache="$state/cache" npm_config_audit=false npm_config_fund=false
+export PATH="$state/bin/bin:$PATH"
+cleanup() {
+  local outcome=$?
+  if [[ -d "$GOVERUN_HOME/.goverun" ]]; then
+    local config=(-f "$state/bin/lib/node_modules/goverun/runtime/compose.yaml") path
+    for path in "$GOVERUN_HOME"/.goverun/*/app.yaml; do
+      if [[ -f "$path" ]]; then config+=(-f "$path"); fi
+    done
+    docker compose -p "$GOVERUN_PROJECT" "${config[@]}" down -v
+  fi
+  python3 -c 'import shutil,sys;shutil.rmtree(sys.argv[1])' "$state"
+  exit "$outcome"
+}
+trap cleanup EXIT
+cd "$state"
+npm install --global --prefix "$state/bin" --ignore-scripts --offline "$archive"
+goverun --version
+goverun operator bootstrap --help >/dev/null
+goverun operator recover --help >/dev/null
+goverun operator --help >/dev/null
+npx -y --offline --package="$archive" goverun init tasks | sed 's/#.*/#redacted/'
+test -s tasks/package-lock.json
+test -s tasks/.dockerignore
+cp -R "$repo/tests/distribution/portal" .
+(cd portal && goverun deploy) | sed 's/#.*/#redacted/'
+test ! -e "$GOVERUN_HOME/.goverun/portal/password"
+if grep -q DATABASE_URL "$GOVERUN_HOME/.goverun/portal/app.yaml"; then exit 1;fi
+goverun stop
+goverun up
+(cd tasks && goverun deploy) | sed 's/#.*/#redacted/'
+export NODE_PATH="$repo/tests/web/node_modules" GOVERUN_CLI="$(command -v goverun)"
+node "$repo/tests/web/browser.cjs"
+goverun audit portal >/dev/null

@@ -12,3 +12,5 @@ arguments: []
 resources:
   application: {requests: {cpu: 25m, memory: 48Mi}, limits: {cpu: "2", memory: 384Mi, ephemeral-storage: 64Mi}}
   connector: {requests: {cpu: 15m, memory: 24Mi}, limits: {cpu: "1", memory: 128Mi}}
+# Disable the SQL listener and client configuration for HTTP-only apps.
+sqlAccess: true

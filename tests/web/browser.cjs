@@ -2,7 +2,7 @@ const { chromium } = require("playwright-core")
 const { execFileSync } = require("node:child_process")
 const assert = require("node:assert/strict")
 const cli = (...args) =>
-  execFileSync("./goverun", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
+  execFileSync(process.env.GOVERUN_CLI || "./goverun", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
 const url = "http://tasks.localhost:9101/"
 async function open(browser, user) {
   const page = await browser.newPage()

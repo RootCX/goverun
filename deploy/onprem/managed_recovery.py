@@ -62,7 +62,7 @@ def metrics(op):
 
 
 def check_roles(roles, apps):
-    expected = {"pool_" + config["appId"] for config in apps.values()}
+    expected = {"pool_" + config["appId"] for config in apps.values() if config.get("sqlAccess", True)}
     if (
         not isinstance(roles, dict)
         or any(
@@ -172,7 +172,9 @@ def restore(op):
                     f"""COMMENT ON ROLE "{name}" IS 'RootCX native workload';""",
                 ]
             )
-        access = []
+        access = ["""DO $$ BEGIN IF to_regclass('rootcx_system.oci_deployments') IS NOT NULL THEN
+            UPDATE rootcx_system.oci_deployments SET state='expired',finished_at=now() WHERE state IN ('pending','applying');
+            END IF; END $$;"""]
         for release, config in meta["apps"].items():
             app = config["appId"]
             if not re.fullmatch("[a-z][a-z0-9_]{0,40}", app) or release != "rx-" + app.replace("_", "-"):
@@ -182,6 +184,8 @@ def restore(op):
                 if not op.values.get("directApi"):
                     raise ValueError("target must support the archived delegation policy")
                 op.kube("get", "secret", release + "-direct", "-o", "name")
+            if not config.get("sqlAccess", True):
+                continue
             password = secrets.token_hex(32)
             logins.append(f'"pool_{app}" "{password}"\n')
             access.append(f"""ALTER ROLE "pool_{app}" LOGIN PASSWORD '{password}';""")

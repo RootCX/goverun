@@ -2,6 +2,7 @@ pub mod auth;
 mod crons;
 pub(crate) mod crud;
 pub(crate) mod deploy;
+pub(crate) mod delivery;
 mod icon;
 pub(crate) mod introspection;
 mod jobs;

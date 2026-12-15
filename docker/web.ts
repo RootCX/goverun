@@ -48,8 +48,14 @@ function projection(app: string, role: string, entity: Entity) {
 }
 
 export async function provision(db: SQL, contract: Contract, secret: string) {
-  if (!/^[0-9a-f]{64}$/.test(secret)) throw new Error("Invalid connector credential.")
   const { appId: app, dataContract } = contract
+  if (!dataContract.length) {
+    await db`INSERT INTO pooled.workloads(installation,address)
+      SELECT id,'127.0.0.1'::inet FROM rootcx_system.app_installations WHERE app_id=${app} AND active
+      ON CONFLICT(installation) DO NOTHING`
+    return
+  }
+  if (!/^[0-9a-f]{64}$/.test(secret)) throw new Error("Invalid connector credential.")
   const role = identifier("pool_" + app)
   const grants = dataContract.map((entity) => projection(app, role, entity)).join("\n")
   // Strip previous column privileges before any change in the projection.

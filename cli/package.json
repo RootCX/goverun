@@ -1,0 +1,12 @@
+{
+  "name": "goverun",
+  "version": "0.1.0",
+  "description": "Deploy internal apps and AI agents on your own infrastructure.",
+  "license": "Apache-2.0",
+  "author": "RootCX SRL",
+  "repository": "github:RootCX/goverun",
+  "type": "module",
+  "bin": { "goverun": "bin.mjs" },
+  "engines": { "node": ">=22" },
+  "files": ["*.mjs", "runtime", "templates", "operator", "NOTICE"]
+}

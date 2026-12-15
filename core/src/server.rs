@@ -101,6 +101,11 @@ pub async fn serve(runtime: SharedRuntime, port: u16) -> Result<(), std::io::Err
         router = router.route("/api/v1/apps/{app}/web-session", post(crate::governance::web::launch));
     }
     if crate::governance::pooled::ingress_enabled() {
+        if std::env::var("GOVERUN_DELIVERY").as_deref() == Ok("1") {
+            router = router
+                .route("/api/v1/apps/{app_id}/deployments", post(routes::delivery::request).layer(DefaultBodyLimit::max(1024)))
+                .route("/api/v1/apps/{app_id}/deployments/{id}", get(routes::delivery::status));
+        }
         router = router.layer(axum::middleware::from_fn_with_state(
             runtime.clone(), crate::governance::request_audit::observe));
     }
