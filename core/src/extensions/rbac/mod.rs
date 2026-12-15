@@ -22,6 +22,86 @@ pub struct RbacExtension;
 /// different purposes and cannot simply be one.
 pub(crate) const ENTITY_ACTIONS: [&str; 4] = ["create", "read", "update", "delete"];
 
+pub(crate) async fn register_permissions(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    manifest: &AppManifest,
+) -> Result<(),RuntimeError> {
+    let app_id = &manifest.app_id;
+    // Per-entity CRUD + cron keys are what the table RLS policies require
+    // (apply_table_rls gates on `app:{schema}:{entity}.{action}`), so they
+    // must exist for EVERY app. Mint them unconditionally, then append any
+    // custom keys the manifest declares. (A custom block used to REPLACE
+    // these, leaving custom-permission apps with ungrantable, invisible
+    // entity keys and deny-all data for every non-admin.)
+    // A derived entity with a source is guarded by the source's keys: keys of
+    // its own would gate nothing and only clutter the role picker (ADR 0012).
+    let (mut keys, mut descs): (Vec<String>, Vec<String>) = manifest.data_contract.iter()
+        .filter(|e| !e.is_derived())
+        .flat_map(|e| ENTITY_ACTIONS
+            .map(|a| (format!("app:{app_id}:{}.{a}", e.entity_name), format!("{a} {}", e.entity_name))))
+        .chain(["read", "write", "trigger"].into_iter()
+            .map(|a| (format!("app:{app_id}:cron.{a}"), format!("{a} crons"))))
+        .chain(["read", "write"].into_iter()
+            .map(|a| (format!("app:{app_id}:hook.{a}"), format!("{a} entity hooks"))))
+        .chain(super::storage::FILE_PERMISSIONS.iter()
+            .map(|(key, description)| (format!("app:{app_id}:{key}"), (*description).to_owned())))
+        .unzip();
+
+    // Row-scoped twins, only where a row can be owned. Described distinctly
+    // from the unscoped key: the role picker lists them adjacently, so two
+    // rows both reading "read contacts" would be a coin toss for the operator.
+    // `OWN_SCOPE` rather than a literal: the suffix is reserved at the
+    // declaration door from the same constant, so the key an app cannot declare
+    // and the key the core mints can never drift apart.
+    for entity in manifest.data_contract.iter().filter(|e| crate::manifest::owner_field(e).is_some()) {
+        for action in ENTITY_ACTIONS {
+            keys.push(format!("app:{app_id}:{}.{action}.{}", entity.entity_name, crate::manifest::OWN_SCOPE));
+            descs.push(format!("{action} only their own {}", entity.entity_name));
+        }
+    }
+    for entity in crate::governance::row_access::shared_entities(manifest) {
+        keys.push(format!("app:{app_id}:{}.read.shared", entity.entity_name));
+        descs.push(format!("read {} shared through active assignments", entity.entity_name));
+    }
+
+    if let Some(c) = &manifest.permissions {
+        for p in &c.permissions {
+            keys.push(format!("app:{app_id}:{}", p.key));
+            descs.push(p.description.clone());
+        }
+    }
+
+    // Always generate the invoke permission so it is grantable per role
+    keys.push(format!("app:{app_id}:invoke"));
+    descs.push("invoke the app's agent".into());
+
+    // Provider-local approval is separate from platform-wide grant
+    // management.  A provider owner may approve access to its own data
+    // without gaining the ability to create or revoke unrelated grants.
+    keys.push(format!("app:{app_id}:cross_app.approve"));
+    descs.push("approve cross-app collection grants targeting this app".into());
+
+    // Reaching another principal's trigger is a separate, elevated grant: a
+    // hook or cron receives whatever its owner can reach, so managing your
+    // own does not imply managing theirs. (`cron.manage_others` was already
+    // enforced but never minted, so it was invisible in the role picker.)
+    for kind in ["cron", "hook"] {
+        keys.push(format!("app:{app_id}:{kind}.manage_others"));
+        descs.push(format!("read and delete {kind}s owned by other users"));
+    }
+
+    sqlx::query("DELETE FROM rootcx_system.rbac_permissions WHERE source_app = $1")
+        .bind(app_id).execute(&mut **tx).await.map_err(RuntimeError::Schema)?;
+    sqlx::query(
+        "INSERT INTO rootcx_system.rbac_permissions (key, description, source_app)
+         SELECT unnest($1::text[]), unnest($2::text[]), $3
+         ON CONFLICT (key) DO NOTHING")
+        .bind(&keys).bind(&descs).bind(app_id)
+        .execute(&mut **tx).await.map_err(RuntimeError::Schema)?;
+    Ok(())
+}
+
+
 pub(super) async fn exec(pool: &PgPool, sql: &str) -> Result<(), RuntimeError> {
     sqlx::query(sql).execute(pool).await.map_err(RuntimeError::Schema)?;
     Ok(())
@@ -107,6 +187,8 @@ impl RuntimeExtension for RbacExtension {
         ).await?;
 
         for (key, description) in [
+            ("admin:workloads.deploy", "Propose immutable application releases"),
+            ("admin:workloads.approve", "Review application images, schemas and grants"),
             ("admin:cross_app.grants.manage", "Create, inspect and revoke cross-app collection grants"),
             ("admin:cross_app.grants.approve", "Approve cross-app collection grants"),
         ] {
@@ -139,78 +221,8 @@ impl RuntimeExtension for RbacExtension {
         crate::governance::row_access::install(pool, manifest).await?;
         let app_id = &manifest.app_id;
 
-        // Per-entity CRUD + cron keys are what the table RLS policies require
-        // (apply_table_rls gates on `app:{schema}:{entity}.{action}`), so they
-        // must exist for EVERY app. Mint them unconditionally, then append any
-        // custom keys the manifest declares. (A custom block used to REPLACE
-        // these, leaving custom-permission apps with ungrantable, invisible
-        // entity keys and deny-all data for every non-admin.)
-        // A derived entity with a source is guarded by the source's keys: keys of
-        // its own would gate nothing and only clutter the role picker (ADR 0012).
-        let (mut keys, mut descs): (Vec<String>, Vec<String>) = manifest.data_contract.iter()
-            .filter(|e| !e.is_derived())
-            .flat_map(|e| ENTITY_ACTIONS
-                .map(|a| (format!("app:{app_id}:{}.{a}", e.entity_name), format!("{a} {}", e.entity_name))))
-            .chain(["read", "write", "trigger"].into_iter()
-                .map(|a| (format!("app:{app_id}:cron.{a}"), format!("{a} crons"))))
-            .chain(["read", "write"].into_iter()
-                .map(|a| (format!("app:{app_id}:hook.{a}"), format!("{a} entity hooks"))))
-            .chain(super::storage::FILE_PERMISSIONS.iter()
-                .map(|(key, description)| (format!("app:{app_id}:{key}"), (*description).to_owned())))
-            .unzip();
-
-        // Row-scoped twins, only where a row can be owned. Described distinctly
-        // from the unscoped key: the role picker lists them adjacently, so two
-        // rows both reading "read contacts" would be a coin toss for the operator.
-        // `OWN_SCOPE` rather than a literal: the suffix is reserved at the
-        // declaration door from the same constant, so the key an app cannot declare
-        // and the key the core mints can never drift apart.
-        for entity in manifest.data_contract.iter().filter(|e| crate::manifest::owner_field(e).is_some()) {
-            for action in ENTITY_ACTIONS {
-                keys.push(format!("app:{app_id}:{}.{action}.{}", entity.entity_name, crate::manifest::OWN_SCOPE));
-                descs.push(format!("{action} only their own {}", entity.entity_name));
-            }
-        }
-        for entity in crate::governance::row_access::shared_entities(manifest) {
-            keys.push(format!("app:{app_id}:{}.read.shared", entity.entity_name));
-            descs.push(format!("read {} shared through active assignments", entity.entity_name));
-        }
-
-        if let Some(c) = &manifest.permissions {
-            for p in &c.permissions {
-                keys.push(format!("app:{app_id}:{}", p.key));
-                descs.push(p.description.clone());
-            }
-        }
-
-        // Always generate the invoke permission so it is grantable per role
-        keys.push(format!("app:{app_id}:invoke"));
-        descs.push("invoke the app's agent".into());
-
-        // Provider-local approval is separate from platform-wide grant
-        // management.  A provider owner may approve access to its own data
-        // without gaining the ability to create or revoke unrelated grants.
-        keys.push(format!("app:{app_id}:cross_app.approve"));
-        descs.push("approve cross-app collection grants targeting this app".into());
-
-        // Reaching another principal's trigger is a separate, elevated grant: a
-        // hook or cron receives whatever its owner can reach, so managing your
-        // own does not imply managing theirs. (`cron.manage_others` was already
-        // enforced but never minted, so it was invisible in the role picker.)
-        for kind in ["cron", "hook"] {
-            keys.push(format!("app:{app_id}:{kind}.manage_others"));
-            descs.push(format!("read and delete {kind}s owned by other users"));
-        }
-
         let mut tx = pool.begin().await.map_err(RuntimeError::Schema)?;
-        sqlx::query("DELETE FROM rootcx_system.rbac_permissions WHERE source_app = $1")
-            .bind(app_id).execute(&mut *tx).await.map_err(RuntimeError::Schema)?;
-        sqlx::query(
-            "INSERT INTO rootcx_system.rbac_permissions (key, description, source_app)
-             SELECT unnest($1::text[]), unnest($2::text[]), $3
-             ON CONFLICT (key) DO NOTHING")
-            .bind(&keys).bind(&descs).bind(app_id)
-            .execute(&mut *tx).await.map_err(RuntimeError::Schema)?;
+        register_permissions(&mut tx,manifest).await?;
         tx.commit().await.map_err(RuntimeError::Schema)?;
 
         // First-boot only: promote the very first installer to platform admin.

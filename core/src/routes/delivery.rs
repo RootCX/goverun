@@ -1,8 +1,9 @@
-//! An employee can request an image digest. Only a tenant operator can supply
-//! the repository, contract, privileges, credentials and Kubernetes configuration.
+//! An employee proposes an image digest and optional typed catalog.
+//! A distinct reviewer accepts the exact plan. Only the tenant operator
+//! chooses repositories, credentials, workload settings and activation.
 use super::SharedRuntime;
 use crate::auth::identity::ExpiringIdentity;
-use crate::governance::{authority, request_audit::RequestAudit};
+use crate::governance::{authority, orm, request_audit::RequestAudit};
 use crate::{RuntimeError, api_error::ApiError};
 use axum::extract::{Path, State};
 use axum::{Extension, Json, http::StatusCode};
@@ -38,6 +39,7 @@ pub(crate) async fn bootstrap(pool: &sqlx::PgPool) -> Result<(), RuntimeError> {
 pub(crate) struct Request {
     digest: String,
     request_id: Uuid,
+    contract: Option<orm::Contract>,
 }
 
 fn valid_digest(digest: &str) -> bool {
@@ -75,6 +77,23 @@ pub(crate) async fn request(
         return Err(ApiError::BadRequest("expected sha256 image digest".into()));
     }
     let mut tx = rt.pool().begin().await?;
+    let previous = orm::revision(&mut tx, &app).await?;
+    let parent = previous.as_ref().map(|(rev, _)| *rev);
+    if let Some(contract) = &input.contract {
+        contract.manifest(&app)?;
+        if let Some((_, old)) = &previous {
+            contract.extends(old)?;
+        }
+    } else if previous.is_some() {
+        return Err(ApiError::Conflict(
+            "supply the application's governance policy".into(),
+        ));
+    }
+    let plan = input
+        .contract
+        .as_ref()
+        .map(|c| c.hash(&app, &input.digest, parent, trace.trace, actor));
+    let proposed = input.contract.as_ref().map(|c| json!(c));
     sqlx::query(
         "UPDATE rootcx_system.oci_deployments SET state='expired', finished_at=now()
         WHERE app_id=$1 AND state='pending' AND expires_at <= now()",
@@ -84,8 +103,8 @@ pub(crate) async fn request(
     .await?;
     sqlx::query(
         "INSERT INTO rootcx_system.oci_deployments
-        (id, app_id, actor, digest, request_id, expires_at)
-        VALUES ($1,$2,$3,$4,$5,least(to_timestamp($6),now()+interval '15 minutes'))
+        (id, app_id, actor, digest, request_id, expires_at,contract,parent,plan)
+        VALUES ($1,$2,$3,$4,$5,least(to_timestamp($6),now()+interval '15 minutes'),$7,$8,$9)
         ON CONFLICT DO NOTHING",
     )
     .bind(trace.trace)
@@ -94,16 +113,19 @@ pub(crate) async fn request(
     .bind(&input.digest)
     .bind(input.request_id)
     .bind(identity.expires_at as f64)
+    .bind(&proposed)
+    .bind(parent)
+    .bind(plan)
     .execute(&mut *tx)
     .await?;
-    let (id, state) = sqlx::query_as::<_, (Uuid, String)>(
-        "SELECT id,state FROM rootcx_system.oci_deployments
-         WHERE app_id=$1 AND actor=$2 AND request_id=$3 AND digest=$4",
+    let (id, state, plan) = sqlx::query_as::<_, (Uuid, String,Option<String>)>(
+        "SELECT id,state,plan FROM rootcx_system.oci_deployments
+         WHERE app_id=$1 AND actor=$2 AND request_id=$3 AND digest=$4 AND contract IS NOT DISTINCT FROM $5",
     )
     .bind(&app)
     .bind(actor)
     .bind(input.request_id)
-    .bind(&input.digest)
+    .bind(&input.digest).bind(proposed)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| {
@@ -112,7 +134,7 @@ pub(crate) async fn request(
     tx.commit().await?;
     Ok((
         StatusCode::ACCEPTED,
-        Json(json!({"id": id, "state": state})),
+        Json(json!({"id": id, "state": state, "plan":plan})),
     ))
 }
 
@@ -134,6 +156,138 @@ pub(crate) async fn status(
     .await?
     .ok_or_else(|| ApiError::NotFound("deployment".into()))?;
     Ok(Json(json!({"id": id, "state": state})))
+}
+
+pub(crate) async fn review(
+    identity: ExpiringIdentity,
+    State(rt): State<SharedRuntime>,
+    Path((app, id)): Path<(String, Uuid)>,
+) -> Result<Json<Value>, ApiError> {
+    authority::require_app_perm(
+        rt.pool(),
+        identity.identity.user_id,
+        "admin:workloads.approve",
+        &app,
+    )
+    .await?;
+    let report:Value=sqlx::query_scalar("SELECT jsonb_build_object('id',d.id,'app',d.app_id,
+        'actor',d.actor,'image',d.digest,'plan',d.plan,'parent',d.parent,'state',d.state,
+        'reviewer',d.reviewer,'expiresAt',d.expires_at,'before',r.contract,'proposed',d.contract)
+        FROM rootcx_system.oci_deployments d LEFT JOIN rootcx_system.orm_revisions r ON r.id=d.parent
+        WHERE d.app_id=$1 AND d.id=$2 AND d.contract IS NOT NULL")
+        .bind(&app).bind(id).fetch_optional(rt.pool()).await?.ok_or_else(||ApiError::NotFound("plan".into()))?;
+    Ok(Json(report))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Decision {
+    plan: String,
+    approve: bool,
+}
+
+pub(crate) async fn decide(
+    identity: ExpiringIdentity,
+    State(rt): State<SharedRuntime>,
+    Path((app, id)): Path<(String, Uuid)>,
+    Json(input): Json<Decision>,
+) -> Result<Json<Value>, ApiError> {
+    let reviewer = identity.identity.user_id;
+    authority::require_app_perm(rt.pool(), reviewer, "admin:workloads.approve", &app).await?;
+    let state:String=sqlx::query_scalar("UPDATE rootcx_system.oci_deployments SET
+        reviewer=$3, reviewed_at=clock_timestamp(), state=CASE WHEN $5 THEN 'pending' ELSE 'denied' END,
+        finished_at=CASE WHEN NOT $5 THEN clock_timestamp() END,
+        expires_at=least(expires_at,to_timestamp($6))
+        WHERE app_id=$1 AND id=$2 AND actor<>$3 AND plan=$4 AND state='pending' AND contract IS NOT NULL
+        AND reviewer IS NULL AND expires_at>clock_timestamp() RETURNING state")
+        .bind(app).bind(id).bind(reviewer).bind(input.plan).bind(input.approve).bind(identity.expires_at as f64)
+        .fetch_optional(rt.pool()).await?.ok_or_else(||ApiError::Conflict("expected an unexpired matching plan and independent reviewer".into()))?;
+    Ok(Json(
+        json!({"id":id,"approved":input.approve,"state":state}),
+    ))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Activation {
+    digest: String,
+}
+
+pub(crate) async fn apply(
+    identity: ExpiringIdentity,
+    State(rt): State<SharedRuntime>,
+    Path((app, id)): Path<(String, Uuid)>,
+    Json(input): Json<Activation>,
+) -> Result<Json<Value>, ApiError> {
+    let executor = identity.identity.user_id;
+    authority::require_admin(rt.pool(), executor).await?;
+    let (actor, reviewer, parent, plan, contract): (
+        Uuid,
+        Uuid,
+        Option<Uuid>,
+        String,
+        sqlx::types::Json<orm::Contract>,
+    ) = sqlx::query_as(
+        "SELECT actor,reviewer,parent,plan,contract FROM rootcx_system.oci_deployments
+            WHERE app_id=$1 AND id=$2 AND digest=$3 AND state='applying' AND reviewer IS NOT NULL
+            AND contract IS NOT NULL AND expires_at>clock_timestamp()",
+    )
+    .bind(&app)
+    .bind(id)
+    .bind(&input.digest)
+    .fetch_optional(rt.pool())
+    .await?
+    .ok_or_else(|| ApiError::Conflict("missing live approval".into()))?;
+    Ok(Json(
+        orm::apply(
+            rt.pool(),
+            &app,
+            &contract,
+            orm::Change {
+                id,
+                parent,
+                actor,
+                reviewer: Some(reviewer),
+                executor,
+                digest: input.digest,
+                plan,
+            },
+        )
+        .await?,
+    ))
+}
+
+// This route is registered only in the local Compose profile.
+pub(crate) async fn development(
+    identity: ExpiringIdentity,
+    State(rt): State<SharedRuntime>,
+    Extension(trace): Extension<RequestAudit>,
+    Path(app): Path<String>,
+    Json(c): Json<orm::Contract>,
+) -> Result<Json<Value>, ApiError> {
+    let actor = identity.identity.user_id;
+    authority::require_admin(rt.pool(), actor).await?;
+    let parent = orm::revision(&mut *rt.pool().acquire().await?, &app)
+        .await?
+        .map(|(id, _)| id);
+    let id = trace.trace;
+    Ok(Json(
+        orm::apply(
+            rt.pool(),
+            &app,
+            &c,
+            orm::Change {
+                id,
+                parent,
+                actor,
+                reviewer: None,
+                executor: actor,
+                digest: "local".into(),
+                plan: c.hash(&app, "local", parent, id, actor),
+            },
+        )
+        .await?,
+    ))
 }
 
 #[cfg(test)]

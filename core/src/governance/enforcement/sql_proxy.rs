@@ -374,6 +374,13 @@ impl<'a> DataAccess<'a> {
         let executor = state.approved_action.as_ref()
             .map(crate::governance::approved_actions::execution_role)
             .unwrap_or_else(|| "rootcx_app_executor".into());
+        // PostgreSQL checks SET ROLE against session_user. When the pool
+        // authenticates as superuser, shed that identity for this transaction
+        // as well. A non-superuser BYPASSRLS pool can only switch roles.
+        // The SQL classifier remains mandatory, including for RESET SESSION.
+        sqlx::query("SELECT set_config('session_authorization',$1,true)
+                     WHERE current_setting('is_superuser')='on'")
+            .bind(&executor).execute(&mut *tx).await?;
         sqlx::query(&format!("SET LOCAL ROLE {}", quote_ident(&executor))).execute(&mut *tx).await?;
         Ok(tx)
     }
@@ -411,8 +418,8 @@ const ALLOWED_PREFIXES: &[&str] =
 /// operations — they need no grant, so role-level revocation cannot cover them.
 /// Two attack shapes are refused here and nowhere else:
 ///
-/// 1. **Role escape.** `RESET ROLE` / `SET ROLE <login role>` undoes the
-///    `SET LOCAL ROLE rootcx_app_executor` in `begin_app_tx`, returning the
+/// 1. **Role escape.** Resetting session authorization or resetting a role
+///    on a BYPASSRLS pool can undo the restriction, returning the
 ///    session to the pool's login role, which bootstrap requires to be SUPERUSER
 ///    or BYPASSRLS. Every app's RLS plus `rootcx_system` (secrets, RBAC,
 ///    credentials) is then readable.

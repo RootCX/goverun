@@ -76,8 +76,12 @@ web_deploy() {
   umask 077
   mkdir -p "$state"
   local services=(core "web-$host")
+  if [[ -s "$state/password" || -f "$project/manifest.json" || -n "${GOVERUN_IMPORT_FILE:-}" ]]; then
+    # Close existing sessions before a new image can process any request.
+    operator close "$app" < /dev/null
+  fi
   local sql=goverun-sql:local pull=never
-  if [[ ! -f "$project/manifest.json" ]]; then
+  if [[ ! -f "$project/manifest.json" && -z "${GOVERUN_IMPORT_FILE:-}" ]]; then
     if [[ -s "$state/password" ]]; then
       echo "This app has a data contract. Restore its manifest before redeploying." >&2
       exit 1
@@ -96,9 +100,7 @@ YAML
     else
       docker build -q -f docker/Sql.Dockerfile -t "$sql" docker >/dev/null
     fi
-    if [[ ! -s "$state/password" ]]; then
-      openssl rand -hex 32 > "$state/password"
-    fi
+    openssl rand -hex 32 > "$state/password"
     export CONNECTOR_SECRET
     CONNECTOR_SECRET=$(cat "$state/password")
     [[ "$CONNECTOR_SECRET" =~ ^[a-f0-9]{64}$ ]] || { echo "Invalid local SQL credential." >&2; exit 1; }
@@ -130,7 +132,7 @@ YAML
       PORT: "8080"
       GOVERUN_APP: $app
 YAML
-  if [[ -f "$project/manifest.json" ]]; then
+  if [[ -f "$project/manifest.json" || -n "${GOVERUN_IMPORT_FILE:-}" ]]; then
     cat >> "$state/app.yaml" <<YAML
       DATABASE_URL: postgresql://app@sql-$host:6432/goverun?sslmode=disable
     depends_on: [sql-$host]
@@ -159,7 +161,9 @@ YAML
     echo "Expected $app to listen on 0.0.0.0:8080. See ./goverun logs $app." >&2
     exit 1
   fi
-  if [[ -f "$project/manifest.json" ]]; then
+  if [[ -n "${GOVERUN_IMPORT_FILE:-}" ]]; then
+    operator import "$app" < "$GOVERUN_IMPORT_FILE"
+  elif [[ -f "$project/manifest.json" ]]; then
     operator deploy "$app" < "$project/manifest.json"
   else
     operator deploy "$app" < /dev/null

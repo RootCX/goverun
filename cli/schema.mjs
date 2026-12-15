@@ -1,0 +1,113 @@
+import { spawnSync } from 'node:child_process'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+// Treat the source as untrusted. Only the local process sees its credentials.
+// No user relations, rows, expressions, SQL fragments or credentials cross the API.
+const catalog = `
+BEGIN READ ONLY;
+SET LOCAL search_path = pg_catalog;
+SET LOCAL statement_timeout = '10s';
+SELECT coalesce(jsonb_object_agg(c.relname, jsonb_build_object(
+  'unsupported', c.relkind <> 'r' OR c.relispartition OR c.relpersistence <> 'p'
+    OR c.relrowsecurity OR c.relhasrules OR EXISTS (
+      SELECT FROM pg_inherits WHERE inhrelid=c.oid OR inhparent=c.oid)
+    OR EXISTS (SELECT FROM pg_trigger WHERE tgrelid=c.oid AND NOT tgisinternal)
+    OR EXISTS (SELECT FROM pg_constraint WHERE conrelid=c.oid AND contype NOT IN ('p','n'))
+    OR EXISTS (SELECT FROM pg_index WHERE indrelid=c.oid AND NOT indisprimary)
+    OR NOT EXISTS (SELECT FROM pg_index i JOIN pg_attribute a
+      ON a.attrelid=c.oid AND a.attnum=i.indkey[0]
+      WHERE i.indrelid=c.oid AND i.indisprimary AND i.indnatts=1 AND a.attname='id' AND a.atttypid=2950),
+  'columns', (SELECT jsonb_agg(jsonb_build_object(
+      'name',a.attname, 'type',format_type(a.atttypid,a.atttypmod),
+      'required',a.attnotnull, 'default',CASE
+        WHEN a.attgenerated <> '' OR a.attidentity <> '' OR t.typnamespace <> 'pg_catalog'::regnamespace
+          OR a.attcollation <> t.typcollation OR a.attndims > 1 THEN 'unsupported'
+        WHEN d.oid IS NULL THEN NULL
+        WHEN a.attname='id' AND pg_get_expr(d.adbin,d.adrelid)='gen_random_uuid()' THEN 'uuid'
+        WHEN a.attname IN ('created_at','updated_at') AND pg_get_expr(d.adbin,d.adrelid) IN ('now()','CURRENT_TIMESTAMP') THEN 'now'
+        WHEN a.atttypid=16 AND pg_get_expr(d.adbin,d.adrelid) IN ('true','false') THEN pg_get_expr(d.adbin,d.adrelid)
+        ELSE 'unsupported' END) ORDER BY a.attname COLLATE "C")
+    FROM pg_attribute a JOIN pg_type t ON t.oid=a.atttypid
+    LEFT JOIN pg_attrdef d ON d.adrelid=c.oid AND d.adnum=a.attnum
+    WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped)
+)), '{}'::jsonb)
+FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+WHERE n.nspname=:'source' AND c.relkind IN ('r','p','v','m','f');
+COMMIT;`
+
+function inspect(schema) {
+  const url = process.env.GOVERUN_DEV_DATABASE_URL
+  if (!url || !/^postgres(ql)?:\/\//.test(url)) throw new Error('Set GOVERUN_DEV_DATABASE_URL to your migrated development or CI database.')
+  if (!/^[a-z][a-z0-9_]{0,62}$/.test(schema)) throw new Error('Invalid source schema.')
+  // PGDATABASE on its own does not parse a connection URI. Use the
+  // individual libpq settings so passwords never appear in argv.
+  let pg
+  try {
+    const source = new URL(url)
+    const database = decodeURIComponent(source.pathname.slice(1))
+    if (!source.hostname || !database || source.hash || !source.username || source.pathname.slice(1).includes('/')) throw new Error()
+    pg = { PGHOST:source.hostname.replace(/^\[|\]$/g,''), PGPORT:source.port || '5432',
+      PGUSER:decodeURIComponent(source.username), PGPASSWORD:decodeURIComponent(source.password),
+      PGDATABASE:database, PGCONNECT_TIMEOUT:'5', PGPASSFILE:'/dev/null' }
+    for (const [k,v] of source.searchParams) {
+      if (!['sslmode','sslrootcert','sslcert','sslkey','channel_binding'].includes(k)) throw new Error()
+      pg['PG' + k.toUpperCase()] = v
+    }
+  } catch {
+    throw new Error('Use a PostgreSQL URL with a host, user and database. Pass the schema separately with --schema.')
+  }
+  const result = spawnSync('psql', ['-XqAtw', '-v', 'ON_ERROR_STOP=1', '-v', 'source=' + schema], {
+    input: catalog, encoding: 'utf8', timeout: 20000, maxBuffer: 4194304,
+    env: {PATH:process.env.PATH, HOME:process.env.HOME, ...pg}
+  })
+  if (result.error?.code === 'ENOENT') throw new Error('Install the PostgreSQL client (psql) to inspect a development schema.')
+  if (result.status !== 0) throw new Error('Could not inspect the development database. Check the URL, connection and catalog permissions.')
+  return JSON.parse(result.stdout)
+}
+
+const file = 'governance.json'
+const safe = name => /^[a-z][a-z0-9_]{0,62}$/.test(name)
+export function initPolicy(project, app, schema = 'public') {
+  if (existsSync(join(project, 'manifest.json'))) throw new Error('Use either manifest.json or governance.json for the same project.')
+  const tables = Object.create(null)
+  for (const [name, { columns, unsupported }] of Object.entries(inspect(schema))) {
+    if (['alembic_version','flyway_schema_history','schema_migrations','_prisma_migrations'].includes(name)) continue
+    const owners = columns?.filter(c => c.type === 'uuid' && c.required && /^(user|employee|owner)_id$/.test(c.name))
+    if (unsupported || !safe(name) || !columns?.every(c => safe(c.name) && c.default !== 'unsupported')) {
+      console.warn('Skipped unsupported relation ' + JSON.stringify(name))
+      continue
+    }
+    tables[name] = {owner: owners.length === 1 ? owners[0].name : '', select: [], insert: [], update: [], delete: false}
+    console.log(name + '   ' + columns.map(c => c.name).join('  '))
+  }
+  if (!Object.keys(tables).length) throw new Error('No supported tables. Use an ordinary table with a UUID id primary key.')
+  writeFileSync(join(project, file), JSON.stringify({appId: app, schema, tables}, null, 2) + '\n', {flag: 'wx',mode:0o600})
+  console.log('Review governance.json. Confirm each owner and list permitted columns. Other fields stay private.')
+}
+
+export function policy(project) {
+  if (!existsSync(join(project, file))) return null
+  if (existsSync(join(project, 'manifest.json'))) throw new Error('Use either manifest.json or governance.json.')
+  const input = JSON.parse(readFileSync(join(project, file),'utf8'))
+  if (!input.appId || !input.tables || Object.keys(input).some(k => !['appId','schema','tables'].includes(k)))
+    throw new Error('Invalid governance.json. Use goverun inspect to start a policy.')
+  return input
+}
+
+export function snapshot(input) {
+  const found = inspect(input.schema ?? 'public')
+  const tables = Object.create(null)
+  for (const [name, grants] of Object.entries(input.tables)) {
+    const source = found[name]
+    if (!safe(name) || !Object.hasOwn(found,name) || !source.columns?.length)
+      throw new Error('Missing governed table ' + JSON.stringify(name))
+    if (source.unsupported || source.columns.some(c => c.default === 'unsupported'))
+      throw new Error(name + ' requires review. Expected a UUID id primary key and supported columns without custom defaults, indexes, triggers or foreign keys.')
+    if (!grants.owner || Object.hasOwn(grants,'columns')) throw new Error('Confirm the row owner of ' + name + ' in governance.json. Columns come from PostgreSQL.')
+    tables[name] = {...grants, columns: source.columns}
+    console.log('Inspected ' + name + ' · ' + source.columns.length + ' columns')
+  }
+  if (!Object.keys(tables).length) throw new Error('Choose at least one table in governance.json.')
+  return {version:1, tables}
+}

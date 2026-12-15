@@ -51,7 +51,8 @@ impl ExecutionOrigin for ChannelSession {
     }
 
     async fn validate(&self, pool: &PgPool, human: Uuid, root_app: &str) -> Result<(), String> {
-        crate::governance::triggers::fire_gate::assert_can_fire(pool, Some(human), root_app)
+        crate::governance::triggers::fire_gate::assert_can_fire(pool, Some(human), root_app, "channel",
+            Some(super::channel_delegation_ref(&self.channel.to_string(),human)))
             .await
             .map_err(|e| e.to_string())?;
         let row: Option<(String, serde_json::Value)> = sqlx::query_as(

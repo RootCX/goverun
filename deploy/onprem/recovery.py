@@ -141,11 +141,14 @@ class Operations:
         with tempfile.NamedTemporaryFile(dir=output.parent,delete=False) as f:
             path=Path(f.name)
         try:
+            query = """SELECT to_jsonb(a) FROM rootcx_system.audit_log a
+                UNION ALL SELECT to_jsonb(h) FROM pooled.http_audit h
+                UNION ALL SELECT jsonb_build_object('deployment',to_jsonb(d)-'contract') FROM rootcx_system.oci_deployments d
+                UNION ALL SELECT jsonb_build_object('revision',to_jsonb(r)) FROM rootcx_system.orm_revisions r"""
             cmd=self.k+["exec","deploy/postgres","--","sh","-ec",
-                'PGPASSWORD="$POSTGRES_PASSWORD" exec psql -XqAt -v ON_ERROR_STOP=1 -h /tmp -U rootcx -d rootcx -c "SELECT to_jsonb(a) FROM rootcx_system.audit_log a UNION ALL SELECT to_jsonb(h) FROM pooled.http_audit h"']
+                'PGPASSWORD="$POSTGRES_PASSWORD" exec psql -XqAt -v ON_ERROR_STOP=1 -h /tmp -U rootcx -d rootcx -c "$1"', "audit", query]
             if self.values.get("cloudNativePG"):
-                cmd=self.k+self.primary()+["psql","-XqAt","-v","ON_ERROR_STOP=1","-d","rootcx","-c",
-                    "SELECT to_jsonb(a) FROM rootcx_system.audit_log a UNION ALL SELECT to_jsonb(h) FROM pooled.http_audit h"]
+                cmd=self.k+self.primary()+["psql","-XqAt","-v","ON_ERROR_STOP=1","-d","rootcx","-c",query]
             with subprocess.Popen(cmd,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE) as rows:
                 try: subprocess.run(self.encrypt(path),stdin=rows.stdout,check=True)
                 finally: rows.stdout.close()

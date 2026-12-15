@@ -246,7 +246,7 @@ pub async fn webhook_ingress(
             // delegation + holds app:{id}:invoke. Authenticity (Family H) is proven
             // above, before any owner authority is touched.
             use crate::governance::triggers::fire_gate::{assert_can_fire, FireDenied};
-            let delegator = assert_can_fire(&pool, wh.created_by, &wh.app_id).await
+            let delegator = assert_can_fire(&pool, wh.created_by, &wh.app_id,"webhook",Some(wh.id)).await
                 .map_err(|d| match d {
                     FireDenied::CheckFailed(e) => ApiError::Internal(e),
                     other => ApiError::Forbidden(format!("webhook agent denied: {other}")),

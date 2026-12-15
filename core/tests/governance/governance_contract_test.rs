@@ -1387,6 +1387,9 @@ async fn exec_as_executor(pool: &sqlx::PgPool, schema: &str, sql: &str) -> Resul
     let mut tx = pool.begin().await.unwrap();
     sqlx::query(&format!("SET LOCAL search_path TO {schema}, public"))
         .execute(&mut *tx).await.unwrap();
+    sqlx::query("SELECT set_config('session_authorization','rootcx_app_executor',true)
+                 WHERE current_setting('is_superuser')='on'")
+        .execute(&mut *tx).await.unwrap();
     sqlx::query("SET LOCAL ROLE rootcx_app_executor")
         .execute(&mut *tx).await.unwrap();
     let res = sqlx::query(sql).execute(&mut *tx).await;
@@ -1504,11 +1507,8 @@ async fn t5_5_app_cannot_set_role() {
     let pool = rt.pool();
 
     // The executor must not be able to escalate to privileged roles.
-    // Note: SET ROLE to the session user (the pool owner) or RESET ROLE
-    // is allowed by PostgreSQL but is NOT a vulnerability because the app
-    // never has direct access to the connection -- the core owns the
-    // transaction and commits/rolls back. What matters is that the
-    // executor cannot SET ROLE to roles with elevated privileges.
+    // Mirror the session authorization and role boundary of the SQL proxy.
+    // Test a real privileged role even when the pool user is named postgres.
     for sql in [
         "SET ROLE rootcx_owner",
         "SET ROLE postgres",

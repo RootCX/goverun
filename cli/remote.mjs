@@ -84,7 +84,10 @@ export async function remote(command, app, options, args) {
       redirect: 'error', signal: AbortSignal.timeout(15000),
       headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }
     })
-    if (!response.ok) throw new Error('Deployment request returned HTTP ' + response.status)
+    if (!response.ok) {
+      const details = await response.json().catch(() => ({}))
+      throw new Error('Deployment request returned HTTP ' + response.status + (details.error ? ' · ' + details.error : ''))
+    }
     return response.json()
   }
   let result
@@ -93,7 +96,15 @@ export async function remote(command, app, options, args) {
     if (!digest) throw new Error('Use --image with an immutable sha256 digest.')
     const requestId = options['request-id'] || randomUUID()
     console.error('Request ID ' + requestId)
-    result = await send('', { digest, requestId })
+    result = await send('', { digest, requestId, contract: options.contract })
+    if (result.plan) console.log('Review plan ' + result.plan)
+  } else if (['review','approve','reject'].includes(command) && args.length === 1 && /^[a-f0-9-]{36}$/.test(args[0])) {
+    const path = '/' + args[0] + '/review'
+    const decision = command !== 'review'
+    if (decision && !/^[0-9a-f]{64}$/.test(options.plan ?? '')) throw new Error('Supply the exact --plan hash returned by review.')
+    const result = await send(path, decision ? {plan:options.plan, approve:command === 'approve'} : undefined)
+    console.log(JSON.stringify(result,null,2))
+    return
   } else if (command === 'status' && args.length === 1 && /^[a-f0-9-]{36}$/.test(args[0])) {
     result = await send('/' + args[0])
   } else throw new Error('Use deploy --image or status <deployment-id>.')

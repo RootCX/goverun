@@ -4,7 +4,9 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { initPolicy, policy, snapshot } from './schema.mjs'
 import { remote } from './remote.mjs'
 
 const root = dirname(fileURLToPath(import.meta.url))
@@ -14,6 +16,8 @@ const help = `Goverun ${version}
 
   goverun init [name]                   Create and run a local app
   goverun create [name]                 Create a project without starting Docker
+  goverun inspect [directory] [--app ID] [--schema NAME]
+                                        Create a policy from your dev database
   goverun deploy [directory]            Deploy a Dockerfile from this directory
   goverun up | stop                     Start or pause local services
   goverun login APP [USER]              Print a local sign-in link
@@ -22,6 +26,8 @@ const help = `Goverun ${version}
 
   goverun login --server URL [--provider ID]   Sign in with your company account
   goverun deploy --server URL --app ID --image REPO@sha256:DIGEST
+  goverun review ID --server URL --app APP
+  goverun approve|reject ID --plan SHA256 --server URL --app APP
   goverun status ID --server URL --app APP
   For automation, use GOVERUN_TOKEN or --token-file. Add --wait to follow a deployment.
   goverun operator --help               Manage a tenant as a platform operator`
@@ -29,7 +35,7 @@ const help = `Goverun ${version}
 function run(cmd, args, extra = {}) {
   const result = spawnSync(cmd, args, { stdio: 'inherit', env: { ...process.env, ...extra } })
   if (result.error) throw result.error
-  if (result.status !== 0) process.exit(result.status ?? 1)
+  if (result.status !== 0) throw new Error(cmd + ' failed with status ' + result.status)
 }
 
 function appId(name) {
@@ -47,20 +53,35 @@ async function main([command, ...args]) {
     return run('python3', ['-B', join(root, 'operator', script + '.py'), ...args])
   }
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
+    schema: {type:'string'}, plan: {type:'string'},
     provider: { type: 'string' }, app: { type: 'string' }, server: { type: 'string' }, image: { type: 'string' },
     'token-file': { type: 'string' }, 'request-id': { type: 'string' }, wait: { type: 'boolean' }
   } })
   if (command === 'login' && values.server && !positionals.length &&
       Object.keys(values).every(key => ['server','provider'].includes(key)))
     return remote(command, null, values, [])
-  if (values.provider || (values.server && !['deploy','status'].includes(command))) throw new Error(help)
+  if (command === 'inspect' && positionals.length <= 1 && Object.keys(values).every(k => ['app','schema'].includes(k))) {
+    const dir = resolve(positionals[0] ?? '.')
+    return initPolicy(dir, appId(values.app ?? basename(dir)), values.schema)
+  }
+  if (values.provider || values.schema || (values.server && !['deploy','status','review','approve','reject'].includes(command))) throw new Error(help)
   if (command === 'status' || Object.keys(values).some(key => key !== 'app')) {
     if (!values.server || !values.app) throw new Error('Remote deployments require --server and --app.')
-    return remote(command, appId(values.app), values, positionals)
+    const id = appId(values.app)
+    if (command === 'deploy' && positionals.length <= 1) {
+      const config = policy(resolve(positionals[0] ?? '.'))
+      if (config && config.appId !== id) throw new Error('The governance policy belongs to another app.')
+      if (config) values.contract = snapshot(config)
+      else if (positionals.length) throw new Error('Expected governance.json in the supplied directory.')
+      return remote(command, id, values, [])
+    }
+    return remote(command, id, values, positionals)
   }
   const local = resolve(process.env.GOVERUN_HOME || join(homedir(), '.goverun'))
   const env = {
     GOVERUN_STATE_DIR: local,
+    GOVERUN_DEV_DATABASE_URL: undefined,
+    GOVERUN_IMPORT_FILE: undefined,
     COMPOSE_PROJECT_NAME: process.env.GOVERUN_PROJECT || 'goverun-local',
     GOVERUN_SQL_IMAGE: read(join(root, 'runtime/images.json')).sql,
   }
@@ -69,7 +90,8 @@ async function main([command, ...args]) {
     if (positionals.length > 1) throw new Error('Provide one directory.')
     const project = resolve(positionals[0] ?? (command === 'deploy' ? '.' : 'tasks'))
     const manifest = join(project, 'manifest.json')
-    const declared = command === 'deploy' && existsSync(manifest) ? read(manifest).appId : null
+    const config = command === 'deploy' ? policy(project) : null
+    const declared = config?.appId ?? (command === 'deploy' && existsSync(manifest) ? read(manifest).appId : null)
     const id = appId(values.app ?? declared ?? basename(project))
     if (declared != null && id !== declared) throw new Error('App ID must match manifest.json.')
     env.GOVERUN_PROJECT_DIR = project
@@ -82,8 +104,18 @@ async function main([command, ...args]) {
     env.GOVERUN_PROJECT_DIR = realpathSync(project)
     if (local === env.GOVERUN_PROJECT_DIR || local.startsWith(env.GOVERUN_PROJECT_DIR + '/'))
       throw new Error('Keep Goverun state outside the build context.')
-    invoke('up')
-    return invoke('deploy', id)
+    const schema = config && snapshot(config)
+    const temp = schema && mkdtempSync(join(tmpdir(), 'goverun-deploy-'))
+    try {
+      if (schema) {
+        env.GOVERUN_IMPORT_FILE = join(temp,'contract.json')
+        writeFileSync(env.GOVERUN_IMPORT_FILE, JSON.stringify(schema), {mode:0o600})
+      }
+      invoke('up')
+      return invoke('deploy', id)
+    } finally {
+      if (temp) rmSync(temp,{recursive:true,force:true})
+    }
   }
   if (values.app || !['up','stop','login','access','audit','logs'].includes(command)) throw new Error(help)
   if (['up', 'stop'].includes(command)) {

@@ -103,8 +103,12 @@ pub async fn serve(runtime: SharedRuntime, port: u16) -> Result<(), std::io::Err
     if crate::governance::pooled::ingress_enabled() {
         if std::env::var("GOVERUN_DELIVERY").as_deref() == Ok("1") {
             router = router
-                .route("/api/v1/apps/{app_id}/deployments", post(routes::delivery::request).layer(DefaultBodyLimit::max(1024)))
+                .route("/api/v1/apps/{app_id}/deployments", post(routes::delivery::request).layer(DefaultBodyLimit::max(256*1024)))
+                .route("/api/v1/apps/{app_id}/deployments/{id}/review", get(routes::delivery::review).post(routes::delivery::decide).layer(DefaultBodyLimit::max(1024)))
+                .route("/api/v1/apps/{app_id}/deployments/{id}/apply", post(routes::delivery::apply).layer(DefaultBodyLimit::max(1024)))
                 .route("/api/v1/apps/{app_id}/deployments/{id}", get(routes::delivery::status));
+        } else if std::env::var("GOVERUN_LOCAL_IMPORT").as_deref()==Ok("1") {
+            router=router.route("/api/v1/apps/{app_id}/development-schema",post(routes::delivery::development).layer(DefaultBodyLimit::max(256*1024)));
         }
         router = router.layer(axum::middleware::from_fn_with_state(
             runtime.clone(), crate::governance::request_audit::observe));

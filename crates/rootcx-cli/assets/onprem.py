@@ -34,9 +34,22 @@ def package(path):
     app = checked(manifest["appId"], ID)
     if app in {"core","postgres","rootcx","pooled","public","information_schema","rootcx_system","rootcx_ext","cron","pgmq"} or app.startswith("pg_"):
         raise ValueError("reserved application")
+    grants = projections(manifest, work.get("collections", []))
+    if work.keys()-{"image","collections","callbacks","command","arguments"}: raise ValueError("unknown workload field")
+    callbacks = {}
+    for item in work.get("callbacks",[]):
+        method=checked(item["method"],METHOD)
+        entity,field=item["entity"],item["field"]
+        if method in callbacks or entity not in grants or field not in grants[entity][1]:
+            raise ValueError("invalid callback projection")
+        callbacks[method]=(entity,field)
+    return app,manifest,work,grants,callbacks
+
+
+def projections(manifest, collections):
     tables = {t["entityName"]:t for t in manifest["dataContract"]}
     grants = {}
-    for item in work.get("collections", []):
+    for item in collections:
         if item.keys()-{"entity","select","update","insert","delete"}: raise ValueError("unknown projection field")
         entity = checked(item["entity"], COLUMN)
         table = tables[entity]
@@ -60,17 +73,9 @@ def package(path):
             raise ValueError("invalid column grant")
         if set(inserted)-allowed or set(inserted)&{"id","created_at","updated_at"}: raise ValueError("invalid insert column")
         grants[entity]=(selected,updated,inserted,deleted)
-    if work.keys()-{"image","collections","callbacks","command","arguments"}: raise ValueError("unknown workload field")
     if not grants and tables:
         raise ValueError("a data contract requires at least one approved projection")
-    callbacks = {}
-    for item in work.get("callbacks",[]):
-        method=checked(item["method"],METHOD)
-        entity,field=item["entity"],item["field"]
-        if method in callbacks or entity not in grants or field not in grants[entity][1]:
-            raise ValueError("invalid callback projection")
-        callbacks[method]=(entity,field)
-    return app,manifest,work,grants,callbacks
+    return grants
 
 
 class Tenant:
@@ -91,6 +96,22 @@ class Tenant:
                              "-U","postgres","-d","rootcx",body="SET ROLE rootcx;\n"+sql)
         return self.read("exec","-i","deploy/postgres","--","sh","-ec",
             'export PGPASSWORD="$POSTGRES_PASSWORD"; exec psql -XqAt -v ON_ERROR_STOP=1 -h /tmp -U rootcx -d rootcx',body=sql)
+
+    def apply_reviewed(self,app,request_id,image,token):
+        # The Kubernetes operator chooses the repository. The digest, schema,
+        # column grants and parent revision are checked again by the Core.
+        result=self.read("exec","-i","deploy/core","-c","sql-gateway","--","python3","-c",
+            """import json,sys,urllib.request
+app,rid,digest,token=json.load(sys.stdin)
+url=f'http://127.0.0.1:9100/api/v1/apps/{app}/deployments/{rid}/apply'
+req=urllib.request.Request(url,data=json.dumps(dict(digest=digest)).encode(),
+    headers={'Content-Type':'application/json','Authorization':'Bearer '+token})
+with urllib.request.urlopen(req,timeout=60) as r: print(r.read().decode())""",
+            body=json.dumps([app,str(request_id),image.rpartition("@")[2],token]))
+        accepted=json.loads(result)
+        if UUID(accepted["revision"])!=request_id or accepted["appId"]!=app:
+            raise RuntimeError("unexpected revision")
+        return projections(accepted,accepted["collections"])
 
     def manifest(self,manifest,token):
         # The operator owns the cluster. Send credentials by stdin to loopback,
@@ -147,6 +168,7 @@ os.kill(1,signal.SIGHUP)"""
 def close_access(t,app):
     login="pool_"+app
     t.sql(f"""BEGIN;
+      UPDATE rootcx_system.orm_contracts SET enabled=false WHERE app_id='{app}';
       UPDATE pooled.routes SET enabled=false WHERE installation IN (SELECT id FROM rootcx_system.app_installations WHERE app_id='{app}');
       UPDATE pooled.commands SET deadline=least(deadline,now()) WHERE xid IS NULL AND installation IN (SELECT id FROM rootcx_system.app_installations WHERE app_id='{app}');
       DELETE FROM pooled.workloads WHERE installation IN (SELECT id FROM rootcx_system.app_installations WHERE app_id='{app}');
@@ -184,7 +206,7 @@ def direct_policy(path):
     return routes
 
 
-def activate(t,app,secret,address,grants,callbacks,policy):
+def activate(t,app,secret,address,grants,callbacks,policy,revision=None):
     login="pool_"+app
     if not grants:
         if policy:
@@ -249,6 +271,22 @@ def activate(t,app,secret,address,grants,callbacks,policy):
           WHERE pooled.routes.entity=EXCLUDED.entity AND pooled.routes.write_field=EXCLUDED.write_field;
           DO $$ BEGIN IF NOT EXISTS (SELECT FROM pooled.routes r JOIN rootcx_system.app_installations i ON i.id=r.installation
            WHERE i.app_id='{app}' AND i.active AND r.method='{method}' AND r.enabled) THEN RAISE EXCEPTION 'incompatible callback registration'; END IF; END $$;""")
+    if revision:
+        revision=UUID(str(revision))
+        # Open the projection and mark the deployment live atomically. A
+        # crash before COMMIT never makes a partially deployed schema usable.
+        sql.append(f"""GRANT EXECUTE ON FUNCTION rootcx_system.orm_enabled(text) TO "{login}";
+          DO $$ BEGIN
+            UPDATE rootcx_system.orm_contracts SET enabled=true WHERE app_id='{app}' AND revision='{revision}';
+            IF NOT FOUND THEN RAISE EXCEPTION 'Stale revision'; END IF;
+            UPDATE rootcx_system.oci_deployments d SET state='deployed',finished_at=clock_timestamp()
+            WHERE id='{revision}' AND app_id='{app}' AND state='applying' AND expires_at>clock_timestamp()
+            AND NOT EXISTS (SELECT FROM (VALUES(d.actor,'admin:workloads.deploy'),(d.reviewer,'admin:workloads.approve')) p(uid,perm)
+                WHERE NOT EXISTS (SELECT FROM rootcx_system.users u WHERE u.id=p.uid AND u.disabled_at IS NULL
+                    AND u.kind='human' AND (rootcx_system.has_permission(u.id,p.perm)
+                    OR rootcx_system.has_permission(u.id,p.perm||':{app}'))));
+            IF NOT FOUND THEN RAISE EXCEPTION 'Deployment expired or authority withdrawn'; END IF;
+          END $$;""")
     sql.append("COMMIT;")
     t.sql("\n".join(sql))
 
@@ -267,7 +305,8 @@ def claim(t, app, image):
               AND (rootcx_system.has_permission(u.id, 'admin:workloads.deploy:{app}')
                 OR rootcx_system.has_permission(u.id, 'admin:workloads.deploy'))
           ) THEN 'applying' ELSE 'denied' END result
-        FROM rootcx_system.oci_deployments d WHERE app_id='{app}' AND state='pending' FOR UPDATE
+        FROM rootcx_system.oci_deployments d WHERE app_id='{app}' AND state='pending'
+          AND (contract IS NULL OR reviewer IS NOT NULL OR expires_at<=clock_timestamp()) FOR UPDATE
       )
       UPDATE rootcx_system.oci_deployments d SET state=decision.result,
         finished_at=CASE WHEN decision.result<>'applying' THEN clock_timestamp() END
@@ -330,15 +369,30 @@ def run(args):
                 request_id = claim(t, app, work["image"])
                 if not request_id:
                     return
-            # Core performs its own authorization and data-loss preflight.
-            # Close the data plane before applying any schema changes.
+            reviewed = request_id and t.sql(
+                f"SELECT contract IS NOT NULL FROM rootcx_system.oci_deployments WHERE id='{request_id}'"
+            ) == "t"
+            if reviewed:
+                if set(work)!={"image"} or (args.directory/"manifest.json").exists() or policy:
+                    raise ValueError("use only workload.json with the approved image for ORM deployments")
+                config["sqlAccess"]=True
+                subprocess.run(t.h+["template",release,chart,"-f","-"],input=json.dumps(config),text=True,
+                               stdout=subprocess.DEVNULL,check=True)
+            elif t.sql(f"SELECT EXISTS(SELECT FROM rootcx_system.orm_contracts WHERE app_id='{app}')")=="t":
+                raise ValueError("a reviewed schema is required")
             close_access(t,app)
-            t.manifest(manifest,token)
+            if reviewed:
+                grants=t.apply_reviewed(app,request_id,work["image"],token)
+            else:
+                t.manifest(manifest,token)
             secret=t.credentials("pool_"+app,remove=not grants)
             subprocess.run(t.h+["upgrade","--install",release,chart,"-f","-","--wait","--timeout","4m"],
                            input=json.dumps(config),text=True,check=True)
             address=str(ipaddress.ip_address(t.read("get","service",release,"-o","jsonpath={.spec.clusterIP}")))
-            activate(t,app,secret,address,grants,callbacks,policy)
+            activate(t,app,secret,address,grants,callbacks,policy,request_id if reviewed else None)
+            if reviewed:
+                print(request_id, "deployed", flush=True)
+                request_id=None
         else:
             t.sql(f"""UPDATE rootcx_system.oci_deployments SET state='denied',finished_at=clock_timestamp()
                WHERE app_id='{app}' AND state IN ('pending','applying');""")

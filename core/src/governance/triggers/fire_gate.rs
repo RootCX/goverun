@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use crate::auth::identity::principal_enabled;
 use crate::governance::authority::policy::has_permission_db;
-use crate::governance::delegation::grants::is_valid;
+use crate::governance::delegation::grants::valid_trigger;
 
 /// Why a trigger was refused. Each fire site maps this to its own surface
 /// (job failure + log, HTTP error, channel mute) — the gate decides, the caller
@@ -58,7 +58,7 @@ impl std::fmt::Display for FireDenied {
 ///
 /// On success returns the responsible principal (the owner / delegator) so the
 /// caller can attribute the run without re-resolving it.
-pub async fn assert_can_fire(pool: &PgPool, owner: Option<Uuid>, app_id: &str) -> Result<Uuid, FireDenied> {
+pub async fn assert_can_fire(pool: &PgPool, owner: Option<Uuid>, app_id: &str, kind:&str, reference:Option<Uuid>) -> Result<Uuid, FireDenied> {
     let delegator = owner.ok_or(FireDenied::NoOwner)?;
 
     if !principal_enabled(pool, delegator).await {
@@ -66,7 +66,7 @@ pub async fn assert_can_fire(pool: &PgPool, owner: Option<Uuid>, app_id: &str) -
     }
 
     let agent_uid = crate::extensions::agents::agent_user_id(app_id);
-    match is_valid(pool, delegator, agent_uid).await {
+    match valid_trigger(pool, delegator, agent_uid,kind,reference.ok_or(FireDenied::NoDelegation)?).await {
         Ok(true) => {}
         Ok(false) => return Err(FireDenied::NoDelegation),
         Err(e) => return Err(FireDenied::CheckFailed(e.to_string())),

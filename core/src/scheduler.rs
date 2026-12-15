@@ -77,12 +77,12 @@ async fn dispatch_agent_job(
     target_app: &str,
     message: String,
     invoker_user_id: Option<uuid::Uuid>,
-    label: &'static str,
+    (label, reference): (&'static str,Option<uuid::Uuid>),
 ) {
     // Single owned-automation gate (B1): owner present + enabled + valid
     // delegation + still holds app:{id}:invoke. Fail-closed.
     if let Err(denied) = crate::governance::triggers::fire_gate::assert_can_fire(
-        pool, invoker_user_id, target_app,
+        pool, invoker_user_id, target_app, label, reference,
     ).await {
         warn!(msg_id, app_id = %target_app, "{label} agent denied: {denied}");
         let _ = jobs::fail(pool, msg_id).await;
@@ -388,7 +388,8 @@ impl Dispatcher {
             let record = job_msg.payload.get("record").cloned().unwrap_or_default();
             let message = format!("Entity event: {operation} on {entity}\n\nRecord:\n{record}");
 
-            dispatch_agent_job(pool, wm, msg_id, &target_app, message, job_msg.user_id, "hook").await;
+            let reference=job_msg.payload.get("hook_id").and_then(|v|v.as_str()).and_then(|s|s.parse().ok());
+            dispatch_agent_job(pool, wm, msg_id, &target_app, message, job_msg.user_id, ("hook",reference)).await;
             return;
         }
 
@@ -428,7 +429,7 @@ impl Dispatcher {
                 .unwrap_or("Scheduled invocation")
                 .to_string();
 
-            dispatch_agent_job(pool, wm, msg_id, &job_msg.app_id, message, job_msg.user_id, "cron").await;
+            dispatch_agent_job(pool, wm, msg_id, &job_msg.app_id, message, job_msg.user_id, ("cron",job_msg.cron_id)).await;
             return;
         }
 

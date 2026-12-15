@@ -52,6 +52,9 @@ pub async fn install_app(
     let manifest_json = serde_json::to_value(manifest)
         .map_err(|e| RuntimeError::Schema(sqlx::Error::Protocol(e.to_string().into())))?;
     let mut lifecycle = crate::governance::cross_app::lock_app_lifecycle(pool, app_id).await?;
+    if crate::governance::orm::guarded(pool, app_id).await? {
+        return Err(RuntimeError::Conflict("Governed ORM application. Use a reviewed schema release or revoke its workload.".into()));
+    }
     if data_loss == DataLoss::Refuse {
         let pk_types = build_pk_type_map(&manifest.data_contract);
         let lost = crate::schema_sync::data_loss(pool, app_id, &manifest.data_contract, &pk_types).await?;
@@ -231,6 +234,9 @@ pub async fn uninstall_app(
     // Keep the lifecycle lock until all cleanup completes. Cleanup failures are
     // fail-closed and retryable: the committed revocation is never undone.
     let mut lifecycle = crate::governance::cross_app::lock_app_lifecycle(pool, app_id).await?;
+    if crate::governance::orm::guarded(pool, app_id).await? {
+        return Err(RuntimeError::Conflict("Governed ORM application. Use a reviewed schema release or revoke its workload.".into()));
+    }
     let mut tx = lifecycle.begin().await.map_err(RuntimeError::Schema)?;
     crate::governance::cross_app::deactivate_installation_tx(
         &mut tx, app_id, actor_id, "application uninstalled",
@@ -263,7 +269,7 @@ pub async fn uninstall_app(
     Ok(())
 }
 
-fn generate_create_table(app_id: &str, entity: &EntityContract, pk_types: &HashMap<String, String>) -> String {
+pub(crate) fn generate_create_table(app_id: &str, entity: &EntityContract, pk_types: &HashMap<String, String>) -> String {
     let table_name = format!("{}.{}", quote_ident(app_id), quote_ident(&entity.entity_name));
 
     let mut columns: Vec<String> = Vec::new();
@@ -363,7 +369,7 @@ pub(crate) fn build_pk_type_map(entities: &[EntityContract]) -> HashMap<String, 
     map
 }
 
-fn field_to_column(field: &rootcx_types::FieldContract, pk_types: &HashMap<String, String>) -> String {
+pub(crate) fn field_to_column(field: &rootcx_types::FieldContract, pk_types: &HashMap<String, String>) -> String {
     let col_name = quote_ident(&field.name);
     let is_pk = field.is_primary_key.unwrap_or(false) || field.name == "id";
     let field_type = FieldType::from_field(field)
@@ -925,6 +931,11 @@ async fn sync_action_permissions(
 }
 
 async fn register_app(pool: &PgPool, manifest: &AppManifest) -> Result<(), RuntimeError> {
+    let mut conn = pool.acquire().await.map_err(RuntimeError::Schema)?;
+    register_app_tx(&mut conn,manifest).await
+}
+
+pub(crate) async fn register_app_tx(conn: &mut sqlx::PgConnection, manifest: &AppManifest) -> Result<(),RuntimeError> {
     let manifest_json = serde_json::to_value(manifest)
         .map_err(|e| RuntimeError::Schema(sqlx::Error::Protocol(e.to_string())))?;
 
@@ -943,7 +954,7 @@ async fn register_app(pool: &PgPool, manifest: &AppManifest) -> Result<(), Runti
     .bind(&manifest.name)
     .bind(&manifest.version)
     .bind(&manifest_json)
-    .execute(pool)
+    .execute(conn)
     .await
     .map_err(RuntimeError::Schema)?;
 

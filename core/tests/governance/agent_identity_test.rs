@@ -668,7 +668,7 @@ async fn delete_role_invalidates_worker() {
 // ═══════════════════════════════════════════════════════════════════
 
 #[tokio::test]
-async fn legacy_cron_backfilled_to_admin() {
+async fn legacy_cron_does_not_inherit_admin() {
     let rt = harness::TestRuntime::boot().await;
     let pool = rt.pool();
     let app_id = setup_agent_app(&rt).await;
@@ -682,21 +682,18 @@ async fn legacy_cron_backfilled_to_admin() {
     // Re-run the migration (simulates next boot)
     rootcx_core::governance::delegation::migrate_existing_triggers(pool).await.unwrap();
 
-    // The cron should now have created_by set to admin
     let owner: Option<Uuid> = sqlx::query_scalar(
         "SELECT created_by FROM rootcx_system.cron_schedules WHERE app_id = $1 AND name = 'legacy'"
     ).bind(&app_id).fetch_one(pool).await.unwrap();
-    assert!(owner.is_some(), "legacy cron should be backfilled with admin owner");
-
-    // A delegation should exist
-    let agent = agent_uid_for(&app_id);
-    assert!(rootcx_core::governance::delegation::is_valid(pool, owner.unwrap(), agent).await.unwrap(),
-        "delegation should be created for backfilled cron");
+    assert!(owner.is_none(), "orphan must remain unowned");
+    let count:i64=sqlx::query_scalar("SELECT count(*) FROM rootcx_system.delegations WHERE delegatee_uid=$1")
+        .bind(agent_uid_for(&app_id)).fetch_one(pool).await.unwrap();
+    assert_eq!(count,0);
     rt.shutdown().await;
 }
 
 #[tokio::test]
-async fn legacy_webhook_backfilled_to_admin() {
+async fn legacy_webhook_does_not_inherit_admin() {
     let rt = harness::TestRuntime::boot().await;
     let pool = rt.pool();
     let app_id = setup_agent_app(&rt).await;
@@ -711,11 +708,10 @@ async fn legacy_webhook_backfilled_to_admin() {
     let owner: Option<Uuid> = sqlx::query_scalar(
         "SELECT created_by FROM rootcx_system.webhooks WHERE app_id = $1 AND name = 'legacy-wh'"
     ).bind(&app_id).fetch_one(pool).await.unwrap();
-    assert!(owner.is_some(), "legacy webhook should be backfilled with admin owner");
-
-    let agent = agent_uid_for(&app_id);
-    assert!(rootcx_core::governance::delegation::is_valid(pool, owner.unwrap(), agent).await.unwrap(),
-        "delegation should be created for backfilled webhook");
+    assert!(owner.is_none(), "orphan must remain unowned");
+    let count:i64=sqlx::query_scalar("SELECT count(*) FROM rootcx_system.delegations WHERE delegatee_uid=$1")
+        .bind(agent_uid_for(&app_id)).fetch_one(pool).await.unwrap();
+    assert_eq!(count,0);
     rt.shutdown().await;
 }
 
@@ -1499,5 +1495,29 @@ async fn cron_refused_when_owner_lacks_invoke() {
     ).bind(msg_id).fetch_optional(pool).await.unwrap();
     assert!(archived.is_none(),
         "cron job should be FAILED (deleted, not archived) when owner lacks invoke permission");
+    rt.shutdown().await;
+}
+
+#[tokio::test]
+async fn revoking_one_automation_survives_restart_and_a_second_grant() {
+    let rt = harness::TestRuntime::boot().await;
+    let pool = rt.pool();
+    let app = setup_agent_app(&rt).await;
+    let agent = agent_uid_for(&app);
+    let owner:Uuid=sqlx::query_scalar("SELECT id FROM rootcx_system.users WHERE email='admin@test.local'")
+        .fetch_one(pool).await.unwrap();
+    let (a,b)=(Uuid::new_v4(),Uuid::new_v4());
+    use rootcx_core::governance::delegation as grants;
+    for id in [a,b] {
+        sqlx::query("INSERT INTO rootcx_system.cron_schedules(id,app_id,name,schedule,payload,overlap_policy,created_by)
+            VALUES($1,$2,$3,'0 0 * * *','{}','skip',$4)")
+            .bind(id).bind(&app).bind(id.to_string()).bind(owner).execute(pool).await.unwrap();
+        grants::create(pool,owner,agent,"cron",Some(id)).await.unwrap();
+    }
+    grants::revoke_by_trigger(pool,"cron",a).await.unwrap();
+    grants::migrate_existing_triggers(pool).await.unwrap();
+    assert!(!grants::valid_trigger(pool,owner,agent,"cron",a).await.unwrap());
+    assert!(!grants::valid_trigger(pool,owner,agent,"hook",b).await.unwrap());
+    assert!(grants::valid_trigger(pool,owner,agent,"cron",b).await.unwrap());
     rt.shutdown().await;
 }

@@ -189,7 +189,7 @@ async fn read(
             .as_array()
             .map_or(0, |rows| rows.len() as i64),
     };
-    sqlx::query("RESET ROLE")
+    sqlx::query("SET LOCAL SESSION AUTHORIZATION DEFAULT")
         .execute(&mut *tx)
         .await
         .map_err(|_| "public audit unavailable")?;

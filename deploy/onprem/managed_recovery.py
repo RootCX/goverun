@@ -96,6 +96,7 @@ def backup(op):
         meta = {
             "format": 3,
             "pool_roles": roles,
+            "orm_apps": json.loads(sql(op, "SELECT coalesce(json_agg(app_id ORDER BY app_id),'[]') FROM rootcx_system.orm_contracts")),
             "source": op.a.namespace,
             "core": op.values["coreImage"],
             "postgres": image(op),
@@ -165,6 +166,10 @@ def restore(op):
             raise RuntimeError("refusing to restore over an existing database")
         logins = []
         roles = ["CREATE ROLE rootcx_app_executor NOLOGIN NOINHERIT NOBYPASSRLS;"]
+        for app in meta.get("orm_apps",[]):
+            if not re.fullmatch(r"[a-z][a-z0-9_]{0,30}", app):
+                raise ValueError("unexpected ORM schema")
+            roles.append(f'CREATE ROLE "gv_owner_{app}" NOLOGIN NOSUPERUSER NOINHERIT NOBYPASSRLS;')
         for name in sorted(meta["pool_roles"]):
             roles.extend(
                 [

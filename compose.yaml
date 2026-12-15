@@ -25,6 +25,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      GOVERUN_LOCAL_IMPORT: "1"
       GOVERUN_CONTROL_BIND: control
       GOVERUN_WEB_DOMAIN: localhost:9101
       ROOTCX_POOLED_INGRESS: "1"

@@ -57,22 +57,25 @@ pub async fn bootstrap(pool: &PgPool) -> Result<(), RuntimeError> {
     Ok(())
 }
 
-/// Backfill delegations for existing triggers. Must run AFTER extension bootstrap
-/// has added `created_by` columns to crons/hooks/webhooks tables.
+/// Bootstrap never creates authority. An operator must explicitly re-register
+/// legacy automations whose owner or delegation is missing.
 pub async fn migrate_existing_triggers(pool: &PgPool) -> Result<(), RuntimeError> {
-    let fallback_admin = resolve_primary_admin(pool).await;
-    migrate_existing_crons(pool, fallback_admin).await?;
-    migrate_existing_hooks(pool, fallback_admin).await?;
-    migrate_existing_webhooks(pool, fallback_admin).await?;
+    let count:i64=sqlx::query_scalar("SELECT count(*) FROM (
+        SELECT id FROM rootcx_system.cron_schedules WHERE created_by IS NULL
+        UNION ALL SELECT id FROM rootcx_system.entity_hooks WHERE created_by IS NULL AND action_type='agent'
+        UNION ALL SELECT id FROM rootcx_system.webhooks WHERE created_by IS NULL AND method='agent'
+    ) orphan").fetch_one(pool).await.map_err(err)?;
+    if count>0 {tracing::warn!(count,"ownerless automations require explicit re-registration");}
     Ok(())
 }
 
-async fn resolve_primary_admin(pool: &PgPool) -> Option<Uuid> {
-    sqlx::query_scalar::<_, Uuid>(
-        "SELECT user_id FROM rootcx_system.rbac_assignments \
-         WHERE role = 'admin' \
-         ORDER BY assigned_at ASC LIMIT 1"
-    ).fetch_optional(pool).await.ok().flatten()
+pub async fn valid_trigger(pool:&PgPool, delegator:Uuid, delegatee:Uuid, kind:&str, reference:Uuid) -> Result<bool,RuntimeError>{
+    sqlx::query_scalar("SELECT EXISTS(SELECT FROM rootcx_system.delegations d
+      JOIN rootcx_system.users u ON u.id=d.delegatee_uid
+      WHERE d.delegator_uid=$1 AND d.delegatee_uid=$2 AND u.disabled_at IS NULL AND u.kind='agent'
+      AND d.trigger_type=$3 AND d.trigger_ref=$4 AND d.revoked_at IS NULL
+      AND (d.expires_at IS NULL OR d.expires_at>clock_timestamp()))")
+      .bind(delegator).bind(delegatee).bind(kind).bind(reference).fetch_one(pool).await.map_err(err)
 }
 
 pub async fn is_valid(pool: &PgPool, delegator: Uuid, delegatee: Uuid) -> Result<bool, RuntimeError> {
@@ -129,87 +132,5 @@ pub async fn revoke_by_trigger(pool: &PgPool, trigger_type: &str, trigger_ref: U
         "UPDATE rootcx_system.delegations SET revoked_at = now() \
          WHERE trigger_type = $1 AND trigger_ref = $2 AND revoked_at IS NULL"
     ).bind(trigger_type).bind(trigger_ref).execute(pool).await.map_err(err)?;
-    Ok(())
-}
-
-async fn migrate_existing_crons(pool: &PgPool, fallback_admin: Option<Uuid>) -> Result<(), RuntimeError> {
-    // Backfill created_by for orphan crons (pre-upgrade rows)
-    if let Some(admin) = fallback_admin {
-        sqlx::query("UPDATE rootcx_system.cron_schedules SET created_by = $1 WHERE created_by IS NULL")
-            .bind(admin).execute(pool).await.map_err(err)?;
-    }
-
-    let rows: Vec<(Uuid, String, Uuid)> = sqlx::query_as(
-        "SELECT cs.id, cs.app_id, cs.created_by FROM rootcx_system.cron_schedules cs \
-         WHERE cs.created_by IS NOT NULL \
-           AND EXISTS(SELECT 1 FROM rootcx_system.agents WHERE app_id = cs.app_id) \
-           AND NOT EXISTS( \
-               SELECT 1 FROM rootcx_system.delegations d \
-               WHERE d.trigger_type = 'cron' AND d.trigger_ref = cs.id AND d.revoked_at IS NULL)"
-    ).fetch_all(pool).await.map_err(err)?;
-
-    for (cron_id, app_id, delegator) in rows {
-        let agent_uid = crate::extensions::agents::agent_user_id(&app_id);
-        let _ = create(pool, delegator, agent_uid, "cron", Some(cron_id)).await;
-    }
-    Ok(())
-}
-
-async fn migrate_existing_hooks(pool: &PgPool, fallback_admin: Option<Uuid>) -> Result<(), RuntimeError> {
-    // Backfill created_by for orphan hooks
-    if let Some(admin) = fallback_admin {
-        sqlx::query("UPDATE rootcx_system.entity_hooks SET created_by = $1 WHERE created_by IS NULL AND action_type = 'agent'")
-            .bind(admin).execute(pool).await.map_err(err)?;
-    }
-
-    let rows: Vec<(Uuid, String, Option<serde_json::Value>, Uuid)> = sqlx::query_as(
-        "SELECT h.id, h.app_id, h.action_config, h.created_by FROM rootcx_system.entity_hooks h \
-         WHERE h.created_by IS NOT NULL AND h.action_type = 'agent' \
-           AND NOT EXISTS( \
-               SELECT 1 FROM rootcx_system.delegations d \
-               WHERE d.trigger_type = 'hook' AND d.trigger_ref = h.id AND d.revoked_at IS NULL)"
-    ).fetch_all(pool).await.map_err(err)?;
-
-    for (hook_id, app_id, config, delegator) in rows {
-        let target = config.as_ref()
-            .and_then(|c| c.get("app_id")).and_then(|v| v.as_str())
-            .unwrap_or(&app_id);
-        let agent_uid = crate::extensions::agents::agent_user_id(target);
-        let _ = create(pool, delegator, agent_uid, "hook", Some(hook_id)).await;
-    }
-    Ok(())
-}
-
-async fn migrate_existing_webhooks(pool: &PgPool, fallback_admin: Option<Uuid>) -> Result<(), RuntimeError> {
-    // Backfill created_by for orphan webhooks on agent apps
-    if let Some(admin) = fallback_admin {
-        sqlx::query(
-            "UPDATE rootcx_system.webhooks SET created_by = $1 \
-             WHERE created_by IS NULL \
-               AND EXISTS(SELECT 1 FROM rootcx_system.agents WHERE app_id = rootcx_system.webhooks.app_id)"
-        ).bind(admin).execute(pool).await.map_err(err)?;
-    }
-
-    // Migrate legacy webhooks on agent apps to the "agent" method convention.
-    // The old code routed ALL webhooks on agent-apps to the agent; preserve that behavior.
-    sqlx::query(
-        "UPDATE rootcx_system.webhooks SET method = 'agent' \
-         WHERE method != 'agent' \
-           AND EXISTS(SELECT 1 FROM rootcx_system.agents WHERE app_id = rootcx_system.webhooks.app_id)"
-    ).execute(pool).await.map_err(err)?;
-
-    let rows: Vec<(Uuid, String, Uuid)> = sqlx::query_as(
-        "SELECT w.id, w.app_id, w.created_by FROM rootcx_system.webhooks w \
-         WHERE w.created_by IS NOT NULL \
-           AND EXISTS(SELECT 1 FROM rootcx_system.agents WHERE app_id = w.app_id) \
-           AND NOT EXISTS( \
-               SELECT 1 FROM rootcx_system.delegations d \
-               WHERE d.trigger_type = 'webhook' AND d.trigger_ref = w.id AND d.revoked_at IS NULL)"
-    ).fetch_all(pool).await.map_err(err)?;
-
-    for (wh_id, app_id, delegator) in rows {
-        let agent_uid = crate::extensions::agents::agent_user_id(&app_id);
-        let _ = create(pool, delegator, agent_uid, "webhook", Some(wh_id)).await;
-    }
     Ok(())
 }

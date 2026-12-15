@@ -1,11 +1,12 @@
 import { SQL } from "bun"
 import { createHash, randomBytes } from "node:crypto"
-import { parseContract, provision, webAudit, type Entity } from "./web"
+import { parseContract, provision, webAudit, type Contract, type Entity } from "./web"
 
 const web = process.env.GOVERUN_WEB === "1"
 let entities = ["tasks"]
 const origin = "http://127.0.0.1:9100"
-const [action, app, ...args] = process.argv.slice(2)
+const [command, app, ...args] = process.argv.slice(2)
+const action = command === "import" ? "deploy" : command
 const user = (action === "access" ? args[1] : args[0]) ?? "dev"
 const role = `local:${app}:${user}`
 const email = `${user}@${app}.test`
@@ -121,7 +122,7 @@ async function audit() {
 }
 
 async function main() {
-  const limit = { deploy: 0, audit: 0, access: 2, login: 1 }[action]
+  const limit = { close: 0, deploy: 0, audit: 0, access: 2, login: 1 }[action]
   if (
     limit === undefined ||
     args.length > limit ||
@@ -131,6 +132,24 @@ async function main() {
   }
   if (action === "access" && !Object.hasOwn(modes, args[0])) {
     throw new Error("Choose editor, viewer or none.")
+  }
+  if (action === "close" && web) {
+    const db = new SQL(process.env.LOCAL_DATABASE_URL!)
+    try {
+      await db.begin(async tx => {
+        await tx`UPDATE rootcx_system.orm_contracts SET enabled=false WHERE app_id=${app}`
+        await tx`DELETE FROM pooled.workloads WHERE installation IN (
+          SELECT id FROM rootcx_system.app_installations WHERE app_id=${app})`
+        await tx.unsafe(`DO $$ BEGIN
+          IF EXISTS (SELECT FROM pg_roles WHERE rolname='pool_${app}' AND shobj_description(oid,'pg_authid')='Goverun local app') THEN
+            ALTER ROLE "pool_${app}" NOLOGIN;
+          END IF;
+        END $$`).simple()
+      })
+      await db`SELECT pg_terminate_backend(pid) FROM pg_stat_activity JOIN pg_roles ON usesysid=oid
+        WHERE usename=${"pool_"+app} AND shobj_description(oid,'pg_authid')='Goverun local app'`
+    } finally { await db.close() }
+    return
   }
   const session = await authenticate()
   token = session.accessToken
@@ -143,8 +162,11 @@ async function main() {
 
 async function execute() {
   if (web && action === "deploy") {
-    const contract = parseContract(app, await Bun.stdin.text())
-    await api("/apps", contract)
+    const raw = await Bun.stdin.text()
+    const contract = command === "import"
+      ? await api<Contract>(`/apps/${app}/development-schema`,JSON.parse(raw))
+      : parseContract(app,raw)
+    if (command !== "import") await api("/apps", contract)
     const db = new SQL(process.env.LOCAL_DATABASE_URL!)
     try {
       await provision(db, contract, process.env.CONNECTOR_SECRET ?? "")

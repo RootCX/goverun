@@ -473,7 +473,7 @@ pub(crate) async fn execute(
         // The business change and its success audit have one commit. Audit
         // failure must roll back the write, not merely hide its response.
         let audit = async {
-            sqlx::query("RESET ROLE").execute(&mut *tx).await?;
+            sqlx::query("SET LOCAL SESSION AUTHORIZATION DEFAULT").execute(&mut *tx).await?;
             cross_app::insert_read_audit(
                 &mut tx,
                 authority.as_ref(),

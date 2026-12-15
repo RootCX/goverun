@@ -63,7 +63,13 @@ pub(crate) async fn bootstrap_projection(pool: &PgPool) -> Result<(), RuntimeErr
 pub(crate) async fn install(pool: &PgPool, manifest: &AppManifest) -> Result<(), RuntimeError> {
     validate(manifest)?;
     let mut tx = pool.begin().await.map_err(RuntimeError::Schema)?;
-    reconcile(&mut tx, manifest).await?;
+    install_tx(&mut tx, manifest).await?;
+    tx.commit().await.map_err(RuntimeError::Schema)
+}
+
+pub(crate) async fn install_tx(tx: &mut PgConnection, manifest: &AppManifest) -> Result<(),RuntimeError> {
+    validate(manifest)?;
+    reconcile(tx, manifest).await?;
     sqlx::query(
         "INSERT INTO rootcx_system.row_access_contracts (app_id, version, entities)
          VALUES ($1, $2, $3) ON CONFLICT (app_id) DO UPDATE
@@ -73,7 +79,7 @@ pub(crate) async fn install(pool: &PgPool, manifest: &AppManifest) -> Result<(),
     .bind(contract_version(manifest))
     .bind(serde_json::to_value(&manifest.data_contract).map_err(|e| RuntimeError::Invalid(e.to_string()))?)
     .execute(&mut *tx).await.map_err(RuntimeError::Schema)?;
-    tx.commit().await.map_err(RuntimeError::Schema)
+    Ok(())
 }
 
 async fn reconcile(conn: &mut PgConnection, manifest: &AppManifest) -> Result<(), RuntimeError> {
@@ -110,6 +116,7 @@ async fn reconcile(conn: &mut PgConnection, manifest: &AppManifest) -> Result<()
         let guard = entities.get(table.as_str()).map_or(table.as_str(), |e| e.keys_entity());
         policies::apply_table_rls(conn, schema, table, guard, &owners, shared.as_deref(), &sensitive, approved_read).await?;
     }
+    crate::governance::orm::projection(conn, schema, &tables).await?;
     let parents: Vec<String> = owners.values().filter_map(|(_, p)| p.clone()).collect();
     policies::prune_owner_resolvers_tx(conn, schema, &parents).await?;
     sharing::prune(conn, schema, &shared_resolvers).await?;

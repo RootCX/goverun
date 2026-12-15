@@ -2,7 +2,8 @@ import { SQL } from "bun"
 
 type Field = { name: string; type: string; owner?: boolean; sensitive?: boolean }
 export type Entity = { entityName: string; fields: Field[] }
-type Contract = { appId: string; name: string; version: string; dataContract: Entity[] }
+type Projection = { entity: string; select: string[]; insert: string[]; update: string[]; delete: boolean }
+export type Contract = { appId: string; name?: string; version?: string; dataContract: Entity[]; revision?: string; collections?: Projection[] }
 
 function identifier(value: string) {
   if (!/^[a-z][a-z0-9_]{0,62}$/.test(value)) throw new Error("Invalid SQL identifier.")
@@ -12,6 +13,8 @@ function identifier(value: string) {
 export function parseContract(app: string, raw: string): Contract {
   const input = JSON.parse(raw || "{}")
   if (input.appId && input.appId !== app) throw new Error("The contract appId must match the directory name.")
+  if (Object.keys(input).some((key) => !["appId","name","version","dataContract"].includes(key)))
+    throw new Error("Local web manifests support appId, name, version and dataContract.")
   const dataContract: Entity[] = input.dataContract ?? []
   for (const entity of dataContract) {
     identifier(entity.entityName)
@@ -23,16 +26,16 @@ export function parseContract(app: string, raw: string): Contract {
   return { appId: app, name: input.name ?? app, version: input.version ?? "1.0.0", dataContract }
 }
 
-function projection(app: string, role: string, entity: Entity) {
+function projection(app: string, role: string, entity: Entity, approved?: Projection) {
   const table = identifier(app) + "." + identifier(entity.entityName)
   const fields = entity.fields.filter(
     (f) => !f.sensitive && !["id", "created_at", "updated_at"].includes(f.name),
   )
-  const columns = fields.map((f) => identifier(f.name)).join(",")
-  const editable = fields
-    .filter((f) => !f.owner)
-    .map((f) => identifier(f.name))
-    .join(",")
+  const names = (items: string[]) => items.map(identifier).join(",")
+  const columns = fields.map((f) => f.name)
+  const selected = names(approved?.select ?? ["id", ...columns])
+  const inserted = names(approved?.insert ?? columns)
+  const editable = names(approved?.update ?? fields.filter((f) => !f.owner).map((f) => f.name))
   return `
     DO $$ BEGIN IF NOT EXISTS (
       SELECT FROM pg_class WHERE oid='${table}'::regclass AND relrowsecurity AND relforcerowsecurity AND EXISTS
@@ -42,7 +45,9 @@ function projection(app: string, role: string, entity: Entity) {
     CREATE POLICY goverun_ticket ON ${table} AS RESTRICTIVE TO ${role}
       USING ((SELECT pooled.live()) AND (SELECT pooled.target()) IS NULL)
       WITH CHECK ((SELECT pooled.live()) AND (SELECT pooled.target()) IS NULL);
-    GRANT SELECT (id,${columns}), INSERT (${columns}) ON ${table} TO ${role};
+    GRANT SELECT (${selected}) ON ${table} TO ${role};
+    ${inserted ? `GRANT INSERT (${inserted}) ON ${table} TO ${role};` : ""}
+    ${approved?.delete ? `GRANT DELETE ON ${table} TO ${role};` : ""}
     ${editable ? `GRANT UPDATE (${editable}) ON ${table} TO ${role};` : ""}
   `
 }
@@ -57,7 +62,13 @@ export async function provision(db: SQL, contract: Contract, secret: string) {
   }
   if (!/^[0-9a-f]{64}$/.test(secret)) throw new Error("Invalid connector credential.")
   const role = identifier("pool_" + app)
-  const grants = dataContract.map((entity) => projection(app, role, entity)).join("\n")
+  const revision = contract.revision
+  if (revision && !/^[0-9a-f-]{36}$/.test(revision)) throw new Error("Invalid revision.")
+  const grants = dataContract.map((entity) => {
+    const approved = contract.collections?.find((item) => item.entity === entity.entityName)
+    if (revision && !approved) throw new Error("Missing approved projection.")
+    return projection(app, role, entity, approved)
+  }).join("\n")
   // Strip previous column privileges before any change in the projection.
   await db.begin(async (tx) => {
     await tx
@@ -86,6 +97,11 @@ export async function provision(db: SQL, contract: Contract, secret: string) {
         EXECUTE format('REVOKE ALL PRIVILEGES ON %s FROM ${role}',tab.rel);
       END LOOP; END $$;
       ${grants}
+      ${revision ? `GRANT EXECUTE ON FUNCTION rootcx_system.orm_enabled(text) TO ${role};
+      DO $$ BEGIN
+        UPDATE rootcx_system.orm_contracts SET enabled=true WHERE app_id='${app}' AND revision='${revision}';
+        IF NOT FOUND THEN RAISE EXCEPTION 'Stale revision'; END IF;
+      END $$;` : ""}
       INSERT INTO pooled.workloads(installation,address)
         SELECT id,'127.0.0.1'::inet FROM rootcx_system.app_installations WHERE app_id='${app}' AND active
         ON CONFLICT(installation) DO NOTHING;
@@ -96,6 +112,11 @@ export async function provision(db: SQL, contract: Contract, secret: string) {
 }
 
 export async function webAudit(db: SQL, app: string) {
+  const revisions = await db`SELECT r.applied_at, r.id, r.plan, r.actor, r.reviewer, r.executor,
+      coalesce(c.enabled,false) AS active FROM rootcx_system.orm_revisions r
+      LEFT JOIN rootcx_system.orm_contracts c ON c.revision=r.id
+      WHERE r.app_id=${app} ORDER BY applied_at DESC LIMIT 10`
+  for (const rev of revisions) console.log("Schema",JSON.stringify(rev))
   const rows = await db`SELECT a.started_at, u.email, a.verb, a.status, a.outcome, a.trace
     FROM pooled.http_audit a LEFT JOIN rootcx_system.users u ON a.actor=u.id
     WHERE a.route='web' AND a.source_app=${app}
