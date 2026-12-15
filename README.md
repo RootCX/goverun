@@ -8,40 +8,35 @@ Goverun is a self-hosted application server for internal apps and AI agents. Man
 
 ## Getting Started
 
-Install the [Goverun CLI](https://github.com/RootCX/goverun/releases/latest) with Node.js 22 or later. To run apps locally, you’ll also need Docker Compose 2.33.1+, Bash and OpenSSL.
-
-```sh
-npm install -g https://github.com/RootCX/goverun/releases/download/v0.1.0/goverun-cli-0.1.0.tgz
-```
+You’ll need Node.js 22+, Docker Compose 2.33.1+, Bash and OpenSSL.
 
 ### Create a new app
 
 ```sh
-goverun init tasks
+npx goverun init tasks
 ```
 
-Goverun starts the server, creates a [Next.js app](./next) in `tasks/` and deploys it to your machine. Open the link in your terminal and add a task.
+Goverun starts the server, creates a [Next.js app](./next) in `tasks/` and deploys it locally. Open the link in your terminal and add a task.
 
-Try `goverun access tasks viewer` and add another task. You’ll see **Permission denied**. Run `goverun audit tasks` to inspect the requests and your first write.
-
-<details>
-<summary>Run with npx instead</summary>
-
-```sh
-npx -y https://github.com/RootCX/goverun/releases/download/v0.1.0/goverun-cli-0.1.0.tgz init tasks
-```
-
-</details>
+Run `npx goverun access tasks viewer` and try adding another task. You’ll see **Permission denied**. Run `npx goverun audit tasks` to see the requests and your first write.
 
 ### Deploy an existing app
 
 Run this from the directory containing your Dockerfile. Your HTTP server should listen on `0.0.0.0:8080`. Exclude secrets from the build context with a `.dockerignore`.
 
 ```sh
-goverun deploy
+npx goverun deploy
 ```
 
 Goverun checks access, forwards the user’s identity in `X-Goverun-User` and `X-Goverun-Email`, and logs each request. An app without a data contract receives no database credentials.
+
+### Install the CLI
+
+To use `goverun` directly, install the [npm package](https://www.npmjs.com/package/goverun) globally.
+
+```sh
+npm install -g goverun
+```
 
 [Deploy to Kubernetes](./deploy/onprem/README.md#deploy-an-app) · [Browse examples](#examples)
 

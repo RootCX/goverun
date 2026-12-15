@@ -25,7 +25,7 @@ Both profiles use PgBouncer, pg_cron and pgmq.
 
 ## Deploy an app
 
-Your platform team provides a Goverun URL and an approved image digest. Set `DIGEST` to the 64 hex characters after `sha256:` and sign in with your company account. You only need the [CLI](../../README.md#getting-started) and the `admin:workloads.deploy:portal` permission. You can leave kubectl and the cluster credentials with the platform team.
+Your platform team provides a Goverun URL and an approved image digest. Set `DIGEST` to the 64 hex characters after `sha256:` and sign in with your company account. You only need the [CLI](../../README.md#install-the-cli) and the `admin:workloads.deploy:portal` permission. You can leave kubectl and the cluster credentials with the platform team.
 
 ```sh
 goverun login --server https://core.example.com
@@ -39,7 +39,7 @@ Run `goverun status ID --server https://core.example.com --app portal` to check 
 
 ## Install a tenant
 
-Start with the base profile on a cluster that enforces NetworkPolicies and provisions ReadWriteOnce volumes. On the operator’s machine, install the [CLI](../../README.md#getting-started), Helm, kubectl, Python 3.11+ and OpenSSL 3.
+Start with the base profile on a cluster that enforces NetworkPolicies and provisions ReadWriteOnce volumes. On the operator’s machine, install the [CLI](../../README.md#install-the-cli), Helm, kubectl, Python 3.11+ and OpenSSL 3.
 
 ```bash
 conf=/secure/kubeconfig
