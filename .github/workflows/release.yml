@@ -1,6 +1,11 @@
 name: Release Goverun
 on:
   workflow_dispatch:
+    inputs:
+      verify_only:
+        description: Verify the current CLI release on npm without building or publishing
+        type: boolean
+        default: false
   push:
     tags: ['v*']
 permissions:
@@ -34,6 +39,7 @@ jobs:
           python3 -B deploy/onprem/tests/direct_contract.py
           python3 -B deploy/onprem/tests/replica_contract.py
   images:
+    if: ${{ !inputs.verify_only }}
     needs: checks
     strategy:
       fail-fast: false
@@ -162,7 +168,7 @@ jobs:
             --title "Goverun $version" --notes-file notes.md *.tgz images.json SHA256SUMS
   npm:
     needs: release
-    if: vars.GOVERUN_NPM_OIDC == 'true'
+    if: github.ref_type == 'tag' && vars.GOVERUN_NPM_OIDC == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -182,4 +188,39 @@ jobs:
       - run: |
           cd dist
           sha256sum -c SHA256SUMS
-          npm publish --access public --provenance goverun-cli-*.tgz
+          npm publish --ignore-scripts --access public --provenance goverun-cli-*.tgz
+  verify-npm:
+    needs: [checks, npm]
+    if: >-
+      ${{ !cancelled() && needs.checks.result == 'success' &&
+          (inputs.verify_only || needs.npm.result == 'success') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.checks.outputs.version }}
+    steps:
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Fetch the released CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --pattern "goverun-cli-$VERSION.tgz"
+      - name: Check public npm availability and archive integrity
+        run: |
+          # npm can acknowledge publication before latest points to the new version.
+          for attempt in {1..40}; do
+            if curl -fsS --max-time 10 https://registry.npmjs.org/goverun | jq -e --arg v "$VERSION" '."dist-tags".latest == $v' >/dev/null; then
+              npm pack goverun@latest --ignore-scripts --registry=https://registry.npmjs.org/
+              cmp "goverun-$VERSION.tgz" "goverun-cli-$VERSION.tgz"
+              test "$(npx --offline --yes --package="./goverun-$VERSION.tgz" goverun --version)" = "$VERSION"
+              echo "Verified goverun@$VERSION against the GitHub release"
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "::error::npm latest did not reach $VERSION"
+          exit 1
