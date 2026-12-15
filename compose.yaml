@@ -1,0 +1,66 @@
+name: goverun
+
+services:
+  postgres:
+    image: ghcr.io/rootcx/postgresql:16-pgmq1.5.0-rootcx1@sha256:0b6588e34adb8ba0b34b87cb9799e0b1c6d56fec6397a8b0fb1a3874dd523c4d
+    entrypoint: ["/pg-entrypoint.sh"]
+    environment:
+      PGDATA: /var/lib/postgresql/pgdata
+      POSTGRES_DB: goverun
+      POSTGRES_USER: goverun
+      POSTGRES_PASSWORD: local
+    healthcheck:
+      test: ["CMD-SHELL", "PGPASSWORD=$$POSTGRES_PASSWORD psql -h postgres -U goverun -d goverun -c 'SELECT 1'"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    networks: [database]
+    volumes: [postgres-data:/var/lib/postgresql]
+
+  core:
+    build: .
+    image: goverun-core:local
+    pull_policy: never
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      GOVERUN_CONTROL_BIND: control
+      GOVERUN_WEB_DOMAIN: localhost:9101
+      ROOTCX_POOLED_INGRESS: "1"
+      DATABASE_URL: &db postgres://goverun:local@postgres:5432/goverun
+    ports:
+      - "127.0.0.1:9100:9100"
+      - "127.0.0.1:9101:9101"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://control:9100/ready"]
+      interval: 2s
+      timeout: 5s
+      retries: 45
+    networks:
+      default:
+        aliases: [control]
+        gw_priority: 1
+      database:
+
+  operator:
+    profiles: [tools]
+    image: goverun-core:local
+    pull_policy: never
+    depends_on:
+      core:
+        condition: service_healthy
+    entrypoint: ["/opt/rootcx/resources/bun", "/operator.ts"]
+    volumes:
+      - ./docker/operator.ts:/operator.ts:ro
+      - ./docker/web.ts:/web.ts:ro
+    environment:
+      LOCAL_DATABASE_URL: *db
+    networks: [default, database]
+
+volumes:
+  postgres-data:
+
+networks:
+  database:
+    internal: true

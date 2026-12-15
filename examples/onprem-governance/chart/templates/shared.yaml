@@ -1,0 +1,60 @@
+{{- if .Values.sharedExpenses }}
+apiVersion: v1
+kind: Service
+metadata: {name: shared-notes}
+spec:
+  selector: {component: shared-notes}
+  ports: [{name: tls, port: 8443}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: core-to-shared-notes}
+spec:
+  podSelector: {matchLabels: {component: core}}
+  policyTypes: [Egress]
+  egress:
+    - to: [{podSelector: {matchLabels: {component: shared-notes}}}]
+      ports: [{port: 8443}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: shared-notes}
+spec:
+  podSelector: {matchLabels: {component: shared-notes}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {component: core}}}]
+      ports: [{port: 8443}]
+  egress: []
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: shared-notes}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {component: shared-notes}}
+  template:
+    metadata: {labels: {component: shared-notes, app: expenses}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        {{- include "poc.podSecurity" . | nindent 8 }}
+        runAsUser: 65532
+        fsGroup: 65532
+      containers:
+        - name: runtime
+          image: {{ .Values.sharedRuntimeImage | quote }}
+          resources:
+            {{- toYaml .Values.resources.application | nindent 12 }}
+          securityContext:
+            {{- include "poc.security" . | nindent 12 }}
+          readinessProbe: {tcpSocket: {port: 8443}, periodSeconds: 2}
+          volumeMounts:
+            - {name: guest, mountPath: /guest, readOnly: true}
+            - {name: identity, mountPath: /identity, readOnly: true}
+      volumes:
+        - {name: guest, configMap: {name: shared-guest}}
+        - {name: identity, secret: {secretName: shared-notes-tls, defaultMode: 0440}}
+{{- end }}

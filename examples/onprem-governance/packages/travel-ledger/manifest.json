@@ -1,0 +1,18 @@
+{
+  "appId": "travel_ledger",
+  "name": "Travel ledger",
+  "version": "1.0.0",
+  "dataContract": [
+    {"entityName":"notes","fields":[
+      {"name":"owner_id","type":"uuid","owner":true},
+      {"name":"note_no","type":"text"},
+      {"name":"tenant","type":"text"},
+      {"name":"body","type":"text"}
+    ]},
+    {"entityName":"receipts","fields":[
+      {"name":"owner_id","type":"uuid","owner":true},
+      {"name":"reference","type":"text"},
+      {"name":"internal_memo","type":"text","sensitive":true}
+    ]}
+  ]
+}

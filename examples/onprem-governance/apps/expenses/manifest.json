@@ -1,0 +1,14 @@
+{
+  "appId": "expenses",
+  "name": "Expense notes",
+  "version": "1.0.0",
+  "dataContract": [{
+    "entityName": "notes",
+    "fields": [
+      {"name": "owner_id", "type": "uuid", "owner": true},
+      {"name": "note_no", "type": "text"},
+      {"name": "tenant", "type": "text"},
+      {"name": "body", "type": "text"}
+    ]
+  }]
+}

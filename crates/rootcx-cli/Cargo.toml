@@ -1,0 +1,40 @@
+[package]
+name = "rootcx-cli"
+version = "0.22.0"
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "rootcx"
+path = "src/main.rs"
+
+[dependencies]
+rootcx-client = { workspace = true }
+rootcx-scaffold = { workspace = true }
+rootcx-types = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+clap = { version = "4", features = ["derive"] }
+clap_complete = "4"
+anyhow = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+tar = "0.4"
+flate2 = "1"
+walkdir = "2"
+futures-util = "0.3"
+dirs = "5"
+tempfile = "3"
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
+urlencoding = "2"
+webbrowser = "1"
+cliclack = "0.3"
+self_update = "1.4"
+console = "0.15"
+sha2 = "0.10"
+
+[dev-dependencies]
+sqlx = { workspace = true }
+rootcx-core = { workspace = true }
+rootcx-platform = { workspace = true }
+testcontainers = "0.27"

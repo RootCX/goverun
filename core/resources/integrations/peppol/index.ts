@@ -1,0 +1,509 @@
+/// <reference path="../rootcx-worker.d.ts" />
+import { createHmac, timingSafeEqual } from "crypto";
+import { parseUbl, type ParsedUBLDocument } from "./parseUbl";
+import { generateInvoiceXml, generateCreditNoteXml, escapeXml, extractIdentifier } from "./generateUbl";
+import type { InvoiceParams, CreditNoteParams } from "./generateUbl";
+import { handleWebhook as handleWebhookImpl, type WebhookDeps } from "./webhook-handler";
+
+// ─── Types ───────────────────────────────────────────────────────────────────
+
+interface Config {
+  clientId: string;
+  clientSecret: string;
+  baseUrl?: string;
+  identityUrl?: string;
+  webhookSecret?: string;
+  proxyToken?: string;
+}
+
+interface PeppolCountryConfig {
+  icd: string;
+  identifierDigits: number;
+}
+
+
+// ─── Country Configs ─────────────────────────────────────────────────────────
+
+const BIS3_INVOICE = "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2::Invoice##urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0::2.1";
+const BIS3_CREDIT = "urn:oasis:names:specification:ubl:schema:xsd:CreditNote-2::CreditNote##urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0::2.1";
+const BIS3_PROCESS = "urn:fdc:peppol.eu:2017:poacc:billing:01:1.0";
+const BIS3_IMR_DOCTYPE = "urn:oasis:names:specification:ubl:schema:xsd:ApplicationResponse-2::ApplicationResponse##urn:fdc:peppol.eu:poacc:trns:invoice_response:3::2.1";
+const BIS3_IMR_PROCESS = "urn:fdc:peppol.eu:poacc:bis:invoice_response:3";
+
+const STANDARD_DOC_TYPES = [
+  { name: "BIS Billing 3.0 Invoice", documentTypeIdentifier: BIS3_INVOICE, processIdentifier: BIS3_PROCESS },
+  { name: "BIS Billing 3.0 Credit Note", documentTypeIdentifier: BIS3_CREDIT, processIdentifier: BIS3_PROCESS },
+];
+
+const COUNTRY_CONFIGS: Record<string, PeppolCountryConfig> = {
+  BE: { icd: "0208", identifierDigits: 10 },
+  NL: { icd: "0106", identifierDigits: 8 },
+  FR: { icd: "0009", identifierDigits: 14 },
+  DE: { icd: "0204", identifierDigits: 9 },
+  IT: { icd: "0211", identifierDigits: 11 },
+  ES: { icd: "9920", identifierDigits: 9 },
+  AT: { icd: "9915", identifierDigits: 9 },
+  LU: { icd: "9938", identifierDigits: 13 },
+  PT: { icd: "9946", identifierDigits: 9 },
+  IE: { icd: "9952", identifierDigits: 8 },
+  FI: { icd: "0037", identifierDigits: 8 },
+  SE: { icd: "0007", identifierDigits: 10 },
+  NO: { icd: "0192", identifierDigits: 9 },
+  DK: { icd: "0184", identifierDigits: 8 },
+  PL: { icd: "9945", identifierDigits: 10 },
+  CZ: { icd: "9956", identifierDigits: 8 },
+  RO: { icd: "9947", identifierDigits: 10 },
+  BG: { icd: "9926", identifierDigits: 9 },
+  HR: { icd: "9958", identifierDigits: 11 },
+  SI: { icd: "9948", identifierDigits: 8 },
+  SK: { icd: "9949", identifierDigits: 10 },
+  EE: { icd: "9931", identifierDigits: 8 },
+  LV: { icd: "9932", identifierDigits: 11 },
+  LT: { icd: "9933", identifierDigits: 9 },
+  HU: { icd: "9910", identifierDigits: 8 },
+  CY: { icd: "9955", identifierDigits: 9 },
+  MT: { icd: "9934", identifierDigits: 8 },
+  GR: { icd: "9923", identifierDigits: 9 },
+  SG: { icd: "0195", identifierDigits: 10 },
+  AU: { icd: "0151", identifierDigits: 11 },
+  NZ: { icd: "0088", identifierDigits: 13 },
+  US: { icd: "0199", identifierDigits: 10 },
+  JP: { icd: "0221", identifierDigits: 13 },
+};
+
+function getCountryConfig(countryCode: string): PeppolCountryConfig {
+  return COUNTRY_CONFIGS[countryCode.toUpperCase()] ?? COUNTRY_CONFIGS.BE;
+}
+
+// ─── Dokapi Client ───────────────────────────────────────────────────────────
+
+const USER_AGENT = "RootCX/2.0";
+let cachedToken: { token: string; expiresAt: number } | null = null;
+
+const DEFAULT_BASE = "https://peppol-api.dokapi.io/v1";
+const DEFAULT_IDENTITY = "https://portal.dokapi.io/api/oauth2/token";
+
+async function getAccessToken(config: Config): Promise<string | null> {
+  if (!config.clientId || !config.clientSecret) return config.proxyToken || null;
+  if (cachedToken && Date.now() < cachedToken.expiresAt - 60_000) return cachedToken.token;
+
+  const res = await fetch(config.identityUrl || DEFAULT_IDENTITY, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", "User-Agent": USER_AGENT },
+    body: new URLSearchParams({
+      grant_type: "client_credentials",
+      client_id: config.clientId,
+      client_secret: config.clientSecret,
+      scope: "peppol_api",
+    }),
+  });
+  if (!res.ok) throw new Error(`Dokapi auth failed: ${await res.text()}`);
+  const data = await res.json();
+  cachedToken = { token: data.access_token, expiresAt: Date.now() + data.expires_in * 1000 };
+  return data.access_token;
+}
+
+async function dokapiRequest<T>(config: Config, method: string, endpoint: string, body?: unknown): Promise<T> {
+  const token = await getAccessToken(config);
+  const headers: Record<string, string> = { "Content-Type": "application/json", "User-Agent": USER_AGENT };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(`${config.baseUrl || DEFAULT_BASE}${endpoint}`, {
+    method,
+    headers,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!res.ok) {
+    const ct = res.headers.get("content-type");
+    const errMsg = ct?.includes("application/json")
+      ? JSON.stringify(await res.json().catch(() => res.statusText))
+      : await res.text();
+    throw new Error(`Dokapi API ${res.status}: ${errMsg}`);
+  }
+  if (res.status === 204 || !res.headers.get("content-type")?.includes("application/json")) return undefined as T;
+  const text = await res.text();
+  return text ? JSON.parse(text) : (undefined as T);
+}
+
+function formatToPeppolId(identifier: string, countryConfig: PeppolCountryConfig): string {
+  const clean = identifier.replace(/[^0-9]/g, "");
+  return `${countryConfig.icd}:${clean.padStart(countryConfig.identifierDigits, "0")}`;
+}
+
+// ─── UBL Generator ───────────────────────────────────────────────────────────
+
+
+function generateTestInvoiceXml(peppolId: string, vatNumber: string): { xml: string; invoiceNumber: string } {
+  const today = new Date().toISOString().split("T")[0];
+  const invoiceNumber = `TEST-${Date.now()}`;
+  const xml = generateInvoiceXml({
+    invoiceNumber, issueDate: today, dueDate: today, currency: "EUR",
+    supplier: { peppolId, name: "Test Sender", vatNumber, street: "Test Street 1", city: "Brussels", postalCode: "1000", countryCode: "BE" },
+    customer: { peppolId, name: "Test Receiver", vatNumber, street: "Test Street 2", city: "Brussels", postalCode: "1000", countryCode: "BE" },
+    lines: [{ id: "1", description: "Test Product", quantity: 1, unitPrice: 100, taxPercent: 0, taxCategory: "E", lineAmount: 100 }],
+    taxTotal: 0, taxableAmount: 100, payableAmount: 100, note: "Test invoice - do not process",
+  });
+  return { xml, invoiceNumber };
+}
+
+// ─── Action Handlers ─────────────────────────────────────────────────────────
+
+async function registerParticipant(config: Config, input: any) {
+  const { vatNumber, companyName, countryCode = "BE" } = input;
+  if (!vatNumber) throw new Error("vatNumber is required");
+  if (!companyName) throw new Error("companyName is required");
+
+  const cc = countryCode.toUpperCase();
+  const peppolId = formatToPeppolId(vatNumber, getCountryConfig(cc));
+  const pid = { scheme: "iso6523-actorid-upis", value: peppolId };
+
+  let reg: any;
+  try {
+    const res = await dokapiRequest<any>(config, "POST", "/participant-registrations", {
+      participantIdentifier: pid, countryCode: cc,
+      completeBusinessCard: { businessEntity: [{
+        name: [{ value: companyName }], countryCode: cc,
+        identifier: [{ scheme: `${cc}:VAT`, value: vatNumber.replace(/[^0-9A-Z]/gi, "").toUpperCase() }],
+      }] },
+    });
+    reg = res?.participantRegistration;
+  } catch (err: any) {
+    if (!err.message?.includes("409")) throw err;
+    // 409 — already registered, try scoped lookup (may fail on proxy ownership check)
+    try { reg = await dokapiRequest<any>(config, "GET", `/participant-registrations/find?scheme=${pid.scheme}&value=${encodeURIComponent(pid.value)}`); }
+    catch { return { peppolId, dokapiUlid: null, status: "active" }; }
+  }
+
+  try { await dokapiRequest(config, "POST", "/participant-registrations/business-cards/push", pid); } catch {}
+
+  return { peppolId, dokapiUlid: reg?.ulid, status: reg?.status || "active" };
+}
+
+async function deregisterParticipant(config: Config, input: any) {
+  const { peppolId } = input;
+  if (!peppolId) throw new Error("peppolId is required");
+  try {
+    await dokapiRequest(config, "DELETE", "/participant-registrations", {
+      scheme: "iso6523-actorid-upis", value: peppolId,
+    });
+  } catch (err: any) {
+    if (!err.message?.includes("404")) throw err;
+  }
+  return { success: true };
+}
+
+async function registerDocumentTypes(config: Config, input: any) {
+  const { peppolId } = input;
+  if (!peppolId) throw new Error("peppolId is required");
+
+  const registered: string[] = [];
+
+  for (const docType of STANDARD_DOC_TYPES) {
+    try {
+      await dokapiRequest(config, "POST", "/participant-registrations/documents", {
+        participantIdentifier: { scheme: "iso6523-actorid-upis", value: peppolId },
+        documentTypeIdentifier: { scheme: "busdox-docid-qns", value: docType.documentTypeIdentifier },
+        processIdentifier: { scheme: "cenbii-procid-ubl", value: docType.processIdentifier },
+      });
+      registered.push(docType.name);
+    } catch (err: any) {
+      if (err.message?.includes("409")) registered.push(`${docType.name} (already registered)`);
+      else throw err;
+    }
+  }
+  return { documentTypes: registered };
+}
+
+async function refreshParticipantStatus(config: Config, input: any) {
+  const { peppolId } = input;
+  if (!peppolId) throw new Error("peppolId is required");
+  const result = await dokapiRequest<any>(config, "GET",
+    `/participant-registrations/find?scheme=iso6523-actorid-upis&value=${encodeURIComponent(peppolId)}`);
+  return {
+    status: (result?.status || "").toLowerCase() || "unknown",
+    peppolId: result?.participantIdentifier?.value,
+  };
+}
+
+// Shared Peppol send: resolve scheme/identifier, register the outgoing document
+// with Dokapi, then upload the UBL to the returned pre-signed URL.
+async function sendPeppolDocument(
+  config: Config,
+  input: { senderPeppolId: string; receiverPeppolId: string; countryCode?: string; xml: string; documentTypeIdentifier: string },
+) {
+  const { senderPeppolId, receiverPeppolId, countryCode = "BE", xml, documentTypeIdentifier } = input;
+
+  const [senderScheme, senderRaw] = senderPeppolId.split(":");
+  const [receiverScheme, receiverRaw] = receiverPeppolId.split(":");
+  const senderValue = extractIdentifier(senderRaw || "");
+  const receiverValue = extractIdentifier(receiverRaw || "");
+
+  const sendResponse = await dokapiRequest<any>(config, "POST", "/outgoing-peppol-documents", {
+    c1CountryCode: countryCode.toUpperCase(),
+    sender: { scheme: "iso6523-actorid-upis", value: `${senderScheme}:${senderValue}` },
+    receiver: { scheme: "iso6523-actorid-upis", value: `${receiverScheme}:${receiverValue}` },
+    documentTypeIdentifier: { scheme: "busdox-docid-qns", value: documentTypeIdentifier },
+    processIdentifier: { scheme: "cenbii-procid-ubl", value: BIS3_PROCESS },
+  });
+
+  const uploadRes = await fetch(sendResponse.preSignedUploadUrl, {
+    method: "PUT",
+    headers: { "Content-Type": "application/xml" },
+    body: xml,
+  });
+  if (!uploadRes.ok) throw new Error(`Failed to upload document: ${uploadRes.status}`);
+
+  return {
+    dokapiUlid: sendResponse.document.ulid,
+    status: sendResponse.document.status || "sending",
+  };
+}
+
+async function sendInvoice(config: Config, input: any) {
+  const { senderPeppolId, receiverPeppolId, countryCode } = input;
+  if (!senderPeppolId) throw new Error("senderPeppolId is required");
+  if (!receiverPeppolId) throw new Error("receiverPeppolId is required");
+
+  let xml = input.xml;
+  if (!xml && input.invoiceParams) xml = generateInvoiceXml(input.invoiceParams);
+  if (!xml) throw new Error("Either xml or invoiceParams must be provided");
+
+  return sendPeppolDocument(config, { senderPeppolId, receiverPeppolId, countryCode, xml, documentTypeIdentifier: BIS3_INVOICE });
+}
+
+async function sendCreditNote(config: Config, input: any) {
+  const { senderPeppolId, receiverPeppolId, countryCode } = input;
+  if (!senderPeppolId) throw new Error("senderPeppolId is required");
+  if (!receiverPeppolId) throw new Error("receiverPeppolId is required");
+
+  let xml = input.xml;
+  if (!xml && input.creditNoteParams) xml = generateCreditNoteXml(input.creditNoteParams);
+  if (!xml) throw new Error("Either xml or creditNoteParams must be provided");
+
+  return sendPeppolDocument(config, { senderPeppolId, receiverPeppolId, countryCode, xml, documentTypeIdentifier: BIS3_CREDIT });
+}
+
+async function sendTestInvoice(config: Config, input: any) {
+  const { peppolId, vatNumber } = input;
+  if (!peppolId || !vatNumber) throw new Error("peppolId and vatNumber are required");
+  const { xml, invoiceNumber } = generateTestInvoiceXml(peppolId, vatNumber);
+  const result = await sendInvoice(config, { senderPeppolId: peppolId, receiverPeppolId: peppolId, xml });
+  return { ...result, invoiceNumber };
+}
+
+async function validateDocument(config: Config, input: any) {
+  const { xml } = input;
+  if (!xml) throw new Error("xml is required");
+  try {
+    const result = await dokapiRequest<any>(config, "POST", "/validating-peppol-documents", { content: xml });
+    const isValid = result?.status === "VALID" || result?.valid === true;
+    if (!isValid) {
+      const errors: string[] = [];
+      if (Array.isArray(result?.errors)) {
+        for (const err of result.errors) {
+          const msg = typeof err === "string" ? err : (err.errorMessage || err.message);
+          if (msg) errors.push(msg);
+        }
+      }
+      return { valid: false, errors: errors.length > 0 ? errors : ["Invalid UBL document"] };
+    }
+    return { valid: true, errors: [] };
+  } catch {
+    return { valid: false, errors: ["Validation service unavailable"] };
+  }
+}
+
+function generateUbl(_config: Config, input: any) {
+  const { invoiceParams } = input;
+  if (!invoiceParams) throw new Error("invoiceParams is required");
+  return { xml: generateInvoiceXml(invoiceParams) };
+}
+
+function generateCreditNoteUbl(_config: Config, input: any) {
+  const { creditNoteParams } = input;
+  if (!creditNoteParams) throw new Error("creditNoteParams is required");
+  return { xml: generateCreditNoteXml(creditNoteParams as CreditNoteParams) };
+}
+
+function parseUblAction(_config: Config, input: any) {
+  const { xml } = input;
+  if (!xml) throw new Error("xml is required");
+  return parseUbl(xml);
+}
+
+async function listWebhooks(config: Config) {
+  const webhooks = await dokapiRequest<any>(config, "GET", "/webhooks");
+  return { webhooks: webhooks || [] };
+}
+
+async function registerWebhook(config: Config, input: any) {
+  const { url, events } = input;
+  if (!url || !events?.length) throw new Error("url and events are required");
+  return dokapiRequest(config, "POST", "/webhooks", { url, events });
+}
+
+async function deleteWebhook(config: Config, input: any) {
+  const { ulid } = input;
+  if (!ulid) throw new Error("ulid is required");
+  await dokapiRequest(config, "DELETE", `/webhooks/${ulid}`);
+  return { success: true };
+}
+
+async function downloadDocument(_config: Config, input: any) {
+  const { presignedUrl } = input;
+  if (!presignedUrl) throw new Error("presignedUrl is required");
+  const res = await fetch(presignedUrl, { headers: { "User-Agent": USER_AGENT } });
+  if (!res.ok) throw new Error(`Failed to download document: ${res.status}`);
+  const xml = await res.text();
+  return { xml, parsed: parseUbl(xml) };
+}
+
+async function confirmDocumentDownload(config: Config, input: any) {
+  const { documentUlid } = input;
+  if (!documentUlid) throw new Error("documentUlid is required");
+  await dokapiRequest(config, "POST", `/incoming-peppol-documents/${documentUlid}/confirm`, {});
+  return { success: true };
+}
+
+async function pushBusinessCard(config: Config, input: any) {
+  const { peppolId } = input;
+  if (!peppolId) throw new Error("peppolId is required");
+  await dokapiRequest(config, "POST", "/participant-registrations/business-cards/push", {
+    scheme: "iso6523-actorid-upis", value: peppolId,
+  });
+  return { success: true };
+}
+
+function generateInvoiceResponseXml(
+  id: string, sender: { peppolId: string; name: string }, receiver: { peppolId: string; name: string },
+  invoiceRef: { number: string; date?: string }, reasonCode: string, reason: string,
+): string {
+  const today = new Date().toISOString().slice(0, 10);
+  const esc = escapeXml;
+  const senderScheme = sender.peppolId.split(":")[0];
+  const senderValue = sender.peppolId.split(":").slice(1).join(":");
+  const receiverScheme = receiver.peppolId.split(":")[0];
+  const receiverValue = receiver.peppolId.split(":").slice(1).join(":");
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<ApplicationResponse xmlns="urn:oasis:names:specification:ubl:schema:xsd:ApplicationResponse-2"
+  xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
+  xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2">
+  <cbc:CustomizationID>urn:fdc:peppol.eu:poacc:trns:invoice_response:3</cbc:CustomizationID>
+  <cbc:ProfileID>urn:fdc:peppol.eu:poacc:bis:invoice_response:3</cbc:ProfileID>
+  <cbc:ID>${esc(id)}</cbc:ID>
+  <cbc:IssueDate>${today}</cbc:IssueDate>
+  <cbc:Note>${esc(reason)}</cbc:Note>
+  <cac:SenderParty>
+    <cbc:EndpointID schemeID="${senderScheme}">${esc(senderValue)}</cbc:EndpointID>
+    <cac:PartyLegalEntity><cbc:RegistrationName>${esc(sender.name)}</cbc:RegistrationName></cac:PartyLegalEntity>
+  </cac:SenderParty>
+  <cac:ReceiverParty>
+    <cbc:EndpointID schemeID="${receiverScheme}">${esc(receiverValue)}</cbc:EndpointID>
+    <cac:PartyLegalEntity><cbc:RegistrationName>${esc(receiver.name)}</cbc:RegistrationName></cac:PartyLegalEntity>
+  </cac:ReceiverParty>
+  <cac:DocumentResponse>
+    <cac:Response>
+      <cbc:ResponseCode>RE</cbc:ResponseCode>
+      <cbc:EffectiveDate>${today}</cbc:EffectiveDate>
+      <cac:Status>
+        <cbc:StatusReasonCode listID="OPStatusReason">${esc(reasonCode)}</cbc:StatusReasonCode>
+        <cbc:StatusReason>${esc(reason)}</cbc:StatusReason>
+      </cac:Status>
+    </cac:Response>
+    <cac:DocumentReference>
+      <cbc:ID>${esc(invoiceRef.number)}</cbc:ID>${invoiceRef.date ? `\n      <cbc:IssueDate>${esc(invoiceRef.date)}</cbc:IssueDate>` : ""}
+      <cbc:DocumentTypeCode>380</cbc:DocumentTypeCode>
+    </cac:DocumentReference>
+  </cac:DocumentResponse>
+</ApplicationResponse>`;
+}
+
+async function rejectInvoice(config: Config, input: any) {
+  const { senderPeppolId, senderName, receiverPeppolId, receiverName,
+          originalInvoiceNumber, originalInvoiceDate, countryCode = "BE",
+          reason = "Invoice rejected", reasonCode = "OTH" } = input;
+  for (const [k, v] of [["senderPeppolId", senderPeppolId], ["senderName", senderName],
+    ["receiverPeppolId", receiverPeppolId], ["receiverName", receiverName],
+    ["originalInvoiceNumber", originalInvoiceNumber]] as const)
+    if (!v) throw new Error(`${k} is required`);
+
+  const responseId = `IMR-${Date.now()}`;
+  const xml = generateInvoiceResponseXml(responseId,
+    { peppolId: senderPeppolId, name: senderName },
+    { peppolId: receiverPeppolId, name: receiverName },
+    { number: originalInvoiceNumber, date: originalInvoiceDate }, reasonCode, reason);
+
+  const peppolParticipant = (id: string) => {
+    const [scheme, raw] = id.split(":");
+    return { scheme: "iso6523-actorid-upis", value: `${scheme}:${extractIdentifier(raw || "")}` };
+  };
+
+  const res = await dokapiRequest<any>(config, "POST", "/outgoing-peppol-documents", {
+    c1CountryCode: countryCode.toUpperCase(),
+    sender: peppolParticipant(senderPeppolId),
+    receiver: peppolParticipant(receiverPeppolId),
+    documentTypeIdentifier: { scheme: "busdox-docid-qns", value: BIS3_IMR_DOCTYPE },
+    processIdentifier: { scheme: "cenbii-procid-ubl", value: BIS3_IMR_PROCESS },
+  });
+
+  const upload = await fetch(res.preSignedUploadUrl, { method: "PUT", headers: { "Content-Type": "application/xml" }, body: xml });
+  if (!upload.ok) throw new Error(`Upload failed: ${upload.status}`);
+
+  return { dokapiUlid: res.document.ulid, responseId, status: res.document.status || "sending" };
+}
+
+// ─── Action Dispatch ─────────────────────────────────────────────────────────
+
+const actions: Record<string, (config: Config, input: any) => Promise<any> | any> = {
+  register_participant: registerParticipant,
+  deregister_participant: deregisterParticipant,
+  register_document_types: registerDocumentTypes,
+  refresh_participant_status: refreshParticipantStatus,
+  send_invoice: sendInvoice,
+  send_credit_note: sendCreditNote,
+  send_test_invoice: sendTestInvoice,
+  validate_document: validateDocument,
+  generate_ubl: generateUbl,
+  generate_credit_note_ubl: generateCreditNoteUbl,
+  parse_ubl: parseUblAction,
+  list_webhooks: listWebhooks,
+  register_webhook: registerWebhook,
+  delete_webhook: deleteWebhook,
+  download_document: downloadDocument,
+  confirm_document_download: confirmDocumentDownload,
+  push_business_card: pushBusinessCard,
+  reject_invoice: rejectInvoice,
+};
+
+// ─── IPC Protocol ────────────────────────────────────────────────────────────
+
+const rpcHandlers: Record<string, (params: any, caller: any, ctx: RootCxCtx) => Promise<any>> = {
+  async __bind(params) {
+    const { config } = params;
+    if (!config?.clientId || !config?.clientSecret) return {};
+    const secret = await dokapiRequest<string>(config, "POST", "/webhooks/secretKey");
+    return { mergeConfig: { webhookSecret: secret } };
+  },
+
+  async __integration(params) {
+    const { action, input, config } = params;
+    if (!config?.baseUrl && (!config?.clientId || !config?.clientSecret))
+      throw new Error("Dokapi credentials or baseUrl not configured");
+    const handler = actions[action];
+    if (!handler) throw new Error(`unknown action: ${action}`);
+    return handler(config, input);
+  },
+
+  async __webhook(params, _caller, ctx) {
+    const deps: WebhookDeps = {
+      collectionOp: (op, entity, data) =>
+        op === "insert" ? ctx.collection(entity).insert(data)
+        : op === "update" ? ctx.collection(entity).update(data)
+        : Promise.reject(new Error(`unsupported collection op: ${op}`)),
+      uploadFile: ctx.uploadFile,
+      dokapiRequest,
+    };
+    return handleWebhookImpl(params, deps);
+  },
+};
+
+serve({ rpc: rpcHandlers });

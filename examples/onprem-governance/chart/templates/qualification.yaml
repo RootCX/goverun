@@ -1,0 +1,10 @@
+{{- if .Values.frameworkEnabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: qualification-fixtures}
+data:
+  oidc.mjs: |
+{{ .Files.Get "files/oidc.mjs" | indent 4 }}
+  mcp.mjs: |
+{{ .Files.Get "files/mcp.mjs" | indent 4 }}
+{{- end }}

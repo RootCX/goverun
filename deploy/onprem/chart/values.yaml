@@ -1,0 +1,33 @@
+# Supply images by digest. localImages permits versioned tags for offline qualification.
+coreImage: ""
+# Enable the internal, application-authenticated HTTPS port and its dedicated Secret.
+directApi: false
+connectorImage: ""
+postgresImage: ghcr.io/rootcx/postgresql:16-pgmq-cron@sha256:4b23550ec657c2b6171d29b09eb49ae4ae1fc3ad83b0742f7c8d216b27b6e1f7
+localImages: false
+coreStorage: 4Gi
+postgresStorage: 20Gi
+storageClass: ""
+maintenance: false
+# Install the goverun-database release first in this namespace.
+cloudNativePG: false
+# For approved stateless OCI workloads with PostgreSQL-backed storage.
+replicatedCore: false
+# Trusted assistant adapter, mounted only when supplied by the administrator.
+assistantConfigMap: ""
+# Restrict ingress to the namespace and pod labels of the TLS-terminating ingress controller.
+ingressPeer: {}
+# Optional wildcard HTTPS entry for registered workloads. Keep the control API on a separate hostname.
+# webIngress:
+#   domain: apps.example.com
+#   className: ingress
+#   tlsSecret: wildcard-apps
+#   namespaceLabels: {kubernetes.io/metadata.name: ingress-system}
+#   podLabels: {app.kubernetes.io/component: controller}
+webIngress: {}
+# Operator-approved external HTTPS addresses for OIDC or integrations. Core pods only.
+coreHttpsCidrs: []
+resources:
+  core: {requests: {cpu: 100m, memory: 128Mi}, limits: {cpu: "2", memory: 768Mi}}
+  connector: {requests: {cpu: 15m, memory: 24Mi}, limits: {cpu: "1", memory: 128Mi}}
+  postgres: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: "2", memory: 1Gi}}

@@ -1,0 +1,14 @@
+appId: ""
+# Two pods require a stateless workload and an operator-approved SQL connection budget.
+replicas: 1
+# Enable the internal, application-authenticated HTTPS port and its dedicated Secret.
+directApi: false
+image: ""
+connectorImage: ""
+localImages: false
+gatewayIP: ""
+command: []
+arguments: []
+resources:
+  application: {requests: {cpu: 25m, memory: 48Mi}, limits: {cpu: "2", memory: 384Mi, ephemeral-storage: 64Mi}}
+  connector: {requests: {cpu: 15m, memory: 24Mi}, limits: {cpu: "1", memory: 128Mi}}

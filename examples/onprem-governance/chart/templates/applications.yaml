@@ -1,0 +1,69 @@
+{{- if .Values.applicationsEnabled }}
+{{- range $app := include "poc.apps" . | fromJsonArray }}
+{{- range $actor := ternary (list "pool") (list "lea" "paul") $.Values.pooledOrm }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: {{ $app.deployment }}-{{ $actor }}}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {component: application, execution: {{ $app.id }}-{{ $actor }}}}
+  template:
+    metadata: {labels: {component: application, execution: {{ $app.id }}-{{ $actor }}}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: true
+      securityContext:
+        {{- include "poc.podSecurity" $ | nindent 8 }}
+        runAsUser: 65532
+        fsGroup: 65532
+      containers:
+        - name: app
+          image: {{ if $app.imageRef }}{{ $app.imageRef | quote }}{{ else }}{{ index $.Values $app.image | quote }}{{ end }}
+          resources:
+            {{- toYaml $.Values.resources.application | nindent 12 }}
+          {{- if $.Values.pooledOrm }}
+          {{- if eq $app.id "expenses" }}
+          command: [python3, -B, /sample/pooled.py]
+          {{- else if eq $app.id "procurement" }}
+          command: [node, /app/pooled.mjs]
+          {{- end }}
+          {{- end }}
+          env:
+            {{- if $.Values.pooledOrm }}
+            - {name: ROOTCX_POOLED, value: "1"}
+            {{- end }}
+            - {name: ROOTCX_APP_ID, value: {{ $app.id | quote }}}
+            - {name: JDBC_URL, value: "jdbc:postgresql://127.0.0.1:15432/{{ $app.database }}?sslmode=disable&connectTimeout=5&socketTimeout=15"}
+            - {name: DATABASE_URL, value: "postgresql://app@127.0.0.1:15432/{{ $app.database }}?sslmode=disable"}
+          securityContext:
+            {{- include "poc.security" $ | nindent 12 }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+        - name: connector
+          image: {{ $.Values.fixtureImage | quote }}
+          resources:
+            {{- toYaml $.Values.resources.connector | nindent 12 }}
+          readinessProbe:
+            exec:
+              command: [python3, -c, "import socket; socket.create_connection(('127.0.0.1',8080), 1).close()"]
+            periodSeconds: 5
+            timeoutSeconds: 2
+          command: [/bin/bash, -ec]
+          args:
+            - 'sed "s/@login@/{{ if $.Values.pooledOrm }}pool_{{ $app.id }}{{ else }}nx_{{ $app.id | replace "-" "_" }}_{{ $actor }}{{ end }}/g; s/@db@/{{ $app.database }}/g; s/@core@/${CORE_SERVICE_HOST:?}/g" /config/connector.ini > /work/pgbouncer.ini && sed "s/@core@/${CORE_SERVICE_HOST:?}/g" /config/workload-tls.conf > /work/workload-tls.conf && { pgbouncer /work/pgbouncer.ini & stunnel /work/workload-tls.conf & wait -n; exit 1; }'
+          securityContext:
+            {{- include "poc.security" $ | nindent 12 }}
+          volumeMounts:
+            - {name: config, mountPath: /config, readOnly: true}
+            - {name: tls, mountPath: /identity, readOnly: true}
+            - {name: work, mountPath: /work}
+      volumes:
+        - {name: work, emptyDir: {medium: Memory}}
+        - {name: tls, secret: {secretName: connector-{{ $app.id | replace "_" "-" }}-{{ $actor }}, defaultMode: 0440}}
+        - {name: config, configMap: {name: poc-config}}
+        - {name: tmp, emptyDir: {sizeLimit: 32Mi}}
+{{- end }}
+{{- end }}
+{{- end }}

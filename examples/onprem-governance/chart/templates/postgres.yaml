@@ -1,0 +1,59 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: postgres}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {component: postgres}}
+  template:
+    metadata: {labels: {component: postgres}}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "poc.podSecurity" . | nindent 8 }}
+        fsGroup: 102
+        runAsUser: 26
+      containers:
+        - name: postgres
+          image: {{ .Values.postgresImage | quote }}
+          resources:
+            {{- toYaml .Values.resources.postgres | nindent 12 }}
+          command: [/bin/bash, /bootstrap/pg-entrypoint.sh]
+          args:
+            - -c
+            - ssl=on
+            - -c
+            - ssl_cert_file=/identity/tls.crt
+            - -c
+            - ssl_key_file=/identity/tls.key
+            - -c
+            - shared_preload_libraries=pg_cron,pgaudit
+            - -c
+            - logging_collector=on
+            - -c
+            - log_destination=jsonlog
+            - -c
+            - log_error_verbosity=verbose
+            - -c
+            - log_min_error_statement=panic
+          securityContext:
+            {{- include "poc.security" . | nindent 12 }}
+          env:
+            - {name: PGDATA, value: /data/pgdata}
+            - {name: POSTGRES_DB, value: rootcx}
+            - {name: POSTGRES_USER, value: rootcx}
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: database, key: password}}
+          readinessProbe:
+            tcpSocket: {port: 5432}
+            periodSeconds: 2
+          volumeMounts:
+            - {name: tls, mountPath: /identity, readOnly: true}
+            - {name: data, mountPath: /data}
+            - {name: tmp, mountPath: /tmp}
+            - {name: bootstrap, mountPath: /bootstrap, readOnly: true}
+      volumes:
+        - {name: tls, secret: {secretName: postgres-tls, defaultMode: 0440}}
+        - {name: data, persistentVolumeClaim: {claimName: postgres-data}}
+        - {name: tmp, emptyDir: {}}
+        - {name: bootstrap, configMap: {name: pg-entrypoint}}

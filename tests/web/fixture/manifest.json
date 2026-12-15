@@ -1,0 +1,25 @@
+{
+  "appId": "probe",
+  "name": "probe",
+  "version": "1.0.0",
+  "dataContract": [
+    {
+      "entityName": "tasks",
+      "fields": [
+        {
+          "name": "owner_id",
+          "type": "uuid",
+          "owner": true
+        },
+        {
+          "name": "title",
+          "type": "text"
+        },
+        {
+          "name": "done",
+          "type": "boolean"
+        }
+      ]
+    }
+  ]
+}

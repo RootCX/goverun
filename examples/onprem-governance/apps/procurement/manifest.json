@@ -1,0 +1,29 @@
+{
+  "appId": "procurement",
+  "name": "Procurement",
+  "version": "1.0.0",
+  "dataContract": [
+    {
+      "entityName": "requests",
+      "fields": [
+        {
+          "name": "owner_id",
+          "type": "uuid",
+          "owner": true
+        },
+        {
+          "name": "reference",
+          "type": "text"
+        },
+        {
+          "name": "tenant",
+          "type": "text"
+        },
+        {
+          "name": "status",
+          "type": "text"
+        }
+      ]
+    }
+  ]
+}

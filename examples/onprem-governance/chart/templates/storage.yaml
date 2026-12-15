@@ -1,0 +1,9 @@
+{{- range $component := list "core" "postgres" }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: {{ $component }}-data}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 1Gi}}
+{{- end }}

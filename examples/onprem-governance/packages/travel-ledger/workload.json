@@ -1,0 +1,7 @@
+{
+  "image": "rootcx-expenses:poc",
+  "collections": [
+    {"entity":"notes","select":["id","owner_id","note_no","tenant","body"],"update":["body"]},
+    {"entity":"receipts","select":["id","reference"]}
+  ]
+}

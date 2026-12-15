@@ -1,0 +1,81 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: deny-by-default}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: application-to-core}
+spec:
+  podSelector: {matchLabels: {component: application}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {component: core}}}]
+      ports: [{port: 8443}]
+  egress:
+    - to: [{podSelector: {matchLabels: {component: core}}}]
+      ports: [{port: 6432}]
+---
+{{- if .Values.directApi }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: direct-api}
+spec:
+  podSelector: {matchLabels: {component: application, rootcx.io/direct: "true"}}
+  policyTypes: [Egress]
+  egress:
+    - to: [{podSelector: {matchLabels: {component: core}}}]
+      ports: [{port: 9443}]
+---
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: core}
+spec:
+  podSelector: {matchLabels: {component: core}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {component: application}}}]
+      ports: [{port: 6432}]
+    {{- if .Values.directApi }}
+    - from: [{podSelector: {matchLabels: {component: application, rootcx.io/direct: "true"}}}]
+      ports: [{port: 9443}]
+    {{- end }}
+    {{- with .Values.webIngress }}
+    - from:
+        - namespaceSelector: {matchLabels: {{ required "web ingress namespace labels required" .namespaceLabels | toJson }} }
+          podSelector: {matchLabels: {{ required "web ingress pod labels required" .podLabels | toJson }} }
+      ports: [{port: 9101}]
+    {{- end }}
+    {{- with .Values.ingressPeer }}
+    - from:
+        - namespaceSelector: {matchLabels: {{ required "ingress namespace labels required" .namespaceLabels | toJson }} }
+          podSelector: {matchLabels: {{ required "ingress pod labels required" .podLabels | toJson }} }
+      ports: [{port: 9100}]
+    {{- end }}
+  egress:
+    - to: [{podSelector: {matchLabels: {component: application}}}]
+      ports: [{port: 8443}]
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchLabels: {k8s-app: kube-dns}}
+      ports: [{port: 53, protocol: TCP}, {port: 53, protocol: UDP}]
+    {{- range .Values.coreHttpsCidrs }}
+    {{- if or (eq . "0.0.0.0/0") (eq . "::/0") }}{{ fail "use explicit destinations for Core HTTPS egress" }}{{ end }}
+    - to: [{ipBlock: {cidr: {{ . | quote }} }}]
+      ports: [{port: 443, protocol: TCP}]
+    {{- end }}
+    - to: [{podSelector: {matchLabels: {{ ternary "{cnpg.io/cluster: pg, cnpg.io/instanceRole: primary}" "{component: postgres}" .Values.cloudNativePG }} }}]
+      ports: [{port: 5432}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: postgres}
+spec:
+  podSelector: {matchLabels: {{ ternary "{cnpg.io/cluster: pg, cnpg.io/instanceRole: primary}" "{component: postgres}" .Values.cloudNativePG }} }
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {component: core}}}]
+      ports: [{port: 5432}]

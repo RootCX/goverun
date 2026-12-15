@@ -1,0 +1,53 @@
+{{- if not (regexMatch "^.+:16[.][0-9]+[-a-zA-Z0-9.]*@sha256:[a-f0-9]{64}$" .Values.image) }}
+{{- fail "provide PostgreSQL 16 with a version tag and digest" }}
+{{- end }}
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: pg
+  annotations: {helm.sh/resource-policy: keep}
+spec:
+  instances: 3
+  smartShutdownTimeout: 5
+  imageName: {{ .Values.image | quote }}
+  imagePullPolicy: IfNotPresent
+  postgresUID: 26
+  postgresGID: 102
+  affinity:
+    enablePodAntiAffinity: true
+    podAntiAffinityType: required
+    topologyKey: kubernetes.io/hostname
+  storage:
+    size: {{ .Values.storage | quote }}
+    {{- with .Values.storageClass }}
+    storageClass: {{ . | quote }}
+    {{- end }}
+  resources: {{ toJson .Values.resources }}
+  certificates:
+    serverAltDNSNames: [postgres.{{ .Release.Namespace }}.svc]
+  bootstrap:
+    initdb:
+      database: rootcx
+      owner: db_owner
+  managed:
+    roles:
+      - name: rootcx
+        ensure: present
+        login: true
+        superuser: true
+        passwordSecret: {name: database}
+  postgresql:
+    synchronous:
+      method: any
+      number: 1
+      dataDurability: required
+      failoverQuorum: true
+    shared_preload_libraries: [pg_cron, pgaudit]
+    parameters:
+      cron.database_name: rootcx
+      cron.launch_active_jobs: {{ ternary "off" "on" .Values.recovery | quote }}
+      cron.use_background_workers: "on"
+      max_connections: "180"
+      log_min_error_statement: panic
+    pg_hba:
+      - hostnossl all all all reject

@@ -1,0 +1,135 @@
+{{- $app := required "appId required" .Values.appId -}}
+{{- if not (regexMatch "^[a-z][a-z0-9_]{0,40}$" $app) }}{{ fail "invalid appId" }}{{ end -}}
+{{- $name := printf "rx-%s" ($app | replace "_" "-") -}}
+{{- $ip := required "gatewayIP required" .Values.gatewayIP -}}
+apiVersion: v1
+kind: Service
+metadata: {name: {{ $name }}}
+spec:
+  selector: {component: application, execution: {{ $app }}-pool}
+  ports: [{name: ingress-tls, port: 8443}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: {{ $name }}}
+data:
+  users: |
+    "app" ""
+  connector.ini: |
+    [databases]
+    rootcx = host=gateway.rootcx.internal port=6432 dbname=rootcx user=pool_{{ $app }}
+    [pgbouncer]
+    listen_addr = 127.0.0.1
+    listen_port = 15432
+    unix_socket_dir =
+    auth_type = trust
+    auth_file = /config/users
+    server_tls_sslmode = verify-full
+    server_tls_ca_file = /identity/ca.crt
+    server_tls_cert_file = /identity/tls.crt
+    server_tls_key_file = /identity/tls.key
+    pool_mode = session
+    server_connect_timeout = 4
+    server_login_retry = 1
+  workload.conf: |
+    foreground = yes
+    pid =
+    [ingress]
+    accept = 0.0.0.0:8443
+    connect = 127.0.0.1:8080
+    cert = /identity/tls.crt
+    key = /identity/tls.key
+    CAfile = /identity/ca.crt
+    verifyChain = yes
+    checkHost = core-ingress.workload.invalid
+    sslVersionMin = TLSv1.2
+    TIMEOUTidle = 300
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels: {rootcx.io/workload: {{ $app | quote }} }
+spec:
+  {{- $replicas := int (.Values.replicas | default 1) }}
+  {{- if not (has $replicas (list 1 2)) }}{{ fail "use one or two replicas" }}{{ end }}
+  replicas: {{ $replicas }}
+  {{- if eq $replicas 2 }}
+  strategy: {type: RollingUpdate, rollingUpdate: {maxUnavailable: 1, maxSurge: 0}}
+  {{- else }}
+  strategy: {type: Recreate}
+  {{- end }}
+  selector: {matchLabels: {component: application, execution: {{ $app }}-pool}}
+  template:
+    metadata:
+      labels:
+        component: application
+        execution: {{ $app }}-pool
+        rootcx.io/direct: {{ .Values.directApi | quote }}
+    spec:
+      automountServiceAccountToken: false
+      {{- if eq $replicas 2 }}
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector: {matchLabels: {component: application, execution: {{ $app }}-pool}}
+              topologyKey: kubernetes.io/hostname
+      {{- end }}
+      enableServiceLinks: false
+      hostAliases: [{ip: {{ $ip | quote }}, hostnames: [gateway.rootcx.internal, api.direct.rootcx.internal]}]
+      securityContext: {runAsNonRoot: true, runAsUser: 65532, fsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: app
+          image: {{ include "rx.image" (list . .Values.image) }}
+          {{- with .Values.command }}
+          command: {{ toJson . }}
+          {{- end }}
+          {{- with .Values.arguments }}
+          args: {{ toJson . }}
+          {{- end }}
+          securityContext: {{ include "rx.security" . }}
+          resources: {{ toJson .Values.resources.application }}
+          env:
+            - {name: GOVERUN_APP, value: {{ $app | quote }}}
+            - {name: PORT, value: "8080"}
+            - {name: ROOTCX_APP_ID, value: {{ $app | quote }}}
+            - {name: ROOTCX_POOLED, value: "1"}
+            - {name: DATABASE_URL, value: "postgresql://app@127.0.0.1:15432/rootcx?sslmode=disable"}
+            - {name: JDBC_URL, value: "jdbc:postgresql://127.0.0.1:15432/rootcx?sslmode=disable"}
+            {{- if .Values.directApi }}
+            - {name: ROOTCX_DIRECT_URL, value: "https://api.direct.rootcx.internal:9443"}
+            {{- end }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            {{- if .Values.directApi }}
+            - {name: direct, mountPath: /direct, readOnly: true}
+            {{- end }}
+        - name: connector
+          image: {{ include "rx.image" (list . .Values.connectorImage) }}
+          command: [/bin/bash, -ec]
+          args: ["pgbouncer /config/connector.ini & stunnel /config/workload.conf & wait -n; exit 1"]
+          resources: {{ toJson .Values.resources.connector }}
+          securityContext: {{ include "rx.security" . }}
+          readinessProbe:
+            exec: {command: [python3, -c, "import socket; [socket.create_connection(('127.0.0.1',p),1).close() for p in (8080,15432,8443)]"]}
+            timeoutSeconds: 3
+          volumeMounts:
+            - {name: config, mountPath: /config, readOnly: true}
+            - {name: tls, mountPath: /identity, readOnly: true}
+      volumes:
+        - {name: config, configMap: {name: {{ $name }} }}
+        {{- if .Values.directApi }}
+        - {name: direct, secret: {secretName: {{ $name }}-direct, defaultMode: 0440}}
+        {{- end }}
+        - {name: tls, secret: {secretName: {{ $name }}-tls, defaultMode: 0440}}
+        - {name: tmp, emptyDir: {sizeLimit: 64Mi}}
+
+{{- if eq $replicas 2 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: {{ $name }}}
+spec:
+  minAvailable: 1
+  selector: {matchLabels: {component: application, execution: {{ $app }}-pool}}
+{{- end }}

@@ -1,0 +1,12 @@
+# Use a PostgreSQL version tag followed by its immutable digest.
+image: ""
+storage: 20Gi
+# Keep pg_cron inactive until restore and permission checks are complete.
+recovery: false
+storageClass: ""
+# Exact Kubernetes API addresses as /32 or /128, including the Service.
+apiCidrs: []
+operatorNamespace: cnpg-system
+resources:
+  requests: {cpu: 100m, memory: 256Mi}
+  limits: {cpu: "2", memory: 1Gi}

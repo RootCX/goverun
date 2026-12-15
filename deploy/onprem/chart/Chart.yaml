@@ -1,0 +1,6 @@
+apiVersion: v2
+name: rootcx-tenant
+version: 0.2.0
+description: RootCX shared native application tenant
+annotations:
+  artifacthub.io/license: Apache-2.0

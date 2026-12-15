@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+umask 022
+
+usage() {
+  cat <<'HELP'
+./goverun up                         Start local Goverun
+./goverun create APP [next|static]   Create a Next.js server or a static starter
+./goverun deploy APP                 Build and deploy apps/APP/Dockerfile
+./goverun login APP [USER]           Print a one-time sign-in link
+./goverun access APP editor|viewer|none [USER]
+./goverun audit APP                  Inspect requests and committed changes
+./goverun logs APP                   Show the latest server logs
+./goverun stop                       Pause the local environment
+HELP
+}
+
+compose() {
+  local files=(-f compose.yaml) file
+  for file in .goverun/*/app.yaml; do
+    if [[ -f "$file" ]]; then files+=(-f "$file"); fi
+  done
+  docker compose "${files[@]}" "$@"
+}
+
+case "${1:-}" in
+  up)
+    mkdir -p .goverun
+    echo "Starting Goverun. The first run builds Core from source."
+    if ! compose up --wait --build --quiet-pull >.goverun/start.log 2>&1; then
+      tail -30 .goverun/start.log >&2
+      echo "Full build log in .goverun/start.log" >&2
+      exit 1
+    fi
+    echo "Goverun is ready at http://127.0.0.1:9100/ready"
+    if [[ -d apps/tasks ]]; then echo "Run ./goverun login tasks or ./goverun deploy tasks."
+    else echo "Run ./goverun create tasks and ./goverun deploy tasks."; fi
+    exit ;;
+  stop) compose stop; exit ;;
+  help|-h|--help|'') usage; exit ;;
+  create|deploy|login|access|audit|logs) ;;
+  *) usage >&2; exit 2 ;;
+esac
+
+app=${2:-}
+if [[ ! "$app" =~ ^[a-z][a-z0-9_]{0,30}$ || "$app" =~ ^(core|rootcx|postgres|rootcx_system|rootcx_ext|public|information_schema|pgmq|pooled|cron|control|operator)$ || "$app" == pg_* ]]; then
+  echo 'Use a lowercase app ID starting with a letter, e.g. tasks.' >&2
+  exit 2
+fi
+project="apps/$app"
+state=".goverun/$app"
+host=${app//_/-}
+
+operator() {
+  compose run --rm --no-deps -T -e GOVERUN_WEB -e CONNECTOR_SECRET operator "$@"
+}
+
+web_deploy() {
+  [[ -f "$project/Dockerfile" ]] || { echo "Add $project/Dockerfile or run ./goverun create $app." >&2; exit 1; }
+  echo "Building $app…"
+  local image="${COMPOSE_PROJECT_NAME:-goverun}-app-$app:local"
+  docker build -q -t "$image" "$project" >/dev/null
+  docker build -q -f docker/Sql.Dockerfile -t goverun-sql:local docker >/dev/null
+  umask 077
+  mkdir -p "$state"
+  if [[ ! -s "$state/password" ]]; then
+    openssl rand -hex 32 > "$state/password"
+  fi
+  export CONNECTOR_SECRET
+  CONNECTOR_SECRET=$(cat "$state/password")
+  [[ "$CONNECTOR_SECRET" =~ ^[a-f0-9]{64}$ ]] || { echo "Invalid local SQL credential." >&2; exit 1; }
+  cat > "$state/app.yaml" <<YAML
+services:
+  core:
+    networks:
+      net-$host: {}
+  sql-$host:
+    image: goverun-sql:local
+    pull_policy: never
+    environment:
+      APP: $app
+      PASSWORD: "$CONNECTOR_SECRET"
+    networks: [net-$host, database]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: [/tmp]
+    depends_on:
+      postgres: {condition: service_healthy}
+  web-$host:
+    image: $image
+    pull_policy: never
+    environment:
+      PORT: "8080"
+      GOVERUN_APP: $app
+      DATABASE_URL: postgresql://app@sql-$host:6432/goverun?sslmode=disable
+    networks: [net-$host]
+    depends_on: [sql-$host]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 256
+    init: true
+networks:
+  net-$host:
+    internal: true
+YAML
+  if ! compose up -d --wait core "sql-$host" "web-$host" >"$state/start.log" 2>&1; then
+    cat "$state/start.log" >&2
+    exit 1
+  fi
+  if ! compose exec -T core /opt/rootcx/resources/bun -e '
+    for (let retry=0;retry<60;retry++) {
+      try {const socket=await Bun.connect({hostname:process.argv[1],port:8080,socket:{data(){}}});socket.end();process.exit(0)}
+      catch {await Bun.sleep(500)}
+    }
+    process.exit(1)' "web-$host"; then
+    echo "Expected $app to listen on 0.0.0.0:8080. See ./goverun logs $app." >&2
+    exit 1
+  fi
+  if [[ -f "$project/manifest.json" ]]; then
+    operator deploy "$app" < "$project/manifest.json"
+  else
+    operator deploy "$app" < /dev/null
+  fi
+}
+
+export GOVERUN_WEB=1
+if [[ -f "$project/.goverun-static" ]]; then export GOVERUN_WEB=0; fi
+case "$1" in
+  create)
+    case "${3:-next}" in
+      next) template=next ;;
+      static) template=starter ;;
+      *) usage >&2; exit 2 ;;
+    esac
+    mkdir -p apps
+    mkdir "$project" || { echo "Choose a new name. Existing files are never replaced." >&2; exit 1; }
+    cp -R "$template/." "$project/"
+    sed "s/__APP_ID__/$app/g" "$template/manifest.json" > "$project/manifest.json"
+    if [[ "$template" == starter ]]; then
+      touch "$project/.goverun-static"
+      sed "s/__APP_ID__/$app/g" starter/index.html > "$project/index.html"
+    fi
+    echo "Created $project. Run ./goverun deploy $app"
+    ;;
+  deploy)
+    if [[ "$GOVERUN_WEB" == 1 ]]; then web_deploy; exit; fi
+    output=$(mktemp -d)
+    trap 'rm -f "$output/release.tar"; rmdir "$output"' EXIT
+    docker build --progress=quiet --output "type=local,dest=$output" "$project"
+    operator deploy "$app" < "$output/release.tar"
+    ;;
+  logs) compose logs --tail 80 "web-$host" ;;
+  *) operator "$@" < /dev/null ;;
+esac

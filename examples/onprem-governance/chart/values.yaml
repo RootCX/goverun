@@ -1,0 +1,33 @@
+# Override with mirrored images for a private registry.
+coreImage: rootcx-onprem-core:poc
+postgresImage: ghcr.io/rootcx/postgresql:16-pgmq-cron@sha256:4b23550ec657c2b6171d29b09eb49ae4ae1fc3ad83b0742f7c8d216b27b6e1f7
+# Build this image using the Dockerfile beside the chart.
+fixtureImage: rootcx-onprem-fixture:poc
+# The three application images contain their own runtime and ORM.
+expensesImage: rootcx-expenses:poc
+procurementImage: rootcx-procurement:poc
+supportImage: rootcx-support:poc
+reviewAgentImage: rootcx-review-agent:poc
+# The installer enables workloads after their identities and protected tables exist.
+applicationsEnabled: true
+sharedExpenses: false
+pooledOrm: false
+frameworkEnabled: false
+sharedRuntimeImage: rootcx-shared-wasm:poc
+# Per-container defaults for the single-node demo. Operators can tune these for their hardware.
+resources:
+  application:
+    requests: {cpu: 25m, memory: 48Mi}
+    limits: {cpu: "2", memory: 384Mi, ephemeral-storage: 64Mi}
+  connector:
+    requests: {cpu: 15m, memory: 16Mi}
+    limits: {cpu: "1", memory: 128Mi, ephemeral-storage: 64Mi}
+  agent:
+    requests: {cpu: 10m, memory: 16Mi}
+    limits: {cpu: 250m, memory: 64Mi, ephemeral-storage: 32Mi}
+  core:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {cpu: "2", memory: 768Mi, ephemeral-storage: 256Mi}
+  postgres:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "2", memory: 1Gi, ephemeral-storage: 256Mi}

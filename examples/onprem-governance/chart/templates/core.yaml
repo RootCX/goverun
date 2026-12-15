@@ -1,0 +1,107 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: core}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {component: core}}
+  template:
+    metadata: {labels: {component: core}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: true
+      securityContext:
+        {{- include "poc.podSecurity" . | nindent 8 }}
+        runAsUser: 1000
+        fsGroup: 1000
+      containers:
+        - name: core
+          image: {{ .Values.coreImage | quote }}
+          resources:
+            {{- toYaml .Values.resources.core | nindent 12 }}
+          securityContext:
+            {{- include "poc.security" . | nindent 12 }}
+          env:
+            - {name: ROOTCX_ASSISTANT_DIR, value: /seed}
+            - name: ROOTCX_NATIVE_RELAY_KEY
+              valueFrom: {secretKeyRef: {name: gateway, key: relay}}
+            {{- if .Values.frameworkEnabled }}
+            - {name: ROOTCX_POOLED_CALLBACKS, value: "1"}
+            - {name: ROOTCX_REQUIRE_SIGNED_WEBHOOKS, value: "1"}
+            {{- end }}
+            - {name: ROOTCX_NATIVE_EXECUTIONS, value: "1"}
+            - {name: ROOTCX_BIND, value: "1"}
+            - name: DB_PASSWORD
+              valueFrom: {secretKeyRef: {name: database, key: password}}
+            - {name: DATABASE_URL, value: "postgres://rootcx:$(DB_PASSWORD)@$(POSTGRES_SERVICE_HOST):5432/rootcx?sslmode=verify-full&sslrootcert=/pg-trust/ca.crt"}
+          readinessProbe:
+            httpGet: {path: /ready, port: 9100}
+            periodSeconds: 2
+          volumeMounts:
+            - {name: seed, mountPath: /seed/index.ts, subPath: index.ts, readOnly: true}
+            - {name: seed, mountPath: /seed/agent.json, subPath: agent.json, readOnly: true}
+            - {name: ingress-client, mountPath: /native-ingress, readOnly: true}
+            - {name: pg-trust, mountPath: /pg-trust, readOnly: true}
+            {{- if .Values.frameworkEnabled }}
+            - {name: fixtures, mountPath: /qualification, readOnly: true}
+            {{- end }}
+            - {name: data, mountPath: /data}
+            - {name: tmp, mountPath: /tmp}
+        {{- if .Values.frameworkEnabled }}
+        - name: oidc-fixture
+          image: {{ .Values.procurementImage | quote }}
+          command: [node, /qualification/oidc.mjs]
+          securityContext:
+            {{- include "poc.security" . | nindent 12 }}
+          volumeMounts:
+            - {name: fixtures, mountPath: /qualification, readOnly: true}
+        {{- end }}
+        {{- if or .Values.sharedExpenses .Values.pooledOrm }}
+        - name: {{ ternary "pooled-broker" "shared-broker" .Values.pooledOrm }}
+          env:
+            - name: TENANT
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+          image: {{ .Values.fixtureImage | quote }}
+          command: [python3, -B, /broker/broker.py]
+          resources:
+            {{- toYaml .Values.resources.application | nindent 12 }}
+          securityContext:
+            {{- include "poc.security" . | nindent 12 }}
+          volumeMounts:
+            - {name: broker-code, mountPath: /broker, readOnly: true}
+            - {name: broker-identity, mountPath: /identity, readOnly: true}
+        {{- end }}
+        - name: sql-gateway
+          image: {{ .Values.fixtureImage | quote }}
+          resources:
+            {{- toYaml .Values.resources.connector | nindent 12 }}
+          command: [/bin/bash, -ec]
+          args:
+            {{- if .Values.pooledOrm }}
+            - 'sed "s/@postgres@/${POSTGRES_SERVICE_HOST:?}/g" /config/gateway.ini > /work/pgbouncer.ini && exec pgbouncer /work/pgbouncer.ini'
+            {{- else }}
+            - 'sed "s/@postgres@/${POSTGRES_SERVICE_HOST:?}/g" /config/gateway.ini > /work/pgbouncer.ini && { pgbouncer /work/pgbouncer.ini & python3 -B /proxy/share_gateway.py & wait -n; exit 1; }'
+            {{- end }}
+          securityContext:
+            {{- include "poc.security" . | nindent 12 }}
+          readinessProbe: {tcpSocket: {port: 6432}, periodSeconds: 2}
+          volumeMounts:
+            - {name: config, mountPath: /config, readOnly: true}
+            - {name: tls, mountPath: /identity, readOnly: true}
+            - {name: work, mountPath: /work}
+      volumes:
+        {{- if .Values.frameworkEnabled }}
+        - {name: fixtures, configMap: {name: qualification-fixtures}}
+        {{- end }}
+        {{- if or .Values.sharedExpenses .Values.pooledOrm }}
+        - {name: broker-code, configMap: {name: shared-broker-code}}
+        - {name: broker-identity, secret: {secretName: shared-client, defaultMode: 0440}}
+        {{- end }}
+        - {name: seed, configMap: {name: poc-assistant}}
+        - {name: ingress-client, secret: {secretName: ingress-client, defaultMode: 0440}}
+        - {name: pg-trust, configMap: {name: poc-ca}}
+        - {name: data, persistentVolumeClaim: {claimName: core-data}}
+        - {name: tmp, emptyDir: {}}
+        - {name: work, emptyDir: {medium: Memory}}
+        - {name: tls, secret: {secretName: gateway, defaultMode: 0440}}
+        - {name: config, configMap: {name: poc-config}}

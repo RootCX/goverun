@@ -1,0 +1,17 @@
+[
+  {
+    "id": "expenses", "deployment": "notes", "database": "notes", "image": "expensesImage",
+    "collection": "notes", "reference": "note_no", "prefix": "", "field": "body",
+    "initial": "Submitted", "final": "Reviewed", "list": "/notes", "action": "/review"
+  },
+  {
+    "id": "procurement", "deployment": "procurement", "database": "procurement", "image": "procurementImage",
+    "collection": "requests", "reference": "reference", "prefix": "PO-", "field": "status",
+    "initial": "Ordered", "final": "Received", "list": "/requests", "action": "/receive"
+  },
+  {
+    "id": "support", "deployment": "support", "database": "support", "image": "supportImage",
+    "collection": "tickets", "reference": "reference", "prefix": "IT-", "field": "status",
+    "initial": "Open", "final": "Resolved", "list": "/tickets", "action": "/resolve"
+  }
+]

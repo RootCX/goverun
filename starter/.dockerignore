@@ -1,0 +1,9 @@
+*
+!package.json
+!package-lock.json
+!index.html
+!manifest.json
+!tsconfig.json
+!vite.config.ts
+!src/
+!public/

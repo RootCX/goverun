@@ -1,0 +1,2 @@
+The tenant is internal to namespace {{ .Release.Namespace }}.
+Finish fixture initialization using install.py before running the SQL client.

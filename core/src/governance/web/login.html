@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Sign in to Goverun</title>
+<p role="status">Signing in…</p>
+<script>
+const code = location.hash.slice(1)
+history.replaceState(null, "", location.pathname)
+fetch(location.pathname, {method: "POST", body: code}).then(response => {
+  if (!response.ok) throw new Error()
+  location.replace("/")
+}).catch(() => document.querySelector("p").textContent = "Sign-in link expired or already used. Request a new link.")
+</script></html>

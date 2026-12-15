@@ -1,0 +1,11 @@
+{{- range $app := include "poc.apps" . | fromJsonArray }}
+{{- range $actor := ternary (list "pool") (list "lea" "paul") $.Values.pooledOrm }}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: {{ $app.deployment }}-{{ $actor }}}
+spec:
+  selector: {component: application, execution: {{ $app.id }}-{{ $actor }}}
+  ports: [{name: ingress-tls, port: 8443}]
+{{- end }}
+{{- end }}

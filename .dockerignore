@@ -1,0 +1,12 @@
+target/
+node_modules/
+.git/
+core/resources/bun
+core/resources/bun.exe
+*.dmg
+*.app
+*.exe
+*.AppImage
+apps/
+
+.goverun/

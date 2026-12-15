@@ -1,0 +1,44 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: deny-by-default}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: application-to-core}
+spec:
+  podSelector: {matchLabels: {component: application}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {component: core}}}]
+      ports: [{port: 8443}]
+  egress:
+    - to: [{podSelector: {matchLabels: {component: core}}}]
+      ports: [{port: 6432}{{ if not .Values.pooledOrm }}, {port: 7443}{{ end }}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: core}
+spec:
+  podSelector: {matchLabels: {component: core}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {component: application}}}]
+      ports: [{port: 6432}{{ if not .Values.pooledOrm }}, {port: 7443}{{ end }}]
+  egress:
+    - to: [{podSelector: {matchLabels: {component: application}}}]
+      ports: [{port: 8443}]
+    - to: [{podSelector: {matchLabels: {component: postgres}}}]
+      ports: [{port: 5432}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: postgres}
+spec:
+  podSelector: {matchLabels: {component: postgres}}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {component: core}}}]
+      ports: [{port: 5432}]

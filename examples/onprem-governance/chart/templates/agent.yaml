@@ -1,0 +1,52 @@
+apiVersion: v1
+kind: Service
+metadata: {name: review-agent}
+spec:
+  selector: {component: review-agent}
+  ports: [{port: 8081}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: core-to-review-agent}
+spec:
+  podSelector: {matchLabels: {component: core}}
+  policyTypes: [Egress]
+  egress:
+    - to: [{podSelector: {matchLabels: {component: review-agent}}}]
+      ports: [{port: 8081}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: review-agent}
+spec:
+  podSelector: {matchLabels: {component: review-agent}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {component: core}}}]
+      ports: [{port: 8081}]
+  egress: []
+{{- if and .Values.applicationsEnabled (or (not .Values.pooledOrm) .Values.frameworkEnabled) }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: review-agent}
+spec:
+  replicas: 1
+  selector: {matchLabels: {component: review-agent}}
+  template:
+    metadata: {labels: {component: review-agent}}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        {{- include "poc.podSecurity" . | nindent 8 }}
+        runAsUser: 65532
+      containers:
+        - name: agent
+          image: {{ .Values.reviewAgentImage | quote }}
+          resources:
+            {{- toYaml .Values.resources.agent | nindent 12 }}
+          readinessProbe: {tcpSocket: {port: 8081}, periodSeconds: 2}
+          securityContext:
+            {{- include "poc.security" . | nindent 12 }}
+{{- end }}

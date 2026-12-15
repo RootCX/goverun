@@ -1,0 +1,5 @@
+apiVersion: v2
+name: rootcx-governance-poc
+description: One isolated RootCX tenant and two synthetic execution identities
+version: 0.1.0
+appVersion: "0.36.0"

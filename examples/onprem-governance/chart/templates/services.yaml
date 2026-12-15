@@ -1,0 +1,18 @@
+{{- range $component := list "core" "postgres" }}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: {{ $component }}}
+spec:
+  selector: {component: {{ $component }}}
+  ports:
+    {{- if eq $component "core" }}
+    - {name: http, port: 9100}
+    - {name: sql, port: 6432}
+    {{- if not $.Values.pooledOrm }}
+    - {name: shares, port: 7443}
+    {{- end }}
+    {{- else }}
+    - {name: postgres, port: 5432}
+    {{- end }}
+{{- end }}

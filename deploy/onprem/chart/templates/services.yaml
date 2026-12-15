@@ -1,0 +1,25 @@
+{{- range $component := list "core" "postgres" }}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: {{ $component }}}
+spec:
+  {{- if and $.Values.cloudNativePG (eq $component "postgres") }}
+  selector: {cnpg.io/cluster: pg, cnpg.io/instanceRole: primary}
+  {{- else }}
+  selector: {component: {{ $component }}}
+  {{- end }}
+  ports:
+    {{- if eq $component "core" }}
+    - {name: http, port: 9100}
+    {{- if $.Values.webIngress }}
+    - {name: web, port: 9101}
+    {{- end }}
+    - {name: sql, port: 6432}
+    {{- if $.Values.directApi }}
+    - {name: direct, port: 9443}
+    {{- end }}
+    {{- else }}
+    - {name: postgres, port: 5432}
+    {{- end }}
+{{- end }}

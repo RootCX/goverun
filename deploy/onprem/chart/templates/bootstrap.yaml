@@ -1,0 +1,8 @@
+{{- if not .Values.cloudNativePG }}
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: rootcx-pg-bootstrap}
+data:
+  pg-entrypoint.sh: |
+{{ .Files.Get "files/pg-entrypoint.sh" | indent 4 }}
+{{- end }}

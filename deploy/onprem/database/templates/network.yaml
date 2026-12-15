@@ -1,0 +1,27 @@
+{{- if empty .Values.apiCidrs }}{{ fail "apiCidrs must contain Kubernetes API host routes" }}{{ end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: pg-replication}
+spec:
+  podSelector: {matchLabels: {cnpg.io/cluster: pg}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {cnpg.io/cluster: pg}}}]
+      ports: [{port: 5432}]
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: {{ .Values.operatorNamespace | quote }} }}
+          podSelector: {matchLabels: {app.kubernetes.io/name: cloudnative-pg}}
+      ports: [{port: 8000}]
+  egress:
+    - to: [{podSelector: {matchLabels: {cnpg.io/cluster: pg}}}]
+      ports: [{port: 5432}]
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchLabels: {k8s-app: kube-dns}}
+      ports: [{port: 53, protocol: TCP}, {port: 53, protocol: UDP}]
+    - to:
+        {{- range .Values.apiCidrs }}
+        {{- if not (regexMatch "^([0-9.]+/32|[0-9a-fA-F:]+/128)$" .) }}{{ fail "use explicit API host addresses" }}{{ end }}
+        - ipBlock: {cidr: {{ . | quote }}}
+        {{- end }}
+      ports: [{port: 443}, {port: 6443}]

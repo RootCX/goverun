@@ -1,0 +1,25 @@
+{{- with .Values.webIngress }}
+{{- $domain := required "web ingress domain required" .domain }}
+{{- if not (regexMatch "^([a-z0-9]([a-z0-9-]*[a-z0-9])?[.])+[a-z]{2,}$" $domain) }}
+{{- fail "web ingress needs a DNS suffix without a wildcard or port" }}
+{{- end }}
+{{- $host := printf "*.%s" $domain }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: goverun-apps}
+spec:
+  ingressClassName: {{ required "web ingress class required" .className | quote }}
+  tls:
+    - hosts: [{{ $host | quote }}]
+      secretName: {{ required "wildcard TLS secret required" .tlsSecret | quote }}
+  rules:
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: core
+                port: {name: web}
+{{- end }}

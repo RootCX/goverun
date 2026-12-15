@@ -1,0 +1,39 @@
+groups:
+  - name: rootcx-tenant
+    rules:
+      - alert: RootCXTenantUnavailable
+        expr: rootcx_tenant_ready_replicas < 1 and rootcx_tenant_desired_replicas > 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: 'RootCX {{ $labels.component }} unavailable in {{ $labels.tenant }}'
+      - alert: RootCXTelemetryStale
+        expr: time() - rootcx_tenant_observed_timestamp_seconds > 180
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: 'No recent RootCX observation for {{ $labels.tenant }}'
+      - alert: RootCXReducedRedundancy
+        expr: rootcx_tenant_ready_replicas < rootcx_tenant_desired_replicas
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: 'Reduced redundancy for {{ $labels.component }} in {{ $labels.tenant }}'
+      - alert: RootCXDatabaseUnavailable
+        expr: rootcx_tenant_sql_probe_success == 0 or rootcx_tenant_sql_synchronous_replicas < 1
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: 'Check the database and synchronous replication in {{ $labels.tenant }}'
+      - alert: RootCXDatabaseConnections
+        expr: rootcx_tenant_sql_clients / rootcx_tenant_sql_max_connections > 0.8
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: 'Database connections above 80% in {{ $labels.tenant }}'
+      - alert: RootCXUnfinishedRequests
+        expr: rootcx_tenant_unfinished_requests_1h > 0
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: 'Check incomplete audit entries in {{ $labels.tenant }}'

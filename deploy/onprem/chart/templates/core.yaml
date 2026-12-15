@@ -1,0 +1,126 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: core}
+spec:
+  replicas: {{ ternary 0 (ternary 2 1 .Values.replicatedCore) .Values.maintenance }}
+  {{- if .Values.replicatedCore }}
+  {{- if not .Values.cloudNativePG }}{{ fail "replicatedCore requires the CloudNativePG profile" }}{{ end }}
+  strategy: {type: RollingUpdate, rollingUpdate: {maxUnavailable: 1, maxSurge: 0}}
+  {{- else }}
+  strategy: {type: Recreate}
+  {{- end }}
+  selector: {matchLabels: {component: core}}
+  template:
+    metadata: {labels: {component: core}}
+    spec:
+      automountServiceAccountToken: false
+      {{- if .Values.replicatedCore }}
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector: {matchLabels: {component: core}}
+              topologyKey: kubernetes.io/hostname
+      {{- end }}
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, fsGroup: 1000, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: core
+          image: {{ include "rx.image" (list . .Values.coreImage) }}
+          resources: {{ toJson .Values.resources.core }}
+          securityContext: {{ include "rx.security" . }}
+          env:
+            {{- if .Values.replicatedCore }}
+            - {name: GOVERUN_REPLICATED_CORE, value: "1"}
+            {{- end }}
+            {{- if .Values.directApi }}
+            - {name: ROOTCX_DIRECT_API, value: "1"}
+            {{- end }}
+            {{- with .Values.webIngress }}
+            - {name: GOVERUN_WEB_DOMAIN, value: {{ .domain | quote }}}
+            {{- end }}
+            - {name: ROOTCX_NATIVE_EXECUTIONS, value: "1"}
+            - {name: ROOTCX_POOLED_INGRESS, value: "1"}
+            - {name: ROOTCX_POOLED_CALLBACKS, value: "1"}
+            - {name: ROOTCX_REQUIRE_SIGNED_WEBHOOKS, value: "1"}
+            - {name: ROOTCX_BIND, value: "1"}
+            - {name: DB_PASSWORD, valueFrom: {secretKeyRef: {name: database, key: password}}}
+            - {name: ROOTCX_MASTER_KEY, valueFrom: {secretKeyRef: {name: core-keys, key: master}}}
+            - {name: ROOTCX_JWT_SECRET, valueFrom: {secretKeyRef: {name: core-keys, key: jwt}}}
+            - {name: DATABASE_URL, value: "postgres://rootcx:$(DB_PASSWORD)@postgres.{{ .Release.Namespace }}.svc:5432/rootcx?sslmode=verify-full&sslrootcert=/db-ca/ca.crt"}
+            {{- if .Values.assistantConfigMap }}
+            - {name: ROOTCX_ASSISTANT_DIR, value: /seed}
+            {{- end }}
+          readinessProbe: {httpGet: {path: /ready, port: 9100}, periodSeconds: 3}
+          livenessProbe: {httpGet: {path: /health, port: 9100}, periodSeconds: 15}
+          startupProbe: {httpGet: {path: /ready, port: 9100}, periodSeconds: 3, failureThreshold: 80}
+          volumeMounts:
+            - {name: db-ca, mountPath: /db-ca, readOnly: true}
+            {{- if .Values.directApi }}
+            - {name: direct, mountPath: /direct, readOnly: true}
+            {{- end }}
+            - {name: ingress-client, mountPath: /native-ingress, readOnly: true}
+            - {name: data, mountPath: /data}
+            - {name: tmp, mountPath: /tmp}
+            {{- if .Values.assistantConfigMap }}
+            - {name: assistant, mountPath: /seed/index.ts, subPath: index.ts, readOnly: true}
+            - {name: assistant, mountPath: /seed/agent.json, subPath: agent.json, readOnly: true}
+            {{- end }}
+        - name: sql-gateway
+          image: {{ include "rx.image" (list . .Values.connectorImage) }}
+          command: [pgbouncer, /config/gateway.ini]
+          securityContext: {{ include "rx.security" . }}
+          resources: {{ toJson .Values.resources.connector }}
+          readinessProbe: {tcpSocket: {port: 6432}, periodSeconds: 3}
+          volumeMounts:
+            - {name: db-ca, mountPath: /db-ca, readOnly: true}
+            - {name: config, mountPath: /config, readOnly: true}
+            - {name: gateway, mountPath: /identity, readOnly: true}
+            - {name: users, mountPath: /pool-users, readOnly: true}
+      volumes:
+        {{- if .Values.directApi }}
+        - {name: direct, secret: {secretName: core-direct, defaultMode: 0440}}
+        {{- end }}
+        - {name: gateway, secret: {secretName: gateway, defaultMode: 0440}}
+        - {name: ingress-client, secret: {secretName: ingress-client, defaultMode: 0440}}
+        - {name: users, secret: {secretName: rootcx-pool-users, defaultMode: 0440}}
+        - {name: config, configMap: {name: rootcx-gateway}}
+        - name: db-ca
+          secret:
+            secretName: {{ ternary "pg-ca" "gateway" .Values.cloudNativePG }}
+            items: [{key: ca.crt, path: ca.crt}]
+        {{- if .Values.replicatedCore }}
+        - {name: data, emptyDir: {}}
+        {{- else }}
+        - {name: data, persistentVolumeClaim: {claimName: core-data}}
+        {{- end }}
+        - {name: tmp, emptyDir: {}}
+        {{- if .Values.assistantConfigMap }}
+        - {name: assistant, configMap: {name: {{ .Values.assistantConfigMap | quote }} }}
+        {{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: rootcx-gateway}
+data:
+  gateway.ini: |
+    [databases]
+    rootcx = host=postgres.{{ .Release.Namespace }}.svc port=5432 dbname=rootcx
+    [pgbouncer]
+    listen_addr = 0.0.0.0
+    listen_port = 6432
+    unix_socket_dir =
+    auth_type = cert
+    auth_file = /pool-users/users
+    client_tls_sslmode = verify-full
+    client_tls_ca_file = /identity/ca.crt
+    client_tls_cert_file = /identity/tls.crt
+    client_tls_key_file = /identity/tls.key
+    server_tls_sslmode = verify-full
+    server_tls_ca_file = /db-ca/ca.crt
+    pool_mode = session
+    {{- if .Values.replicatedCore }}
+    # 2 x 50 gateway sessions, 2 x 20 Core sessions, 40 reserved for
+    # the operator, replication, jobs and administrative connections.
+    max_db_connections = 50
+    default_pool_size = 12
+    server_login_retry = 1
+    {{- end }}

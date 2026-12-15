@@ -1,0 +1,461 @@
+{
+  "appId": "peppol",
+  "name": "Peppol E-Invoicing",
+  "version": "0.1.0",
+  "type": "integration",
+  "description": "Send and receive electronic invoices via the Peppol network (UBL 2.1, BIS Billing 3.0)",
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "clientId": { "type": "string", "description": "Dokapi OAuth 2.0 Client ID", "platformSecret": "PEPPOL_CLIENT_ID" },
+      "clientSecret": { "type": "string", "description": "Dokapi OAuth 2.0 Client Secret", "platformSecret": "PEPPOL_CLIENT_SECRET" },
+      "baseUrl": { "type": "string", "description": "Dokapi API base URL", "default": "https://peppol-api.dokapi.io/v1", "platformSecret": "PEPPOL_BASE_URL" },
+      "identityUrl": { "type": "string", "description": "Dokapi OAuth token URL", "default": "https://portal.dokapi.io/api/oauth2/token", "platformSecret": "PEPPOL_IDENTITY_URL" },
+      "proxyToken": { "type": "string", "description": "HMAC token for managed proxy auth", "platformSecret": "PEPPOL_PROXY_TOKEN" }
+    }
+  },
+  "actions": [
+    {
+      "id": "register_participant",
+      "name": "Register Peppol Participant",
+      "description": "Register an organization on the Peppol network via Dokapi SMP",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "vatNumber": { "type": "string", "description": "VAT or business identifier (e.g. BE0501598777)" },
+          "companyName": { "type": "string", "description": "Company name for Peppol business card" },
+          "countryCode": { "type": "string", "description": "ISO 3166-1 alpha-2 country code", "default": "BE" }
+        },
+        "required": ["vatNumber", "companyName"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "peppolId": { "type": "string" },
+          "dokapiUlid": { "type": "string" },
+          "status": { "type": "string" }
+        }
+      }
+    },
+    {
+      "id": "deregister_participant",
+      "name": "Deregister Peppol Participant",
+      "description": "Remove an organization from the Peppol network",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "peppolId": { "type": "string", "description": "Peppol participant ID (e.g. 0208:0501598777)" }
+        },
+        "required": ["peppolId"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": { "success": { "type": "boolean" } }
+      }
+    },
+    {
+      "id": "register_document_types",
+      "name": "Register Document Types",
+      "description": "Register document types for a participant to receive invoices on Peppol",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "peppolId": { "type": "string", "description": "Peppol participant ID" },
+          "countryCode": { "type": "string", "default": "BE" }
+        },
+        "required": ["peppolId"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "documentTypes": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    {
+      "id": "refresh_participant_status",
+      "name": "Refresh Participant Status",
+      "description": "Check current registration status from Dokapi",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "dokapiUlid": { "type": "string", "description": "Dokapi participant registration ULID" }
+        },
+        "required": ["dokapiUlid"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "status": { "type": "string" },
+          "peppolId": { "type": "string" }
+        }
+      }
+    },
+    {
+      "id": "send_invoice",
+      "name": "Send Invoice",
+      "description": "Send a UBL invoice via the Peppol network",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "senderPeppolId": { "type": "string", "description": "Sender Peppol ID" },
+          "receiverPeppolId": { "type": "string", "description": "Receiver Peppol ID" },
+          "countryCode": { "type": "string", "default": "BE" },
+          "xml": { "type": "string", "description": "Pre-generated UBL XML (provide this OR invoiceParams)" },
+          "invoiceParams": {
+            "type": "object",
+            "description": "Structured invoice data for UBL generation",
+            "properties": {
+              "invoiceNumber": { "type": "string" },
+              "issueDate": { "type": "string", "description": "YYYY-MM-DD" },
+              "dueDate": { "type": "string", "description": "YYYY-MM-DD" },
+              "currency": { "type": "string", "default": "EUR" },
+              "taxCurrency": { "type": "string", "description": "VAT accounting currency when different from the document currency (e.g. EUR for a USD Belgian VAT invoice)" },
+              "buyerReference": { "type": "string" },
+              "orderReference": { "type": "string" },
+              "contractReference": { "type": "string" },
+              "projectReference": { "type": "string" },
+              "note": { "type": "string" },
+              "supplier": { "type": "object", "description": "InvoiceParty: peppolId, name, vatNumber, street, city, postalCode, countryCode" },
+              "customer": { "type": "object", "description": "InvoiceParty: peppolId, name, vatNumber, street, city, postalCode, countryCode" },
+              "lines": { "type": "array", "description": "Array of {id, description, quantity, unitPrice, taxPercent, lineAmount}" },
+              "taxTotal": { "type": "number" },
+              "taxAmountInTaxCurrency": { "type": "number", "description": "Total VAT amount expressed in taxCurrency" },
+              "taxableAmount": { "type": "number" },
+              "payableAmount": { "type": "number" },
+              "paymentInfo": { "type": "object", "description": "{iban, bic?, bankName?, accountName?}" },
+              "documentReferences": { "type": "array", "description": "Additional document references with optional attachments" }
+            },
+            "required": ["invoiceNumber", "issueDate", "dueDate", "supplier", "customer", "lines", "taxTotal", "taxableAmount", "payableAmount"]
+          }
+        },
+        "required": ["senderPeppolId", "receiverPeppolId"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "dokapiUlid": { "type": "string" },
+          "status": { "type": "string" }
+        }
+      }
+    },
+    {
+      "id": "send_credit_note",
+      "name": "Send Credit Note",
+      "description": "Send a UBL CreditNote (BIS Billing 3.0, CreditNoteTypeCode 381) via the Peppol network to correct/cancel a previously issued invoice",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "senderPeppolId": { "type": "string", "description": "Sender Peppol ID" },
+          "receiverPeppolId": { "type": "string", "description": "Receiver Peppol ID" },
+          "countryCode": { "type": "string", "default": "BE" },
+          "xml": { "type": "string", "description": "Pre-generated UBL CreditNote XML (provide this OR creditNoteParams)" },
+          "creditNoteParams": {
+            "type": "object",
+            "description": "Structured credit-note data for UBL generation",
+            "properties": {
+              "creditNoteNumber": { "type": "string" },
+              "issueDate": { "type": "string", "description": "YYYY-MM-DD" },
+              "currency": { "type": "string", "default": "EUR" },
+              "taxCurrency": { "type": "string", "description": "VAT accounting currency when different from the document currency (e.g. EUR for a USD Belgian VAT credit note)" },
+              "correctedInvoiceNumber": { "type": "string", "description": "Number of the invoice being corrected (EN16931 BT-25)" },
+              "correctedInvoiceDate": { "type": "string", "description": "Issue date of the corrected invoice (EN16931 BT-26), YYYY-MM-DD" },
+              "buyerReference": { "type": "string" },
+              "orderReference": { "type": "string" },
+              "contractReference": { "type": "string" },
+              "originatorReference": { "type": "string" },
+              "note": { "type": "string", "description": "Free-text note (carries any statutory mention typed by the user)" },
+              "paymentTermsNote": { "type": "string", "description": "Free-text payment terms (satisfies EN16931 BR-CO-25)" },
+              "supplier": { "type": "object", "description": "InvoiceParty: peppolId, name, vatNumber, street, city, postalCode, countryCode" },
+              "customer": { "type": "object", "description": "InvoiceParty: peppolId, name, vatNumber, street, city, postalCode, countryCode" },
+              "lines": { "type": "array", "description": "Array of {id, description, quantity, unitPrice, taxPercent, lineAmount}" },
+              "taxTotal": { "type": "number" },
+              "taxAmountInTaxCurrency": { "type": "number", "description": "Total VAT amount expressed in taxCurrency" },
+              "taxableAmount": { "type": "number" },
+              "payableAmount": { "type": "number" },
+              "paymentInfo": { "type": "object", "description": "{iban, bic?, bankName?, accountName?}" },
+              "documentReferences": { "type": "array", "description": "Additional document references with optional attachments" }
+            },
+            "required": ["creditNoteNumber", "issueDate", "correctedInvoiceNumber", "supplier", "customer", "lines", "taxTotal", "taxableAmount", "payableAmount"]
+          }
+        },
+        "required": ["senderPeppolId", "receiverPeppolId"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "dokapiUlid": { "type": "string" },
+          "status": { "type": "string" }
+        }
+      }
+    },
+    {
+      "id": "send_test_invoice",
+      "name": "Send Test Invoice",
+      "description": "Send a test invoice to self for verifying the integration",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "peppolId": { "type": "string" },
+          "vatNumber": { "type": "string" }
+        },
+        "required": ["peppolId", "vatNumber"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "dokapiUlid": { "type": "string" },
+          "invoiceNumber": { "type": "string" }
+        }
+      }
+    },
+    {
+      "id": "validate_document",
+      "name": "Validate UBL Document",
+      "description": "Validate a UBL XML document against Peppol rules before sending",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "xml": { "type": "string", "description": "UBL XML content to validate" }
+        },
+        "required": ["xml"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "valid": { "type": "boolean" },
+          "errors": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    {
+      "id": "generate_ubl",
+      "name": "Generate UBL Invoice XML",
+      "description": "Generate Peppol BIS Billing 3.0 compliant UBL 2.1 XML from structured invoice data",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "invoiceParams": { "type": "object", "description": "Full InvoiceParams object (see send_invoice schema)" }
+        },
+        "required": ["invoiceParams"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "xml": { "type": "string" }
+        }
+      }
+    },
+    {
+      "id": "generate_credit_note_ubl",
+      "name": "Generate UBL Credit Note XML",
+      "description": "Generate Peppol BIS Billing 3.0 compliant UBL 2.1 CreditNote XML (type 381) from structured credit-note data",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "creditNoteParams": { "type": "object", "description": "Full CreditNoteParams object (see send_credit_note schema)" }
+        },
+        "required": ["creditNoteParams"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "xml": { "type": "string" }
+        }
+      }
+    },
+    {
+      "id": "parse_ubl",
+      "name": "Parse UBL Document",
+      "description": "Parse a UBL XML document (Invoice or CreditNote) and extract metadata",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "xml": { "type": "string", "description": "UBL XML content (may include SBD wrapper)" }
+        },
+        "required": ["xml"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "documentNumber": { "type": "string" },
+          "documentType": { "type": "string" },
+          "issueDate": { "type": "string" },
+          "currency": { "type": "string" },
+          "amount": { "type": "number" },
+          "sender": { "type": "object" },
+          "receiver": { "type": "object" },
+          "attachments": { "type": "array" }
+        }
+      }
+    },
+    {
+      "id": "list_webhooks",
+      "name": "List Webhooks",
+      "description": "List all registered Dokapi webhooks",
+      "inputSchema": { "type": "object", "properties": {} },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "webhooks": { "type": "array" }
+        }
+      }
+    },
+    {
+      "id": "register_webhook",
+      "name": "Register Webhook",
+      "description": "Register a Dokapi webhook for document/participant status events",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "url": { "type": "string", "description": "Webhook callback URL" },
+          "events": { "type": "array", "items": { "type": "string" }, "description": "Event types (e.g. outgoing-peppol-documents.sent, incoming-peppol-documents.received)" }
+        },
+        "required": ["url", "events"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "ulid": { "type": "string" },
+          "url": { "type": "string" },
+          "events": { "type": "array" }
+        }
+      }
+    },
+    {
+      "id": "delete_webhook",
+      "name": "Delete Webhook",
+      "description": "Delete a registered Dokapi webhook",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "ulid": { "type": "string", "description": "Webhook ULID to delete" }
+        },
+        "required": ["ulid"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": { "success": { "type": "boolean" } }
+      }
+    },
+    {
+      "id": "download_document",
+      "name": "Download Incoming Document",
+      "description": "Download and parse an incoming Peppol document from a pre-signed URL",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "presignedUrl": { "type": "string", "description": "Pre-signed S3 URL from incoming document webhook" }
+        },
+        "required": ["presignedUrl"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "xml": { "type": "string" },
+          "parsed": { "type": "object" }
+        }
+      }
+    },
+    {
+      "id": "confirm_document_download",
+      "name": "Confirm Document Download",
+      "description": "Confirm to Dokapi that an incoming document was successfully downloaded and stored. CRITICAL: document is deleted from Dokapi after confirmation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "documentUlid": { "type": "string", "description": "Incoming document ULID" }
+        },
+        "required": ["documentUlid"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": { "success": { "type": "boolean" } }
+      }
+    },
+    {
+      "id": "push_business_card",
+      "name": "Push Business Card to Directory",
+      "description": "Publish participant to the public Peppol Directory for discoverability",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "peppolId": { "type": "string", "description": "Peppol participant ID" }
+        },
+        "required": ["peppolId"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": { "success": { "type": "boolean" } }
+      }
+    },
+    {
+      "id": "reject_invoice",
+      "name": "Reject Invoice",
+      "description": "Send an Invoice Response Message (BIS 3.0) to reject an incoming invoice via the Peppol network",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "senderPeppolId": { "type": "string", "description": "Your Peppol ID (the rejecting party)" },
+          "senderName": { "type": "string", "description": "Your company name" },
+          "receiverPeppolId": { "type": "string", "description": "Original invoice sender's Peppol ID" },
+          "receiverName": { "type": "string", "description": "Original invoice sender's name" },
+          "originalInvoiceNumber": { "type": "string", "description": "Invoice number being rejected" },
+          "originalInvoiceDate": { "type": "string", "description": "Original invoice issue date (YYYY-MM-DD)" },
+          "countryCode": { "type": "string", "default": "BE" },
+          "reason": { "type": "string", "description": "Human-readable rejection reason" },
+          "reasonCode": { "type": "string", "description": "OPStatusReason code (REF=reference issue, LEG=legal, REC=receiver unknown, QUA=quality, DEL=delivery, PRI=price, QTY=quantity, ITM=item, PAY=payment, UNR=unrecognized, FIN=finance, OTH=other)", "default": "OTH" }
+        },
+        "required": ["senderPeppolId", "senderName", "receiverPeppolId", "receiverName", "originalInvoiceNumber"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "dokapiUlid": { "type": "string" },
+          "responseId": { "type": "string" },
+          "status": { "type": "string" }
+        }
+      }
+    }
+  ],
+  "webhooks": [
+    { "name": "document_status", "method": "__webhook" },
+    { "name": "participant_status", "method": "__webhook" },
+    { "name": "incoming_document", "method": "__webhook" }
+  ],
+  "instructions": "Peppol e-invoicing integration via Dokapi access point.\n\nTypical registration flow:\n1. `register_participant` with VAT number and company name\n2. `register_document_types` to enable receiving documents\n3. `push_business_card` to appear in Peppol Directory\n4. `register_webhook` for async status updates\n\nSending an invoice:\n- Provide `invoiceParams` for automatic UBL 2.1 generation, or `xml` for pre-built UBL\n- InvoiceParams supplier/customer require: peppolId, name, vatNumber, street, city, postalCode, countryCode\n- Each invoice line: id, description, quantity, unitPrice, taxPercent, lineAmount\n- Optional: paymentInfo (IBAN/BIC), documentReferences (embedded PDF attachments)\n\nWebhook events from Dokapi:\n- `outgoing-peppol-documents.sent/delivered/failed` - document delivery status\n- `participant-registrations.active/failed` - registration completion\n- `incoming-peppol-documents.received` - new incoming document (must download and confirm)\n\nCountry support: BE, NL, FR, DE, IT, ES, AT, LU, PT, IE, FI, SE, NO, DK, PL, CZ, RO, BG, HR, SI, SK, EE, LV, LT, HU, CY, MT, GR, SG, AU, NZ, US, JP.\n\nPeppol ID format: `{ICD}:{identifier}` (e.g. `0208:0501598777` for Belgian KBO).",
+  "dataContract": [
+    {
+      "entityName": "incoming_documents",
+      "fields": [
+        { "name": "document_ulid", "type": "text" },
+        { "name": "document_type", "type": "text" },
+        { "name": "document_number", "type": "text" },
+        { "name": "issue_date", "type": "text" },
+        { "name": "due_date", "type": "text" },
+        { "name": "currency", "type": "text" },
+        { "name": "amount", "type": "number" },
+        { "name": "sender_peppol_id", "type": "text" },
+        { "name": "sender_name", "type": "text" },
+        { "name": "sender_vat", "type": "text" },
+        { "name": "receiver_peppol_id", "type": "text" },
+        { "name": "receiver_name", "type": "text" },
+        { "name": "status", "type": "text" },
+        { "name": "instance_identifier", "type": "text" },
+        { "name": "as4_message_id", "type": "text" },
+        { "name": "xml", "type": "file" },
+        { "name": "attachments", "type": "json" }
+      ]
+    },
+    {
+      "entityName": "outgoing_status",
+      "fields": [
+        { "name": "document_ulid", "type": "text" },
+        { "name": "status", "type": "text" },
+        { "name": "as4_message_id", "type": "text" },
+        { "name": "error_message", "type": "text" },
+        { "name": "delivered_at", "type": "text" }
+      ]
+    }
+  ]
+}

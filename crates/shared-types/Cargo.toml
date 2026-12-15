@@ -1,0 +1,13 @@
+[package]
+name = "rootcx-types"
+version = "0.36.0"
+edition = "2024"
+license.workspace = true
+description = "RootCX shared types"
+repository = "https://github.com/rootcx/rootcx"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+tar = "0.4"
