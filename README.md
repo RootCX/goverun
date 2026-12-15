@@ -20,9 +20,18 @@ npm install -g https://github.com/RootCX/goverun/releases/download/v0.1.0/goveru
 goverun init tasks
 ```
 
-Open the link in your terminal and add a task. Goverun starts the server, creates a [Next.js app](./next) in `tasks/` and deploys it to your machine.
+Goverun starts the server, creates a [Next.js app](./next) in `tasks/` and deploys it to your machine. Open the link in your terminal and add a task.
 
 Try `goverun access tasks viewer` and add another task. You’ll see **Permission denied**. Run `goverun audit tasks` to inspect the requests and your first write.
+
+<details>
+<summary>Run with npx instead</summary>
+
+```sh
+npx -y https://github.com/RootCX/goverun/releases/download/v0.1.0/goverun-cli-0.1.0.tgz init tasks
+```
+
+</details>
 
 ### Deploy an existing app
 

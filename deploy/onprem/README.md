@@ -93,6 +93,19 @@ goverun operator bootstrap "${tenant[@]}" --pki /secure/tenant-a --app portal \
 
 The CLI installs the bundled Helm chart with versioned images pinned by digest. For GitOps, download the [Helm archives](https://github.com/RootCX/goverun/releases/latest) and supply the same values and Secrets. Keep the release name `goverun`.
 
+<details>
+<summary>Pull the charts directly with Helm</summary>
+
+```sh
+helm pull oci://ghcr.io/rootcx/charts/goverun --version 0.1.0
+helm pull oci://ghcr.io/rootcx/charts/goverun-workload --version 0.1.0
+helm pull oci://ghcr.io/rootcx/charts/goverun-database --version 0.1.0
+```
+
+Use the database chart for the replicated profile.
+
+</details>
+
 ### Approve an image
 
 Use a private directory on the operator’s machine. Set `DIGEST` to the 64 hex characters from your registry. For an HTTP service listening on port `8080`, `portal/workload.json` is the only file you need. Replace the digest with the image you reviewed.
@@ -253,12 +266,23 @@ In the **replicated profile**, backup takes an encrypted logical snapshot online
 
 ### Restore to a new namespace
 
-1. Keep ingress closed. Prepare a new namespace with the original Core and database images. Supply the required Secrets, new mTLS certificates and any direct API Secrets. The base restore starts Core automatically and restores database and Core secrets from the backup. Fence the original site before a base restore. For replicated recovery, generate fresh JWT and PostgreSQL credentials.
-2. For the replicated profile, install the database chart with `recovery: true`. Install the tenant chart with `maintenance: true` and the matching profile. Start with empty volumes.
-3. Set `destination` to the recovery namespace. For the replicated profile, set `MANIFEST_SHA256` from the trusted backup receipt. Use the original release packages.
+Fence the source site and keep ingress closed. Use the original release packages, image digests and storage sizes. In `restore.yaml`, keep the same tenant settings, including `directApi` if you enabled it. Replace the DNS suffix and recreate any external Secrets.
+
+For the base profile, prepare a new namespace and a fresh CA directory. Repeat `--app` for every restored app. Include `--direct` if your apps use delegation.
 
 ```bash
 destination=tenant-a-restore
+restore_helm=(helm --kubeconfig "$conf" --kube-context "$ctx" -n "$destination")
+goverun operator bootstrap --kubeconfig "$conf" --context "$ctx" --namespace "$destination" \
+  --pki /secure/tenant-a-restore --app portal --app tasks
+"${restore_helm[@]}" install goverun ./goverun-0.1.0.tgz -f restore.yaml --set maintenance=true
+```
+
+Leave `--wait` off this install. With `WaitForFirstConsumer`, the recovery pods bind the empty volumes. Waiting for the volumes before starting recovery can stall the install. Base recovery restores the database and Core secrets and starts Core.
+
+For replicated recovery, pass `--database-values database.yaml` to bootstrap to generate fresh database and JWT credentials. Before installing the tenant chart, install `goverun-db` with `recovery: true` and wait for PostgreSQL. Set `cloudNativePG: true` and `replicatedCore: true` in `restore.yaml`. Set `MANIFEST_SHA256` from the trusted backup receipt.
+
+```bash
 args=()
 if [[ "$profile" == replicated ]]; then
   args+=(--manifest-sha256 "${MANIFEST_SHA256:?Set the digest from the backup receipt}")
