@@ -2,7 +2,7 @@
 
 Run one tenant per namespace. Each app has its own Kubernetes Deployment. Its users share a pod and a database connection pool. Add replicas for availability as needed.
 
-[Try Docker Compose](../../README.md#quick-start) · [Test on kind](#test-on-kind) · [Install a tenant](#install-a-tenant) · [Deploy an app](#deploy-an-app) · [Back up and restore](#back-up-and-restore)
+[Try Docker Compose](../../README.md#getting-started) · [Test on kind](#test-on-kind) · [Install a tenant](#install-a-tenant) · [Deploy an app](#deploy-an-app) · [Back up and restore](#back-up-and-restore)
 
 ```mermaid
 flowchart LR

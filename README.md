@@ -2,19 +2,15 @@
 
 **Run anything. Govern everything.**
 
-Goverun is a self-hosted application server for internal apps and AI agents. Keep your language and ORM. Set row-level permissions in PostgreSQL, limit what agents can do on a user’s behalf, and trace each write to the request that made it.
-
-[Quick start](#quick-start) · [Bring your own app](#bring-your-own-app) · [Examples](#examples) · [Kubernetes](./deploy/onprem/README.md)
+Goverun is a self-hosted application server for internal apps and AI agents. Manage permissions, delegate access to agents, and audit changes across your organization.
 
 ![Goverun checks identity, permissions and delegation between your apps, AI agents and the resources they use.](./assets/goverun.svg)
 
-## Quick start
+## Getting Started
 
-Deploy a Next.js app, switch to read-only access, and check the audit log.
+Create and deploy your first app locally with Docker Compose 2.33.1 or later.
 
-You’ll need Git, Bash, OpenSSL, Docker Compose 2.33.1 or later, and free ports `9100` and `9101`. Docker builds Goverun and the app locally. The first build can take several minutes.
-
-```sh
+```bash
 git clone https://github.com/RootCX/goverun.git
 cd goverun
 ./goverun up
@@ -22,42 +18,11 @@ cd goverun
 ./goverun deploy tasks
 ```
 
-Open the one-time link in your terminal within 90 seconds. Add **Ship the first release** to the checklist. Refresh the page. Next.js reads your task from PostgreSQL.
+Open the link in your terminal to sign in to the [example app](./next).
 
-Need a new link? Run `./goverun login tasks`.
-
-### Change a permission
-
-Keep the app open. Give yourself read-only access.
-
-```sh
-./goverun access tasks viewer
-```
-
-Try adding another task. The app shows **Permission denied**. Restore write access and check off your first task.
-
-```sh
-./goverun access tasks editor
-```
-
-Inspect the requests and committed changes.
-
-```sh
-./goverun audit tasks
-```
-
-Look for `INSERT tasks.tasks` and `UPDATE tasks.tasks`. The last column links each change to its HTTP request. The rejected write has no matching insert.
-
-### Try a second user
-
-```sh
-./goverun access tasks editor sam
-./goverun login tasks sam
-```
-
-Open Sam’s link in a private window. Sam sees an empty checklist. Both sessions use the [same query](./next/app/page.tsx) and [connection pool](./next/app/database.ts). PostgreSQL applies the row policy for each transaction.
-
-Run `./goverun access tasks none sam` and refresh Sam’s tab. Goverun returns HTTP 403 before the request reaches Next.js.
+- [Deploy an existing app](#bring-your-own-app)
+- [Explore the examples](#examples)
+- [Deploy on Kubernetes](./deploy/onprem/README.md)
 
 ## Bring your own app
 
@@ -79,6 +44,30 @@ SELECT pooled.bind($1)
 
 Run your queries in that transaction. Each ticket covers one commit. Keep it on the server. See the [SQLAlchemy example](./tests/web/fixture/server.py) or the [Next.js transaction helper](./next/app/database.ts).
 
+## Permissions and audit logs
+
+Change permissions on a running app without redeploying it.
+
+| Command | Result |
+| --- | --- |
+| `./goverun access tasks viewer` | Switch to read-only access. Adding a task returns **Permission denied**. |
+| `./goverun access tasks editor` | Restore access to add and complete tasks. |
+| `./goverun audit tasks` | See who changed each task and which request triggered the change. |
+
+<details>
+<summary>Try the same app as a second user</summary>
+
+```bash
+./goverun access tasks editor sam
+./goverun login tasks sam
+```
+
+After adding a task as yourself, open Sam’s link in a private window. Sam sees an empty checklist. Both sessions use the [same query](./next/app/page.tsx) and [connection pool](./next/app/database.ts). PostgreSQL applies the row policy for each transaction.
+
+Run `./goverun access tasks none sam` and refresh the page. Goverun returns HTTP 403 before the request reaches the app.
+
+</details>
+
 ## Examples
 
 | App | Stack | What to look for |
@@ -91,7 +80,11 @@ Run your queries in that transaction. Each ticket covers one commit. Keep it on 
 
 ## Self-hosting
 
-**Docker Compose** runs locally with test identities. Use `./goverun stop` to pause the project and `./goverun up` to resume it. Keep `.goverun/` private. It contains connector credentials.
+**Docker Compose** runs locally with test identities. You’ll need Git, Bash, OpenSSL, and free ports `9100` and `9101`. The first build can take several minutes.
+
+- Sign-in links expire after 90 seconds. Run `./goverun login tasks` to get a new one.
+- Use `./goverun stop` to pause the project and `./goverun up` to resume it.
+- Keep `.goverun/` private. It contains connector credentials.
 
 **Kubernetes** uses one namespace per tenant. The replicated profile runs two Core replicas and three PostgreSQL instances. Users share the app’s pods. See [Deploy on Kubernetes](./deploy/onprem/README.md).
 
