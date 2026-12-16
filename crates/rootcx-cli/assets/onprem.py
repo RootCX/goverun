@@ -432,7 +432,9 @@ def main():
         tenant=Tenant(args)
         app=package(args.directory)[0]
         while True:
-            pending=tenant.sql(f"SELECT 1 FROM rootcx_system.oci_deployments WHERE app_id='{app}' AND state='pending'")
+            pending=tenant.sql(f"""SELECT 1 FROM rootcx_system.oci_deployments
+                WHERE app_id='{app}' AND state='pending'
+                  AND (contract IS NULL OR reviewer IS NOT NULL OR expires_at<=clock_timestamp())""")
             if pending and not tenant.read("get","configmap","rootcx-onprem-operation","-o","name","--ignore-not-found"):
                 run(args)
             time.sleep(10)

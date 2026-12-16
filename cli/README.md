@@ -10,4 +10,6 @@ npx goverun init tasks
 Open the link printed by the CLI. To deploy an existing HTTP server, run
 `npx goverun deploy` in the directory containing its Dockerfile. Listen on port 8080.
 
+For a PostgreSQL app, install `psql` and set `GOVERUN_DEV_DATABASE_URL` to your migrated development database. Run `goverun inspect` once, confirm the owner and allowed columns in `governance.json`, then run `goverun deploy`. Bind the request ticket in every ORM transaction. See [Connect your ORM](https://github.com/RootCX/goverun#connect-your-orm).
+
 See the [examples](https://github.com/RootCX/goverun#examples) and the [Kubernetes guide](https://github.com/RootCX/goverun/tree/main/deploy/onprem).

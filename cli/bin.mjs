@@ -2,10 +2,9 @@
 import { parseArgs } from 'node:util'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { homedir, tmpdir } from 'node:os'
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { initPolicy, policy, snapshot } from './schema.mjs'
 import { remote } from './remote.mjs'
 
@@ -25,7 +24,7 @@ const help = `Goverun ${version}
   goverun logs APP | audit APP          Inspect a local deployment
 
   goverun login --server URL [--provider ID]   Sign in with your company account
-  goverun deploy --server URL --app ID --image REPO@sha256:DIGEST
+  goverun deploy [directory] --server URL --app ID --image REPO@sha256:DIGEST
   goverun review ID --server URL --app APP
   goverun approve|reject ID --plan SHA256 --server URL --app APP
   goverun status ID --server URL --app APP
@@ -77,15 +76,17 @@ async function main([command, ...args]) {
     }
     return remote(command, id, values, positionals)
   }
-  const local = resolve(process.env.GOVERUN_HOME || join(homedir(), '.goverun'))
+  const bundled = existsSync(join(root, 'runtime/images.json'))
+  const runtime = join(root, bundled ? 'runtime' : '..')
+  const local = bundled ? resolve(process.env.GOVERUN_HOME || join(homedir(), '.goverun')) : resolve(runtime, '.goverun')
   const env = {
     GOVERUN_STATE_DIR: local,
     GOVERUN_DEV_DATABASE_URL: undefined,
     GOVERUN_IMPORT_FILE: undefined,
-    COMPOSE_PROJECT_NAME: process.env.GOVERUN_PROJECT || 'goverun-local',
-    GOVERUN_SQL_IMAGE: read(join(root, 'runtime/images.json')).sql,
+    COMPOSE_PROJECT_NAME: bundled ? process.env.GOVERUN_PROJECT || 'goverun-local' : process.env.COMPOSE_PROJECT_NAME,
+    GOVERUN_SQL_IMAGE: bundled ? read(join(runtime, 'images.json')).sql : undefined,
   }
-  const invoke = (...cmd) => run('bash', [join(root, 'runtime/goverun'), ...cmd], env)
+  const invoke = (...cmd) => run('bash', [join(runtime, 'goverun'), ...cmd], env)
   if (['init', 'create', 'deploy'].includes(command)) {
     if (positionals.length > 1) throw new Error('Provide one directory.')
     const project = resolve(positionals[0] ?? (command === 'deploy' ? '.' : 'tasks'))
@@ -93,7 +94,7 @@ async function main([command, ...args]) {
     const config = command === 'deploy' ? policy(project) : null
     const declared = config?.appId ?? (command === 'deploy' && existsSync(manifest) ? read(manifest).appId : null)
     const id = appId(values.app ?? declared ?? basename(project))
-    if (declared != null && id !== declared) throw new Error('App ID must match manifest.json.')
+    if (declared != null && id !== declared) throw new Error('App ID must match the project configuration.')
     env.GOVERUN_PROJECT_DIR = project
     if (command !== 'deploy') {
       if (existsSync(project)) throw new Error('Choose a new directory. Use goverun deploy for an existing app.')

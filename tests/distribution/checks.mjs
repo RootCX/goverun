@@ -2,6 +2,9 @@ import { test } from 'node:test'
 import { strict as assert } from 'node:assert'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { remote } from '../../cli/remote.mjs'
 
@@ -36,4 +39,76 @@ test('remote requests stay on the selected Core and only contain a digest and id
     res.writeHead(202).end(JSON.stringify({id:'job',state:'pending'}))
   })
   await remote('deploy','portal',{ ...options,'request-id':'fixture' },[])
+})
+
+const column = (name, type, required = true) => ({ name, type, required, default: null })
+const columns = [column('employee_id','uuid'), column('id','uuid'), column('title','text')]
+
+function fixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'goverun-inspect-'))
+  t.after(() => rmSync(dir, {recursive:true, force:true}))
+  const file = join(dir,'governance.json')
+  const env = {
+    PATH: dir + ':' + process.env.PATH,
+    HOME: dir,
+    GOVERUN_DEV_DATABASE_URL: 'postgresql://dev:secret%3Dtest@127.0.0.1:5533/app?sslmode=require',
+    GOVERUN_TOKEN: 'never-forward'
+  }
+  writeFileSync(join(dir,'psql'), `#!/usr/bin/env node
+const fs = require('node:fs')
+const sql = fs.readFileSync(0,'utf8')
+if (process.argv.join().includes('secret') || !process.argv.includes('source=dev')
+    || process.env.PGPASSWORD !== 'secret=test' || process.env.PGSSLMODE !== 'require'
+    || process.env.GOVERUN_TOKEN || process.env.GOVERUN_DEV_DATABASE_URL
+    || !sql.includes('BEGIN READ ONLY;') || !sql.includes('pg_catalog')) process.exit(1)
+process.stdout.write(fs.readFileSync('catalog.json'))
+`, {mode:0o700})
+  const run = (...args) => spawnSync(process.execPath,[cli, ...args],{cwd:dir,env,encoding:'utf8'})
+  const catalog = tables => writeFileSync(join(dir,'catalog.json'), JSON.stringify(tables))
+  const policy = obj => writeFileSync(file, JSON.stringify(obj))
+  const inspect = () => run('inspect','--app','claims','--schema','dev')
+  const read = () => JSON.parse(readFileSync(file,'utf8'))
+  writeFileSync(join(dir,'Dockerfile'),'FROM scratch\n')
+  return {dir,run,catalog,inspect,read,policy}
+}
+
+test('inspection reads catalog facts locally and never overwrites an existing policy', t => {
+  const f = fixture(t)
+  f.catalog({expenses:{columns}, alembic_version:{columns}, view:{columns,unsupported:true},
+    unsupported:{columns:[...columns, column('computed','unknown')]}})
+  const r = f.inspect()
+  assert.equal(r.status,0,r.stderr)
+  assert(!/secret|never-forward/.test(r.stdout+r.stderr))
+  const expected = {appId:'claims',schema:'dev',tables:{
+    expenses:{owner:'employee_id',select:[],insert:[],update:[],delete:false}
+  }}
+  assert.deepEqual(f.read(),expected)
+  expected.tables.expenses.select = ['title']
+  f.policy(expected)
+  assert.match(f.inspect().stderr,/already exists/)
+  assert.deepEqual(f.read(),expected)
+  writeFileSync(join(f.dir,'manifest.json'),'{}')
+  assert.match(f.run('deploy').stderr,/either manifest.json or governance.json/)
+})
+
+test('incompatible metadata and ambiguous writes fail before starting local services', t => {
+  const f = fixture(t)
+  f.catalog({expenses:{columns}})
+  assert.equal(f.inspect().status,0)
+  const policy = f.read()
+  for (const [invalid, error] of [
+    [{owner:'id'}, /owner/], [{columns}, /governance.json/], [{delete:'false'}, /governance.json/],
+    [{select:['missing']}, /existing column/], [{select:['title'],update:['employee_id']}, /immutable/],
+    [{insert:['employee_id']}, /required/], [{update:['title']}, /readable/]
+  ]) {
+    f.policy({...policy,tables:{expenses:{...policy.tables.expenses,...invalid}}})
+    const r = f.run('deploy')
+    assert.equal(r.status,1)
+    assert.match(r.stderr,error)
+  }
+  f.policy(policy)
+  f.catalog({expenses:{columns,unsupported:true}})
+  assert.match(f.run('deploy').stderr,/requires review/)
+  f.catalog({})
+  assert.match(f.run('deploy').stderr,/Missing governed table/)
 })

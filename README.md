@@ -42,13 +42,46 @@ npm install -g goverun
 
 ### Connect your ORM
 
-To enforce row-level permissions, declare your tables and their `uuid` owner fields in [`manifest.json`](./next/manifest.json). Choose a unique lowercase `appId`. Connect to `DATABASE_URL`. Start a `READ COMMITTED` transaction and pass the `X-Goverun-Ticket` header as `$1` in your first statement.
+Keep your models and migrations in your ORM. Run them against development PostgreSQL or a disposable CI database. Goverun reads the resulting schema and creates the governed tables in the tenant database.
 
-```sql
-SELECT pooled.bind($1)
+Use the CLI and Core built from this checkout for schema import. The published 0.1.0 package predates this feature.
+
+1. Install `psql` and set `GOVERUN_DEV_DATABASE_URL` to your migrated database. Keep credentials outside the build context.
+2. Run `goverun inspect . --app claims` in your app directory. Use `--schema NAME` for a schema other than `public`.
+3. Choose who owns each row and which columns your app needs. For the [SQLAlchemy example](./examples/orm-expenses/app.py), edit `tables.expenses` in the generated `governance.json`.
+
+```json
+{
+  "owner": "employee_id",
+  "select": ["title"],
+  "insert": ["employee_id", "title"],
+  "update": ["title"],
+  "delete": false
+}
 ```
 
-Run your queries in that transaction. Each ticket covers one commit. Keep it on the server. See the [SQLAlchemy example](./tests/web/fixture/server.py) or the [Next.js transaction helper](./next/app/database.ts).
+4. Connect your ORM to the injected `DATABASE_URL`. Use the app ID as the schema. Begin a `READ COMMITTED` transaction and bind the server-side request ticket before your first query.
+
+```python
+with Session(engine) as db, db.begin():
+    db.execute(text("SELECT pooled.bind(:ticket)"), {"ticket": request.headers["X-Goverun-Ticket"]})
+    titles = db.scalars(select(Expense.title)).all()
+```
+
+5. Run `goverun deploy .`. Sign in with the link it prints. Run `goverun audit claims` to see the schema revision and committed changes. For Kubernetes, [submit a revision for approval](./deploy/onprem/README.md#review-an-orm-deployment).
+
+Every deployment reads the catalog again. The CLI sends selected table definitions and access rules to Core. Development rows, credentials and migration scripts stay local. Keep `governance.json` in version control. Existing projects using `manifest.json` keep their current deployment path.
+
+<details>
+<summary>Supported schemas and changes</summary>
+
+Use lowercase identifiers, a single `id uuid` primary key and a required UUID owner. The ID and owner are always readable on permitted rows. Other columns start private. Each write needs both a column grant and the caller’s row permission. Each ticket covers one commit.
+
+The importer supports text, UUID, boolean, date, timestamptz, numeric, double precision, JSONB and text arrays. Goverun manages the ID default, timestamps, owner index, audit and row policies. Use plain tables without foreign keys, secondary indexes, custom defaults or triggers. Check any relations skipped during inspection.
+
+New tables and nullable columns without defaults can be deployed automatically after approval. Changes to existing types, ownership, required fields and destructive migrations need a separate data migration. Existing manifest apps require an explicit transition. A new app ID starts with empty tables.
+
+</details>
 
 ## Permissions and audit logs
 
@@ -79,6 +112,7 @@ Run `goverun access tasks none sam` and refresh the page. Goverun returns HTTP 4
 | App | Stack | What to look for |
 | --- | --- | --- |
 | [Release checklist](./next/app) | Next.js and Postgres.js | Server rendering and Server Actions |
+| [Import an ORM schema](./examples/orm-expenses) | Python and SQLAlchemy | Separate column access from the database model |
 | [Expenses](./examples/onprem-governance/apps/expenses/pooled.py) | Python and SQLAlchemy | Row policies and file access |
 | [Purchase requests](./examples/onprem-governance/apps/procurement/pooled.mjs) | Node.js and Prisma | Transactions on a shared pool |
 | [Support tickets](./examples/onprem-governance/apps/support/src/main/java/demo/Pooled.java) | Java and Hibernate | Reads and writes under the caller’s identity |
@@ -107,6 +141,8 @@ export COMPOSE_PROJECT_NAME=gvrtest
 ./tests/web/verify.sh
 ./goverun stop
 ```
+
+To test schema import, run `node --test tests/distribution/checks.mjs`. The [replicated kind suite](./deploy/onprem/README.md#test-on-kind) runs the full developer, reviewer and operator flow against two tenants.
 
 ## License
 

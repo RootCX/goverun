@@ -67,14 +67,48 @@ function inspect(schema) {
 }
 
 const file = 'governance.json'
-const safe = name => /^[a-z][a-z0-9_]{0,62}$/.test(name)
+const safe = name => typeof name === 'string' && /^[a-z][a-z0-9_]{0,62}$/.test(name)
+const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+
+function supported(column) {
+  const {name, type, required, default: value} = column
+  if (!safe(name) || typeof required !== 'boolean') return false
+  if (name === 'id') return type === 'uuid' && required && (value === 'uuid' || value === null)
+  if (['created_at','updated_at'].includes(name))
+    return type === 'timestamp with time zone' && required && value === 'now'
+  if (value !== null && !(type === 'boolean' && ['true','false'].includes(value))) return false
+  return ['boolean','text','text[]','date','uuid','timestamp with time zone','numeric','jsonb','double precision'].includes(type)
+    || /^numeric\([1-9]\d*,\d+\)$/.test(type)
+}
+
+// Fail before rotating the local connector. Core revalidates the contract
+// independently because a deployment need not come from this CLI.
+function validatePolicy(name, grants, columns) {
+  if (!object(grants) || Object.keys(grants).some(k => !['owner','select','insert','update','delete'].includes(k))
+      || ('delete' in grants && typeof grants.delete !== 'boolean'))
+    throw new Error(name + ': only owner, select, insert, update and delete belong in governance.json.')
+  const { owner, select = [], insert = [], update = [] } = grants
+  if (owner === 'id' || !columns.some(c => c.name === owner && c.type === 'uuid' && c.required))
+    throw new Error('Confirm a non-null UUID row owner for ' + name + ' in governance.json.')
+  const fields = columns.filter(c => !['created_at','updated_at'].includes(c.name))
+  for (const list of [select, insert, update]) {
+    if (!Array.isArray(list) || list.some(field => !fields.some(c => c.name === field)))
+      throw new Error(name + ': use arrays of existing column names for grants.')
+  }
+  const visible = new Set(['id', owner, ...select])
+  if ([...insert, ...update].some(field => field === 'id' || !visible.has(field)) || update.includes(owner))
+    throw new Error(name + ': writes require readable columns. The id and owner are immutable.')
+  if (insert.length && fields.some(c => c.name !== 'id' && c.required && c.default === null && !insert.includes(c.name)))
+    throw new Error(name + ': include the owner and all required columns in insert.')
+}
+
 export function initPolicy(project, app, schema = 'public') {
   if (existsSync(join(project, 'manifest.json'))) throw new Error('Use either manifest.json or governance.json for the same project.')
   const tables = Object.create(null)
   for (const [name, { columns, unsupported }] of Object.entries(inspect(schema))) {
     if (['alembic_version','flyway_schema_history','schema_migrations','_prisma_migrations'].includes(name)) continue
     const owners = columns?.filter(c => c.type === 'uuid' && c.required && /^(user|employee|owner)_id$/.test(c.name))
-    if (unsupported || !safe(name) || !columns?.every(c => safe(c.name) && c.default !== 'unsupported')) {
+    if (unsupported || !safe(name) || !columns?.length || !columns.every(supported)) {
       console.warn('Skipped unsupported relation ' + JSON.stringify(name))
       continue
     }
@@ -82,6 +116,7 @@ export function initPolicy(project, app, schema = 'public') {
     console.log(name + '   ' + columns.map(c => c.name).join('  '))
   }
   if (!Object.keys(tables).length) throw new Error('No supported tables. Use an ordinary table with a UUID id primary key.')
+  if (existsSync(join(project, file))) throw new Error('governance.json already exists. Deploy to inspect the schema again without replacing your policy.')
   writeFileSync(join(project, file), JSON.stringify({appId: app, schema, tables}, null, 2) + '\n', {flag: 'wx',mode:0o600})
   console.log('Review governance.json. Confirm each owner and list permitted columns. Other fields stay private.')
 }
@@ -90,7 +125,7 @@ export function policy(project) {
   if (!existsSync(join(project, file))) return null
   if (existsSync(join(project, 'manifest.json'))) throw new Error('Use either manifest.json or governance.json.')
   const input = JSON.parse(readFileSync(join(project, file),'utf8'))
-  if (!input.appId || !input.tables || Object.keys(input).some(k => !['appId','schema','tables'].includes(k)))
+  if (!object(input) || !safe(input.appId) || !object(input.tables) || Object.keys(input).some(k => !['appId','schema','tables'].includes(k)))
     throw new Error('Invalid governance.json. Use goverun inspect to start a policy.')
   return input
 }
@@ -102,9 +137,9 @@ export function snapshot(input) {
     const source = found[name]
     if (!safe(name) || !Object.hasOwn(found,name) || !source.columns?.length)
       throw new Error('Missing governed table ' + JSON.stringify(name))
-    if (source.unsupported || source.columns.some(c => c.default === 'unsupported'))
+    if (source.unsupported || !source.columns.every(supported))
       throw new Error(name + ' requires review. Expected a UUID id primary key and supported columns without custom defaults, indexes, triggers or foreign keys.')
-    if (!grants.owner || Object.hasOwn(grants,'columns')) throw new Error('Confirm the row owner of ' + name + ' in governance.json. Columns come from PostgreSQL.')
+    validatePolicy(name, grants, source.columns)
     tables[name] = {...grants, columns: source.columns}
     console.log('Inspected ' + name + ' · ' + source.columns.length + ' columns')
   }

@@ -37,6 +37,37 @@ The CLI sends the digest and a request ID. The operator controls the image repos
 
 Run `goverun status ID --server https://core.example.com --app portal` to check a deployment. For CI, supply a short-lived access token through `GOVERUN_TOKEN` or `--token-file`. Reuse `--request-id UUID` to retry the same request.
 
+## Review an ORM deployment
+
+Use matching builds of the CLI, operator and Core from this checkout. The tenant must have delivery enabled, a certificate for `claims` and a separate operator identity. Start with a new app ID. Follow [Connect your ORM](../../README.md#connect-your-orm) to run your migrations on a development database, inspect it and set column access.
+
+**Developer.** With `admin:workloads.deploy:claims`, submit your image and selected tables. Set `GOVERUN_DEV_DATABASE_URL` in your local shell or CI secret store. Use the same image digest throughout.
+
+```sh
+goverun deploy ./claims --server https://core.example.com --app claims \
+  --image "registry.example.com/claims@sha256:$DIGEST"
+```
+
+**Reviewer.** Sign in separately with `admin:workloads.approve:claims`. Read the previous and proposed columns, owner, permissions and image digest. Use the deployment ID printed by the developer’s command. Copy the full plan hash from your review. Use `reject` instead of `approve` to decline.
+
+```sh
+goverun review "$ID" --server https://core.example.com --app claims
+goverun approve "$ID" --plan "$PLAN" --server https://core.example.com --app claims
+```
+
+**Platform operator.** Bootstrap the tenant with `--app claims`. Keep the approved image in a private operator directory. Use the `tenant` flags from [Install a tenant](#install-a-tenant). The operator uses its own administrator identity and cluster credentials.
+
+```bash
+mkdir -p claims
+printf '{"image":"registry.example.com/claims@sha256:%s"}\n' "$DIGEST" > claims/workload.json
+token=$(goverun login --server https://core.example.com)
+goverun operator "${tenant[@]}" sync ./claims --token-file "$token" --watch
+```
+
+Core checks the digest, parent revision and current permissions. Approval expires no later than 15 minutes after submission and may end earlier with either session. Core generates the supported schema changes in one transaction. The operator rotates SQL access and enables the revision after rollout. A failed rollout leaves access closed. Check the deployment status and the applied revision before submitting a fresh plan. Never replay a developer’s SQL on the tenant database.
+
+Users need `app:claims:invoke` and row permissions such as `app:claims:expenses.read.own`. Deployment alone grants no row access. Keep `workload.json` image-only for imported apps. The separate manifest path supports custom callbacks and direct service policies. For a local developer sandbox, Compose skips independent review. Keep `GOVERUN_LOCAL_IMPORT` off in shared environments.
+
 ## Install a tenant
 
 Start with the base profile on a cluster that enforces NetworkPolicies and provisions ReadWriteOnce volumes. On the operator’s machine, install the [CLI](../../README.md#install-the-cli), Helm, kubectl, Python 3.11+ and OpenSSL 3.
@@ -225,7 +256,7 @@ The replicated profile stores usage in PostgreSQL and binds each delegation to t
 
 ### Agents and background work
 
-Core keeps the delegating user, agent chain and permission ceiling across tool calls. It checks current permissions at the native callback. Use narrowly scoped owners for jobs, crons and webhooks. Each trigger inherits its owner’s access.
+Core keeps the delegating user, agent chain and permission ceiling across tool calls. It checks current permissions at the native callback. Use narrowly scoped owners for jobs, crons and webhooks. An agent trigger requires its original live grant for that trigger and owner. Register older triggers without a grant again under a named owner. Rebooting Core never assigns them to an administrator.
 
 Workflow submission stores the graph and permission ceiling when queuing work in pgmq. Core checks access at each step and on resume. Delegated workflows support control flow and authorized read tools. If a response is lost, reuse `requestId` for the same user, installation and workflow. Deduplication lasts as long as the execution record.
 
@@ -325,7 +356,7 @@ Export both logs as encrypted JSONL to storage with independent retention contro
 
 ## Test on kind
 
-Run either suite from the repository root with a local Docker socket, kind, Helm, kubectl compatible with Kubernetes 1.36, Rust, Python 3.11+, Node.js, npm, curl and OpenSSL 3. Use a fresh output path for each run.
+Run either suite from the repository root with a local Docker socket, kind, Helm, kubectl compatible with Kubernetes 1.36, Rust, Python 3.11+, Node.js, npm, curl, `psql` and OpenSSL 3. Use a fresh output path for each run.
 
 ```bash
 out=$(mktemp -d)
@@ -333,7 +364,7 @@ bash deploy/onprem/qualify-local.sh "$out/base.json"
 bash deploy/onprem/qualify-enterprise.sh "$out/replicated"
 ```
 
-Each suite builds images, creates a disposable cluster, deploys two tenants, tests recovery and deletes the cluster. The base suite saves its report and Helm packages. The replicated suite uses synthetic accounts, a local OIDC provider, Traefik, Chromium, a deterministic agent and three ORMs. It tests a five-minute web load, 280 concurrent requests to one Core, loss of a Core pod, an app pod and the PostgreSQL primary, and a restore into a fresh namespace.
+Each suite builds images, creates a disposable cluster, deploys two tenants, tests recovery and deletes the cluster. The base suite saves its report and Helm packages. The replicated suite uses synthetic accounts, a local OIDC provider, Traefik, Chromium, a deterministic agent and three ORMs. It imports a real SQLAlchemy model, checks independent approval, runs 200 employees through one shared app pod and verifies the restored revision. It also tests a five-minute web load, 280 concurrent requests to one Core, loss of a Core pod, an app pod and the PostgreSQL primary, and a restore into a fresh namespace.
 
 Verify the replicated report offline. Runs longer than ten minutes also renew sessions halfway through. For a 15-minute run, set `GOVERUN_SOAK_SECONDS=900` before running the suite and replace `300` with `900` below.
 
