@@ -31,6 +31,7 @@ ctx="kind-$name"
 printf '%s\n' "$name" > "$state/name"
 cleanup() {
   local result=$?
+  docker image rm --no-prune "goverun-claims:development-$name" >/dev/null 2>&1 || true
   if [[ $result != 0 && ${GOVERUN_KEEP_FAILED:-0} == 1 ]]; then
     echo "Local test failed. Private credentials and cluster retained in $state" >&2
     return
@@ -94,7 +95,7 @@ export NODE_PATH="$state/node_modules"
 pinned ghcr.io/rootcx/postgresql sha256:4b23550ec657c2b6171d29b09eb49ae4ae1fc3ad83b0742f7c8d216b27b6e1f7 goverun-pg:16.13
 images=(goverun-pg:16.13)
 build(){
-  docker build --provenance=false -t "$1-$name" "$2"
+  docker build --provenance=false -t "$1-$name" "${@:3}" "$2"
   images+=("$1")
 }
 build rootcx-onprem-core:qualification-6 .
@@ -102,7 +103,9 @@ build rootcx-sql-connector:qualification-1 deploy/onprem/connector
 for app in expenses procurement support;do
   build "rootcx-${app}:qualification-2" "examples/onprem-governance/apps/$app"
 done
-build rootcx-travel:qualification-1 deploy/onprem/tests/travel
+build rootcx-travel:qualification-1 deploy/onprem/tests/travel --build-arg "RUNTIME=rootcx-expenses:qualification-2-$name"
+build goverun-claims:qualification examples/orm-expenses
+docker tag "goverun-claims:qualification-$name" "goverun-claims:development-$name"
 build rootcx-review-agent:poc examples/onprem-governance/apps/review-agent
 cp -R next "$state/tasks"
 sed 's/__APP_ID__/tasks/g' next/manifest.json > "$state/tasks/manifest.json"
@@ -141,6 +144,8 @@ wait "$agents"
 run_test failover.py core application postgres
 run_test governance.py after-failover
 run_test revoked.py
+run_test orm_import.py
+run_test orm_import.py --stress
 run_test recovery_target.py
 openssl req -x509 -newkey rsa:3072 -nodes -days 1 -subj /CN=Goverun-DR -keyout "$state/dr.key" -out "$state/dr.crt"
 ops(){ python3 -B "$GP/deploy/onprem/recovery.py" --kubeconfig "$state/kubeconfig" --context "$ctx" --namespace "$@"; }
@@ -156,7 +161,7 @@ receipt=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["manif
 ops "$target" restore "$state/snapshot" --manifest-sha256 "$receipt" --certificate "$state/dr.crt" --key "$state/dr.key" --tenant-chart "$state/rootcx-tenant-0.2.0.tgz" --workload-chart "$state/rootcx-workload-0.2.0.tgz" > "$state/restore.json" 2> "$state/restore.log"
 cat "$state/restore.json"
 run_test verify_recovery.py
-for file in images orm paired paired-second revoked lifetime audit-recovery admission framework-ha delegation web-ha "soak-$duration" agent-soak core-failover application-failover postgres-failover receipt export audit-check restore-checked;do
+for file in images orm orm-import orm-import-stress paired paired-second revoked lifetime audit-recovery admission framework-ha delegation web-ha "soak-$duration" agent-soak core-failover application-failover postgres-failover receipt export audit-check restore-checked;do
   cp "$state/$file.json" "$out/"
 done
 cp "$state/health.prom" "$out/"

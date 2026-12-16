@@ -34,18 +34,15 @@ async fn worker_does_not_receive_db_url() {
     assert!(!src.contains("ROOTCX_DB_URL"), "worker.rs must not pass ROOTCX_DB_URL to worker processes");
 }
 
-#[tokio::test]
-async fn sdk_does_not_persist_access_token_to_localstorage() {
-    let auth_hook = include_str!("../../runtime/sdk/src/hooks/useAuth.ts");
-    assert!(
-        !auth_hook.contains("localStorage.setItem(TOKEN_KEY"),
-        "useAuth must not persist access tokens to localStorage"
-    );
-    let provider = include_str!("../../runtime/sdk/src/components/RuntimeProvider.tsx");
-    assert!(
-        !provider.contains("localStorage.getItem(TOKEN_KEY)"),
-        "RuntimeProvider must not restore access tokens from localStorage"
-    );
+#[test]
+fn web_login_does_not_persist_credentials_in_browser_storage() {
+    // The browser entry point is now served by Core.
+    let login = include_str!("../src/governance/web/login.html");
+    for storage in ["localStorage", "sessionStorage", "indexedDB", "document.cookie"] {
+        assert!(!login.contains(storage), "web login must not persist credentials via {storage}");
+    }
+    let clear = login.find("history.replaceState(null, \"\", location.pathname)").unwrap();
+    assert!(clear < login.find("fetch(").unwrap(), "erase the one-time code before sending it");
 }
 
 #[tokio::test]
@@ -478,17 +475,30 @@ async fn jobs_enqueue_and_list() {
     let rt = TestRuntime::boot().await;
     rt.install("job", "items").await;
 
+    // A workerless app can discard the job before the first list request.
+    // Deploy a real consumer and verify the submitted job in the archive.
+    let backend = br#"serve({ async onJob(payload) {
+        if (payload.task !== "csv") throw new Error("unexpected job");
+    }});"#;
+    let (status, response) = rt.deploy("job", &make_tar_gz(&[("index.ts", backend)])).await;
+    assert_eq!(status, 200, "{response}");
     let (s, body) = rt.post_json("/api/v1/apps/job/jobs", &json!({"payload":{"task":"csv"}})).await;
     assert_eq!(s, 201);
-    assert!(body["msg_id"].as_i64().is_some());
-
-    let (_, jobs) = rt.get_json("/api/v1/apps/job/jobs").await;
-    let arr = jobs.as_array().unwrap();
-    assert!(!arr.is_empty() || {
-        // job may have been consumed already — check archive
-        let (_, archived) = rt.get_json("/api/v1/apps/job/jobs?archived=true").await;
-        !archived.as_array().unwrap().is_empty()
-    });
+    let id = body["msg_id"].as_i64().unwrap();
+    let (status, jobs) = rt.get_json("/api/v1/apps/job/jobs").await;
+    assert_eq!(status, 200);
+    assert!(jobs.as_array().unwrap().iter().all(|job| job["msg_id"] == id));
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        loop {
+            let (status, archived) = rt.get_json("/api/v1/apps/job/jobs?archived=true").await;
+            assert_eq!(status, 200);
+            if let Some(job) = archived.as_array().unwrap().iter().find(|job| job["msg_id"] == id) {
+                assert_eq!(job["payload"]["task"], "csv");
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }).await.expect("submitted job was not archived");
     rt.shutdown().await;
 }
 

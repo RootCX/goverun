@@ -1506,9 +1506,20 @@ async fn t5_5_app_cannot_set_role() {
     rt.install("crm", "contacts").await;
     let pool = rt.pool();
 
-    // The executor must not be able to escalate to privileged roles.
-    // Mirror the session authorization and role boundary of the SQL proxy.
-    // Test a real privileged role even when the pool user is named postgres.
+    // Check the production entry point before probing the underlying role.
+    let uid = db_user(pool,"restricted@t.local",&["app:crm:contacts.read"]).await;
+    let state = writer_state(uid);
+    use rootcx_core::governance::enforcement::run_sql;
+    let result = run_sql(pool,"crm",&state,
+        "SELECT current_user::text, session_user::text",&[]).await.unwrap();
+    assert_eq!(result.rows[0][0], "rootcx_app_executor");
+    let superuser:bool=sqlx::query_scalar("SELECT current_setting('is_superuser')='on'")
+        .fetch_one(pool).await.unwrap();
+    if superuser { assert_eq!(result.rows[0][1], "rootcx_app_executor"); }
+    for sql in ["SET ROLE postgres","RESET ROLE","RESET SESSION AUTHORIZATION"] {
+        assert!(run_sql(pool,"crm",&state,sql,&[]).await.is_err());
+    }
+    // Probe the database role directly, including when postgres exists.
     for sql in [
         "SET ROLE rootcx_owner",
         "SET ROLE postgres",

@@ -15,6 +15,14 @@ before = sample(a)
 after = sample(p)
 print("matched", sorted(k for k in before if before[k] == after[k]), flush=True)
 assert before == after
+for query in [
+    "SELECT string_agg(plan, ',' ORDER BY applied_at) FROM rootcx_system.orm_revisions WHERE app_id='claims'",
+    "SELECT md5(string_agg(to_jsonb(t)::text,'' ORDER BY id)) FROM claims.expenses t",
+]:
+    source = a.t.sql(query)
+    assert source and source == p.t.sql(query)
+assert p.t.sql("SELECT rootcx_system.orm_enabled('claims')") == "f"
+assert p.t.sql("SELECT rolcanlogin FROM pg_roles WHERE rolname='gv_owner_claims'") == "f"
 tasks = "SELECT count(*),md5(string_agg(to_jsonb(t)::text,'' ORDER BY id)) FROM tasks.tasks t"
 assert a.t.sql(tasks) == p.t.sql(tasks)
 assert p.t.sql("show cron.launch_active_jobs") == "off"
@@ -84,6 +92,7 @@ data.update(
     tasks=p.t.sql(tasks),
     startup_seconds=started,
     disabled_app_data_preserved=True,
+    orm_revision_and_data_verified=True,
     disabled_app_denied=True,
     revoke_and_redeploy=True,
     old_credentials_rejected=True,

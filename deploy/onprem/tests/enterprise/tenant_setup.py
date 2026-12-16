@@ -23,6 +23,7 @@ for ns in TENANTS:
         "connectorImage": CONNECTOR,
         "cloudNativePG": True,
         "directApi": True,
+        "delivery": True,
         "coreStorage": "1Gi",
         "webIngress": {
             "className": "traefik",

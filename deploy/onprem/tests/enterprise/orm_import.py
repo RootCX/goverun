@@ -1,0 +1,223 @@
+"""Prove the CLI / API / operator / ORM path against a private kind tenant."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlsplit
+from urllib.request import Request, urlopen
+from uuid import UUID, uuid4
+
+from profile import Profile, ROOT, image
+
+
+@contextmanager
+def development(state):
+    """Only this disposable dev database receives ORM migrations."""
+    name = (state / "name").read_text().strip()
+    assert re.fullmatch("rootcx-poc-[a-f0-9]{12}", name)
+    db = name + "-dev"
+    password = uuid4().hex
+    run = ["docker", "run", "--pull=never", "--rm"]
+    subprocess.run(run + ["-d", "--name", db, "--tmpfs", "/data:rw,size=256m",
+        "-p", "127.0.0.1::5432", "-e", "POSTGRES_DB=development", "-e", "POSTGRES_PASSWORD="+password,
+        "--user", "root", "--entrypoint", "/pg-entrypoint.sh",
+        "ghcr.io/rootcx/postgresql@sha256:4b23550ec657c2b6171d29b09eb49ae4ae1fc3ad83b0742f7c8d216b27b6e1f7"],
+        check=True, stdout=subprocess.DEVNULL)
+    try:
+        addr = subprocess.check_output(["docker","port",db,"5432"],text=True).strip()
+        assert re.fullmatch(r"127\.0\.0\.1:\d+",addr)
+        url = f"postgresql://postgres:{password}@{addr}/development"
+        conn = ["docker","exec",db,"psql","-XqAt","-v","ON_ERROR_STOP=1","-U","postgres","-d","development","-c"]
+        for _ in range(60):
+            if subprocess.run(["psql","-XqAtw","-c","SELECT 1"],env=dict(os.environ,PGHOST="127.0.0.1",
+                    PGPORT=addr.split(":")[1],PGUSER="postgres",PGDATABASE="development",PGPASSWORD=password),
+                    stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode == 0:
+                break
+            time.sleep(.5)
+        else:
+            raise RuntimeError("development PostgreSQL never became ready")
+        subprocess.run(run+["--network","container:"+db,"-e","DATABASE_URL",
+            "goverun-claims:development-"+name, "python3","/app.py","migrate"],
+            env=dict(os.environ,DATABASE_URL=f"postgresql://postgres:{password}@127.0.0.1:5432/development"),check=True)
+        subprocess.run(conn+["INSERT INTO expenses(employee_id,title) VALUES(gen_random_uuid(),'dev row')"],check=True)
+        yield url, lambda sql: subprocess.run(conn+[sql],check=True)
+    finally:
+        subprocess.run(["docker","stop",db],stdout=subprocess.DEVNULL,check=True)
+
+
+@contextmanager
+def endpoint(p):
+    with subprocess.Popen(p.k+["port-forward","--address=127.0.0.1","service/core",":9100"],
+                          stdout=subprocess.PIPE,text=True) as tunnel:
+        try:
+            port = int(re.search(r"127[.]0[.]0[.]1:(\d+)",tunnel.stdout.readline())[1])
+            # Drain kubectl's connection notices during the concurrent checks.
+            threading.Thread(target=tunnel.stdout.read,daemon=True).start()
+            yield f"http://127.0.0.1:{port}"
+        finally:
+            tunnel.terminate()
+
+
+def exercise(p, server, admin, run, concurrency):
+    """Each subject has one row. No SQLAlchemy query filters by employee."""
+    def call(path, body, token=None):
+        headers={"Content-Type":"application/json"}
+        if token:
+            headers["Authorization"]="Bearer "+token
+        request=Request(server+"/api/v1/"+path,data=json.dumps(body).encode(),headers=headers)
+        try:
+            with urlopen(request,timeout=30) as resp:
+                return json.load(resp)
+        except HTTPError as exc:
+            raise RuntimeError(f"{path} returned {exc.code}") from None
+
+    modes = {"edit":["read.own","update.own"],"own":["read.own"],"all":["read"],"empty":[]}
+    for mode, rights in modes.items():
+        call("roles",{"name":run+mode,"permissions":["app:claims:invoke"]+
+            ["app:claims:expenses."+k for k in rights]},admin)
+
+    def enroll(i):
+        mode=list(modes)[i%4]
+        data=call("auth/magic-link/generate",{"email":f"{run}{i}@poc.invalid","roles":[run+mode]},admin)
+        raw=parse_qs(urlsplit(data["magicLinkUrl"]).query)["token"][0]
+        user=call("auth/magic-link/consume",{"token":raw})
+        return mode,str(UUID(user["user"]["id"])),user["accessToken"],str(uuid4()),f"claim-{i:03d}"
+
+    with ThreadPoolExecutor(6) as workers:
+        users=list(workers.map(enroll,range(200)))
+    values=",".join(f"('{row}','{uid}','{label}','private')" for _,uid,_,row,label in users)
+    p.t.sql("INSERT INTO claims.expenses(id,employee_id,title,internal_note) VALUES "+values)
+    path="native/pooled/claims/op"
+    def read(subject):
+        mode,_,token,_,label=subject
+        expected={"all":[u[4] for u in users],"edit":[label],"own":[label],"empty":[]}
+        assert call(path,{"op":"list"},token)=={"rows":expected[mode]}, mode
+    def write(i):
+        mode,_,token,row,label=users[i]
+        peer=users[(i+1)%200][3]
+        assert call(path,{"op":"rename","id":peer,"title":"forbidden"},token)=={"changed":0}
+        assert call(path,{"op":"rename","id":row,"title":label+"-ok"},token)=={"changed":int(mode=="edit")}
+    barrier = threading.Barrier(concurrency, timeout=30)
+    def measured_read(subject):
+        barrier.wait()
+        start = time.monotonic()
+        read(subject)
+        return start, time.monotonic()
+    with ThreadPoolExecutor(concurrency) as workers:
+        samples = list(workers.map(measured_read,users))
+        list(workers.map(write,range(200)))
+    latency = sorted(1000*(b-a) for a,b in samples)
+    peak = max(sum(a <= t < b for a,b in samples) for t,_ in samples)
+    assert p.t.sql("SELECT count(*) FROM claims.expenses WHERE title LIKE '%-ok'")=="50"
+    assert p.t.sql("SELECT count(*) FROM claims.expenses WHERE title='forbidden'")=="0"
+    assert p.t.sql("""SELECT count(*) FROM rootcx_system.audit_log a
+        JOIN pooled.http_audit h ON a.trigger_ref=h.trace::text AND a.actor_uid=h.actor
+        WHERE table_schema='claims' AND operation='UPDATE' AND NOT (new_record ? 'internal_note')
+        AND h.status=200 AND h.finished_at IS NOT NULL""")=="50"
+    return {"employees":len(users),"peak_client_reads":peak, "read_p95_ms":round(latency[189],2),
+            "tenant":p.ns,"profiles":{k:50 for k in modes},"http_calls":600,
+            "foreign_writes_blocked":200,"audited_updates":50,"unexpected_rows":0}
+
+
+def verify(state, tenant):
+    assert tenant in ("rootcx-poc-a","rootcx-poc-b")
+    p=Profile(state,tenant)
+    run="claims"+uuid4().hex[:8]
+    app="claims"
+    ref=image("goverun-claims:qualification")
+    admin=p.refresh_token().read_text()
+    people=[]
+    for role,permission in [("developer","deploy"),("reviewer","approve")]:
+        who=p.t.invite(role+run,admin)
+        p.t.api("/api/v1/roles",{"name":run+role,"permissions":["admin:workloads."+permission+":claims"]},admin)
+        p.t.api("/api/v1/roles/assign",{"userId":who["user"]["id"],"role":run+role},admin)
+        people.append(who["accessToken"])
+    lea,reviewer=people
+    package=p.private/app
+    package.mkdir(exist_ok=True)
+    (package/"workload.json").write_text(json.dumps({"image":ref}))
+    p.app_tls(app)
+    def sync():
+        p.operate("sync",package,"--chart",p.app_chart,"--token-file",p.refresh_token())
+    with development(state) as (dev,sql), endpoint(p) as server, tempfile.TemporaryDirectory() as work:
+        cli=["node",os.environ.get("GOVERUN_TEST_CLI",str(ROOT/"cli/bin.mjs"))]
+        env={"PATH":os.environ["PATH"],"HOME":work,"KUBECONFIG":os.devnull,"GOVERUN_DEV_DATABASE_URL":dev}
+        subprocess.run(cli+["inspect",work,"--app",app],env=env,check=True)
+        policy=Path(work)/"governance.json"
+        rules=json.loads(policy.read_text())
+        table=rules["tables"]["expenses"]
+        assert table["owner"]=="employee_id" and "columns" not in table and not table["select"]
+        table.update(select=["title"],insert=["employee_id","title"],update=["title"])
+        policy.write_text(json.dumps(rules))
+        def employee(token,*args,error=None):
+            r=subprocess.run(cli+list(args)+["--app",app,"--server",server],env=dict(env,GOVERUN_TOKEN=token),
+                             cwd=work,capture_output=True,text=True,timeout=35)
+            assert dev not in r.stdout+r.stderr and "dev row" not in r.stdout+r.stderr
+            if error:
+                assert r.returncode and error in r.stderr, r.stderr
+                return
+            assert not r.returncode,r.stderr
+            return r.stdout.strip()
+        def propose():
+            lines=employee(lea,"deploy",work,"--image",ref).splitlines()
+            rid=str(UUID(lines[-1].split()[0]))
+            review=json.loads(employee(reviewer,"review",rid))
+            assert review["id"]==rid and review["plan"] in lines[-2] and ref.endswith(review["image"])
+            return rid,review["plan"]
+        rid,plan=propose()
+        employee(lea,"approve",rid,"--plan",plan,error="HTTP 403")
+        employee(reviewer,"approve",rid,"--plan","0"*64,error="HTTP 409")
+        sync()
+        assert p.t.sql("SELECT to_regnamespace('claims') IS NULL")=="t"
+        employee(reviewer,"reject",rid,"--plan",plan)
+        assert p.t.sql("SELECT state FROM rootcx_system.oci_deployments WHERE id='"+rid+"'")=="denied"
+        def release():
+            rid,plan=propose()
+            employee(reviewer,"approve",rid,"--plan",plan)
+            sync()
+            assert employee(lea,"status",rid).endswith(" deployed")
+            return plan
+        initial=release()
+        assert p.t.sql("SELECT count(*) FROM claims.expenses")=="0"
+        assert p.t.sql("""SELECT relrowsecurity AND relforcerowsecurity AND pg_get_userbyid(relowner)='gv_owner_claims'
+            AND NOT has_column_privilege('pool_claims',oid,'internal_note','SELECT')
+            AND NOT has_column_privilege('pool_claims',oid,'employee_id','UPDATE')
+            AND NOT has_schema_privilege('pool_claims','claims','CREATE')
+            FROM pg_class WHERE oid='claims.expenses'::regclass""")=="t"
+        pods=p.run("get","pod","-l","execution=claims-pool","-o","name").splitlines()
+        assert len(pods)==1
+        result=exercise(p,server,admin,run,200 if tenant=="rootcx-poc-b" else 20)
+        assert p.run("get","pod","-l","execution=claims-pool","-o","name").splitlines()==pods
+        sql("ALTER TABLE expenses ADD COLUMN cost_center text")
+        table["update"]=[]
+        policy.write_text(json.dumps(rules))
+        second=release()
+        assert initial!=second
+        assert p.t.sql("""SELECT count(*) FROM claims.expenses WHERE cost_center IS NULL AND
+            NOT has_column_privilege('pool_claims','claims.expenses','cost_center','SELECT') AND
+            NOT has_column_privilege('pool_claims','claims.expenses','title','UPDATE')""")=="200"
+        sql("ALTER TABLE expenses DROP COLUMN cost_center")
+        employee(lea,"deploy",work,"--image",ref,error="HTTP 400")
+        assert p.t.sql("SELECT count(*) FROM rootcx_system.orm_revisions WHERE app_id='claims'")=="2"
+        p.operate("revoke",app)
+        assert p.t.sql("SELECT rootcx_system.orm_enabled('claims')")=="f"
+        result.update(orm="SQLAlchemy",pods=1,manual_schema_declarations=0,plans=[initial,second],
+            wrong_hash_denied=True,independent_review=True,revoked=True,private_column_denied=True,
+            destructive_change_denied=True,development_rows_copied=0)
+        return result
+
+
+if __name__=="__main__":
+    state=Path(sys.argv[1])
+    stress = sys.argv[2:] == ["--stress"]
+    tenant = "rootcx-poc-b" if stress else "rootcx-poc-a"
+    output = "orm-import-stress.json" if stress else "orm-import.json"
+    (state/output).write_text(json.dumps(verify(state,tenant),indent=2))

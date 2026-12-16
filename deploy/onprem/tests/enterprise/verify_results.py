@@ -143,7 +143,8 @@ def summarize(directory, duration):
         and audit["mutations"] > 0
         and audit["http"] >= audit["child_requests"] > 0
     )
-    assert audit["decrypted_rows"] == audit["mutations"] + audit["http"]
+    assert audit["deployments"] >= audit["revisions"] >= 2
+    assert audit["decrypted_rows"] == sum(audit[k] for k in ("mutations","http","deployments","revisions"))
 
     confirmed = unconfirmed = affected = 0
     for component in ("core", "application", "postgres"):
@@ -166,13 +167,31 @@ def summarize(directory, duration):
         unconfirmed += event["writes_unconfirmed"]
         affected += sum(status != 200 for _, status, _ in event["samples"])
 
+    imported = read("orm-import")
+    stress = read("orm-import-stress")
+    assert stress["tenant"] == "rootcx-poc-b" and stress["peak_client_reads"] == 200
+    assert set(imported["plans"]).isdisjoint(stress["plans"])
+    for report in (imported, stress):
+        assert report["employees"] == 200 and report["pods"] == 1
+        assert report["http_calls"] == 600 and report["manual_schema_declarations"] == 0
+        assert report["profiles"] == {"edit": 50, "own": 50, "all": 50, "empty": 50}
+        assert report["foreign_writes_blocked"] == 200 and report["unexpected_rows"] == 0
+        assert report["audited_updates"] == 50 and len(set(report["plans"])) == 2
+        assert report["destructive_change_denied"] and report["private_column_denied"]
+        assert report["wrong_hash_denied"] and report["independent_review"]
+        assert report["revoked"] and report["development_rows_copied"] == 0
     restore = read("restore-checked")
+    assert restore["orm_revision_and_data_verified"]
     assert restore["workloads"] == 4 and restore["old_credentials_rejected"]
     assert restore["volatile_tables_empty"] == 8 and restore["revoke_and_redeploy"]
     assert restore["disabled_app_denied"] and restore["disabled_app_data_preserved"]
     return {
         "core_image": read("images")["rootcx-onprem-core:qualification-6"],
         "tenants": len(tenants),
+        "orm_import_employees_per_tenant": imported["employees"],
+        "orm_import_peak_client_reads": stress["peak_client_reads"],
+        "orm_import_read_p95_ms": stress["read_p95_ms"],
+        "orm_import_foreign_writes_blocked": sum(r["foreign_writes_blocked"] for r in (imported, stress)),
         "orm_transactions": sum(r["transactions_checked"] for r in pooled.values()),
         "pool_identity_changes": changes,
         "orm_transactions_after_failover": sum(
