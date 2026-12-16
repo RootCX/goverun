@@ -94,6 +94,7 @@ pub(super) struct Principal {
     pub address: String,
     pub expires: i64,
     pub digest: [u8; 32],
+    issuer: Option<Uuid>,
 }
 
 impl Principal {
@@ -103,6 +104,7 @@ impl Principal {
         digest: [u8; 32],
         trace: Uuid,
     ) -> Result<Self, StatusCode> {
+        let issuer = crate::replica::issuer().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         let row:Option<(Uuid,Uuid,String,String,i64,bool)>=sqlx::query_as(
         "WITH person AS (SELECT s.subject,s.installation,u.email,host(w.address) address,
             floor(extract(epoch from s.expires))::bigint expires,
@@ -111,9 +113,9 @@ impl Principal {
             JOIN rootcx_system.app_installations i ON i.id=w.installation JOIN rootcx_system.users u ON u.id=s.subject
             WHERE i.app_id=$1 AND s.digest=$2 AND s.redeem_by IS NULL AND s.expires>clock_timestamp())
         UPDATE pooled.http_audit a SET actor=p.subject,installation=p.installation,issuer=$4
-        FROM person p WHERE a.trace=$3 RETURNING p.subject,p.installation,p.email,p.address,p.expires,p.allowed")
+        FROM person p WHERE a.trace=$3 AND a.finished_at IS NULL RETURNING p.subject,p.installation,p.email,p.address,p.expires,p.allowed")
         .bind(app).bind(digest.as_slice()).bind(trace)
-        .bind(crate::replica::issuer().map_err(|_|StatusCode::SERVICE_UNAVAILABLE)?).fetch_optional(pool).await.map_err(unavailable)?;
+        .bind(issuer).fetch_optional(pool).await.map_err(unavailable)?;
         let (id, installation, email, address, expires, allowed) =
             row.ok_or(StatusCode::UNAUTHORIZED)?;
         if !allowed {
@@ -126,10 +128,14 @@ impl Principal {
             address,
             expires,
             digest,
+            issuer,
         })
     }
 
     pub async fn live(&self, pool: &PgPool) -> bool {
+        if crate::replica::owner() != self.issuer {
+            return false;
+        }
         sqlx::query_scalar("SELECT EXISTS(SELECT FROM pooled.web_sessions s JOIN pooled.workloads w USING(installation)
             JOIN rootcx_system.app_installations i ON i.id=w.installation JOIN rootcx_system.users u ON u.id=s.subject
             WHERE s.digest=$1 AND s.installation=$2 AND s.subject=$3 AND host(w.address)=$4 AND i.active

@@ -71,10 +71,11 @@ pub(crate) async fn observe(
     };
     // MatchedPath contains parameter names. Webhook secrets, raw URLs, query
     // strings, bearer tokens and request bodies must never enter this journal.
-    let start = sqlx::query("INSERT INTO pooled.http_audit(trace,verb,route) VALUES($1,$2,$3)")
+    let start = sqlx::query("INSERT INTO pooled.http_audit(trace,verb,route,issuer) VALUES($1,$2,$3,$4)")
         .bind(record.trace)
         .bind(req.method().as_str())
         .bind(path)
+        .bind(crate::replica::owner())
         .execute(rt.pool())
         .await;
     if let Err(e) = start {
@@ -83,7 +84,7 @@ pub(crate) async fn observe(
     let pending = Incomplete::watch(record.trace, rt.pool());
     req.extensions_mut().insert(record.clone());
     let mut res = next.run(req).await;
-    let end=sqlx::query("UPDATE pooled.http_audit SET actor=$2,status=$3,finished_at=clock_timestamp() WHERE trace=$1")
+    let end=sqlx::query("UPDATE pooled.http_audit SET actor=$2,status=$3,finished_at=clock_timestamp() WHERE trace=$1 AND finished_at IS NULL")
         .bind(record.trace).bind(record.actor.get().copied()).bind(i32::from(res.status().as_u16())).execute(rt.pool()).await;
     if let Err(e) = end {
         return ApiError::from(e).into_response();

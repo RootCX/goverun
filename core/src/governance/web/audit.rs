@@ -25,12 +25,13 @@ impl Audit {
             _ => "web",
         };
         sqlx::query(
-            "INSERT INTO pooled.http_audit(trace,verb,route,source_app) VALUES($1,$2,$3,$4)",
+            "INSERT INTO pooled.http_audit(trace,verb,route,source_app,issuer) VALUES($1,$2,$3,$4,$5)",
         )
         .bind(trace)
         .bind(method.as_str())
         .bind(route)
         .bind(app)
+        .bind(crate::replica::owner())
         .execute(pool)
         .await
         .map_err(unavailable)?;
@@ -55,7 +56,7 @@ impl Drop for Audit {
         let (pool, trace, status, outcome) =
             (self.pool.clone(), self.trace, self.status, self.outcome);
         tokio::spawn(async move {
-            if let Err(e)=sqlx::query("UPDATE pooled.http_audit SET status=$2,outcome=$3,finished_at=clock_timestamp() WHERE trace=$1")
+            if let Err(e)=sqlx::query("UPDATE pooled.http_audit SET status=$2,outcome=$3,finished_at=clock_timestamp() WHERE trace=$1 AND finished_at IS NULL")
                 .bind(trace).bind(status.as_u16() as i32).bind(outcome).execute(&pool).await{
                 tracing::error!(%trace,%e,"web audit completion failed");
             }
