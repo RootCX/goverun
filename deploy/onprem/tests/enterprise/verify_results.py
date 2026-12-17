@@ -75,6 +75,27 @@ def check_import(imported, stress):
         assert report["exact_replay_denied"] and report["import_rollback"]
 
 
+def check_framework(framework, delegation, tenants):
+    for test in (
+        delegation,
+        framework["scenarios"],
+        framework["oauth_mcp"],
+    ):
+        assert len(test) == 2 and {r["tenant"] for r in test} == tenants
+    for row in framework["scenarios"]:
+        assert len(row["checks"]) >= 20
+        assert row["native_outbound"]["general_core_http"] == "blocked"
+    for row in framework["oauth_mcp"]:
+        assert row["advertised_tools"] >= 4 and row["scopes_and_live_rbac"]
+    for row in delegation:
+        assert row["agent_write_denied"] and row["revoked_during_request"]
+        assert (
+            row["workflow_http_attempts"] == 3
+            and row["unique_workflow_executions"] == 1
+        )
+        assert all(v is True for v in row.values() if isinstance(v, bool))
+
+
 def verify_orm(directory):
     if not __debug__:
         raise RuntimeError("Python assertions must be enabled")
@@ -83,11 +104,17 @@ def verify_orm(directory):
         return json.loads((directory / (name + ".json")).read_text())
 
     paired = read("paired")
-    changes = check_pool(paired, {"rootcx-poc-a", "rootcx-poc-b"})
+    tenants = {"rootcx-poc-a", "rootcx-poc-b"}
+    changes = check_pool(paired, tenants)
+    framework = read("framework-ha")
+    check_framework(framework, read("delegation"), tenants)
     imported, stress = read("orm-import"), read("orm-import-stress")
     check_import(imported, stress)
     return {
         "tenants": len(paired["tenants"]),
+        "framework_checks": sum(len(t["checks"]) for t in framework["scenarios"]),
+        "network_paths_denied": sum(t["network_paths_denied"] for t in paired["tenants"].values()),
+        "matched_delegated_calls": sum(t["direct"]["matched_audit_pairs"] for t in paired["tenants"].values()),
         "transactions": sum(t["transactions_checked"] for t in paired["tenants"].values()),
         "identity_changes": changes,
         "unexpected_http_results": 0,
@@ -125,20 +152,9 @@ def summarize(directory, duration):
     assert recovery["parent_unchanged"] and recovery["active_unchanged"]
     web = read(f"soak-{duration}")
     agents = read("agent-soak")
-    framework = read("framework-ha")
-    for test in (
-        web,
-        agents,
-        read("delegation"),
-        framework["scenarios"],
-        framework["oauth_mcp"],
-    ):
+    check_framework(read("framework-ha"), read("delegation"), tenants)
+    for test in (web, agents):
         assert len(test) == 2 and {r["tenant"] for r in test} == tenants
-    for row in framework["scenarios"]:
-        assert len(row["checks"]) >= 20
-        assert row["native_outbound"]["general_core_http"] == "blocked"
-    for row in framework["oauth_mcp"]:
-        assert row["advertised_tools"] >= 4 and row["scopes_and_live_rbac"]
     for row in web:
         assert row["issuer_sessions"] == 2 and row["reauthenticated"] == (
             200 if duration > 600 else 0
@@ -150,13 +166,6 @@ def summarize(directory, duration):
         assert row["duration_including_reconciliation"] >= duration - 30
         assert row["accepted"] + row["denied"] == row["audit_matched"]
         assert row["accepted"] > 0 and row["denied"] == 3 * row["accepted"]
-    for row in read("delegation"):
-        assert row["agent_write_denied"] and row["revoked_during_request"]
-        assert (
-            row["workflow_http_attempts"] == 3
-            and row["unique_workflow_executions"] == 1
-        )
-        assert all(v is True for v in row.values() if isinstance(v, bool))
     browser = read("web-ha")
     assert browser["server_actions"] == 8 and browser["origins"] == 2
     assert (

@@ -23,6 +23,13 @@ import javax.net.ssl.TrustManagerFactory;
 
 final class Direct {
     private static final HttpClient CLIENT = client();
+    // Bound concurrent mTLS handshakes independently from the SQL pool.
+    private static final java.util.concurrent.Semaphore CALLS = new java.util.concurrent.Semaphore(8, true);
+
+    static void initialize() {
+        // Initialize the shared trust store before accepting the first request.
+        CLIENT.sslContext();
+    }
 
     private static Certificate certificate(String file) throws Exception {
         byte[] pem = Files.readAllBytes(Path.of("/direct", file));
@@ -57,7 +64,14 @@ final class Direct {
         var request = HttpRequest.newBuilder(URI.create(System.getenv("ROOTCX_DIRECT_URL") + "/v1/tools/describe_app"))
             .timeout(Duration.ofSeconds(6)).header("Authorization", "Bearer " + token)
             .POST(HttpRequest.BodyPublishers.noBody()).build();
-        var response = CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
+        if (!CALLS.tryAcquire(2, java.util.concurrent.TimeUnit.SECONDS))
+            throw new IOException("Direct client at capacity");
+        HttpResponse<String> response;
+        try {
+            response = CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
+        } finally {
+            CALLS.release();
+        }
         output.put("direct", response.statusCode());
         if (response.statusCode() == 200)
             output.put("application", new ObjectMapper().readTree(response.body()).get("app").asText());

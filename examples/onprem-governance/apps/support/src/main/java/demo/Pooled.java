@@ -58,11 +58,12 @@ final class Pooled {
                 Thread.currentThread().interrupt();
                 status = 503;
             } catch (IOException error) {
+                System.err.println("Direct call failed: " + error.getClass().getSimpleName());
                 status = 503;
             }
             result.put("serviceMs", (System.nanoTime() - finished) / 1e6);
         }
-        byte[] response = JSON.writeValueAsBytes(result);
+        byte[] response = JSON.writeValueAsBytes(status == 503 ? java.util.Map.of("error", "Unavailable") : result);
         exchange.sendResponseHeaders(status, response.length);
         try (var out = exchange.getResponseBody()) { out.write(response); }
     }

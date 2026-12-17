@@ -42,7 +42,9 @@ public class Support {
         config.setProperty("hibernate.boot.allow_jdbc_metadata_access", "false");
         config.setProperty("hibernate.dialect", "org.hibernate.dialect.PostgreSQLDialect");
         var sessions = config.buildSessionFactory();
-        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 8080), 16);
+        // Two Core replicas can each forward up to 64 calls at once.
+        if (pooled && System.getenv("ROOTCX_DIRECT_URL") != null) Direct.initialize();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 8080), pooled ? 128 : 16);
         server.createContext("/", exchange -> {
             if (pooled) Pooled.handle(exchange, sessions);
             else handle(exchange, sessions);
