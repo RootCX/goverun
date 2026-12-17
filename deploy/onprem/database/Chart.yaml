@@ -1,6 +1,7 @@
 apiVersion: v2
 name: goverun-database
-version: 0.1.0
+version: 0.2.0
 description: Dedicated CloudNativePG cluster for one Goverun tenant
 annotations:
+  org.opencontainers.image.source: https://github.com/RootCX/goverun
   artifacthub.io/license: Apache-2.0

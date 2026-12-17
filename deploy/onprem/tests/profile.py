@@ -39,8 +39,8 @@ class Profile:
         self.private=state/ns
         self.private.mkdir(mode=0o700,parents=True,exist_ok=True)
         self.cli=str(Path(os.environ.get("ROOTCX_TEST_CLI",str(ROOT/"target/debug/rootcx"))).resolve())
-        self.tenant_chart=state/"rootcx-tenant-0.2.0.tgz"
-        self.app_chart=state/"rootcx-workload-0.2.0.tgz"
+        self.tenant_chart=state/"goverun-0.2.0.tgz"
+        self.app_chart=state/"goverun-workload-0.2.0.tgz"
 
     def run(self,*args,body=None):
         return subprocess.check_output(self.k+list(args),input=body,text=True).strip()

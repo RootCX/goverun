@@ -1,7 +1,7 @@
 // Build the same distribution for a private registry and for a public release.
 import { execFileSync } from 'node:child_process'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join, resolve, basename } from 'node:path'
+import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join, resolve, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 
@@ -22,25 +22,38 @@ if (!/^\d+\.\d+\.\d+$/.test(pkg.version)) throw new Error('Expected a stable ver
 const stage = mkdtempSync(join(tmpdir(), 'goverun-package-'))
 mkdirSync(join(out,'npm'), { recursive: true })
 const dist = join(stage, 'package')
-const copy = (from, to) => cpSync(from, to, { recursive: true, filter: path =>
-  !['node_modules','.git','.next','dist','__pycache__','.DS_Store','.npmrc'].includes(basename(path))
-  && !basename(path).startsWith('.env') })
+// Copy only runtime inputs. A local checkout may also contain keys, builds or test data.
+function copy(from, to) {
+  if (!lstatSync(from).isFile()) throw new Error('Expected a regular file: ' + from)
+  mkdirSync(dirname(to), { recursive: true })
+  copyFileSync(from, to)
+}
+function copyFiles(source, target, files) {
+  for (const file of files) copy(join(source, file), join(target, file))
+}
 const save = (path, data) => writeFileSync(join(dist, path), data)
 try {
-  for (const dir of ['runtime/docker','operator','templates']) mkdirSync(join(dist,dir), { recursive: true })
+  mkdirSync(join(dist,'runtime/docker'), { recursive: true })
   for (const file of ['package.json','bin.mjs','remote.mjs','schema.mjs','source.mjs','demo.mjs']) copy('cli/'+file, join(dist,file))
-  copy('skills/goverun',join(dist,'skills/goverun'))
+  copyFiles('skills/goverun', join(dist,'skills/goverun'), ['SKILL.md', 'agents/openai.yaml'])
   copy('NOTICE',join(dist,'NOTICE'))
   copy('LICENSE.md',join(dist,'LICENSE.md'))
   copy('cli/README.md',join(dist,'README.md'))
   copy('goverun',join(dist,'runtime/goverun'))
   for (const file of ['operator.ts','web.ts'])
     save('runtime/docker/'+file, read('docker/'+file).replaceAll('./goverun ', 'goverun '))
-  copy('next',join(dist,'templates/next'))
-  copy('playground',join(dist,'runtime/playground'))
-  for (const file of ['Dockerfile','.dockerignore','package.json','package-lock.json','next.config.mjs',
-    'tsconfig.json','postcss.config.mjs','app/database.ts'])
-    copy('next/'+file,join(dist,'runtime/playground/expenses',file))
+  const shared = ['Dockerfile', '.dockerignore', 'package.json', 'package-lock.json',
+    'next.config.mjs', 'tsconfig.json', 'postcss.config.mjs', 'app/database.ts']
+  copyFiles('next', join(dist,'templates/next'), [
+    ...shared, 'manifest.json', 'app/Tasks.tsx', 'app/actions.ts', 'app/globals.css', 'app/layout.tsx', 'app/page.tsx'
+  ])
+  const playground = join(dist,'runtime/playground')
+  copyFiles('playground', playground, [
+    'compose.yaml', 'core.ts', 'server.ts', 'agent/agent.json', 'agent/index.ts', 'expenses/manifest.json',
+    'expenses/app/Activity.tsx', 'expenses/app/api/expenses/route.ts', 'expenses/app/globals.css',
+    'expenses/app/layout.tsx', 'expenses/app/model.ts', 'expenses/app/page.tsx'
+  ])
+  copyFiles('next', join(playground,'expenses'), shared)
   copy('crates/rootcx-cli/assets/onprem.py', join(dist,'operator/onprem.py'))
   for (const file of ['recovery','managed_recovery','bootstrap'])
     copy('deploy/onprem/'+file+'.py', join(dist,'operator/'+file+'.py'))
@@ -52,13 +65,22 @@ try {
   if (compose.includes('build:') || compose.split(images.core).length !== 3)
     throw new Error('The local distribution must only use prebuilt server images.')
   save('runtime/compose.yaml', compose)
-  for (const [source, name] of [['chart','goverun'], ['workload','goverun-workload'], ['database','goverun-database']]) {
-    const target = join(stage,name)
-    copy('deploy/onprem/'+source,target)
-    const chart = join(target,'Chart.yaml')
+  const charts = {
+    chart: ['_helpers.tpl', 'bootstrap.yaml', 'budget.yaml', 'core.yaml', 'network.yaml',
+      'postgres.yaml', 'services.yaml', 'storage.yaml', 'web.yaml'],
+    workload: ['_helpers.tpl', 'app.yaml'],
+    database: ['cluster.yaml', 'network.yaml']
+  }
+  for (const [source, templates] of Object.entries(charts)) {
+    const dir = join('deploy/onprem',source)
+    const target = join(stage,source)
+    copyFiles(dir, target, ['Chart.yaml', 'values.yaml', ...templates.map(file => 'templates/' + file)])
+    if (source === 'chart') copyFiles(dir, target, ['files/pg-entrypoint.sh'])
+    const chart = read(join(target,'Chart.yaml'))
+    const name = source === 'chart' ? 'goverun' : 'goverun-' + source
+    if (!chart.split('\n').includes('name: ' + name) || !chart.split('\n').includes('version: ' + pkg.version))
+      throw new Error(dir + '/Chart.yaml must match ' + name + '@' + pkg.version)
     const values = join(target,'values.yaml')
-    writeFileSync(chart,read(chart).replace('annotations:', 'annotations:\n  org.opencontainers.image.source: https://github.com/RootCX/goverun').replace(/^name: .+$/m,'name: '+name)
-      .replace(/^version: .+$/m,'version: '+pkg.version).replace('RootCX shared native application tenant','Goverun tenant'))
     writeFileSync(values,read(values).replace('coreImage: ""','coreImage: '+images.core)
       .replace('connectorImage: ""','connectorImage: '+images.connector))
     execFileSync('helm',['package',target,'--destination',out],{stdio:'inherit'})

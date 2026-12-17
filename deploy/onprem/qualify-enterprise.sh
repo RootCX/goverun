@@ -173,7 +173,7 @@ openssl cms -decrypt -binary -inform DER -in "$state/audit.cms" -recip "$state/d
 ops "$ns" backup "$state/snapshot" --certificate "$state/dr.crt" > "$state/receipt.json"
 cat "$state/receipt.json"
 receipt=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["manifest_sha256"])' "$state/receipt.json")
-ops "$target" restore "$state/snapshot" --manifest-sha256 "$receipt" --certificate "$state/dr.crt" --key "$state/dr.key" --tenant-chart "$state/rootcx-tenant-0.2.0.tgz" --workload-chart "$state/rootcx-workload-0.2.0.tgz" > "$state/restore.json" 2> "$state/restore.log"
+ops "$target" restore "$state/snapshot" --manifest-sha256 "$receipt" --certificate "$state/dr.crt" --key "$state/dr.key" --tenant-chart "$state/goverun-0.2.0.tgz" --workload-chart "$state/goverun-workload-0.2.0.tgz" > "$state/restore.json" 2> "$state/restore.log"
 cat "$state/restore.json"
 run_test verify_recovery.py
 for file in images orm orm-import orm-import-stress paired paired-second revoked lifetime audit-recovery admission framework-ha delegation web-ha "soak-$duration" agent-soak core-failover application-failover postgres-failover receipt export audit-check restore-checked;do

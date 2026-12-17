@@ -1,6 +1,7 @@
 apiVersion: v2
-name: rootcx-workload
+name: goverun-workload
 version: 0.2.0
 description: One governed OCI application
 annotations:
+  org.opencontainers.image.source: https://github.com/RootCX/goverun
   artifacthub.io/license: Apache-2.0
