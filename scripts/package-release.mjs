@@ -28,7 +28,7 @@ const copy = (from, to) => cpSync(from, to, { recursive: true, filter: path =>
 const save = (path, data) => writeFileSync(join(dist, path), data)
 try {
   for (const dir of ['runtime/docker','operator','templates']) mkdirSync(join(dist,dir), { recursive: true })
-  for (const file of ['package.json','bin.mjs','remote.mjs','schema.mjs','source.mjs']) copy('cli/'+file, join(dist,file))
+  for (const file of ['package.json','bin.mjs','remote.mjs','schema.mjs','source.mjs','demo.mjs']) copy('cli/'+file, join(dist,file))
   copy('NOTICE',join(dist,'NOTICE'))
   copy('LICENSE.md',join(dist,'LICENSE.md'))
   copy('cli/README.md',join(dist,'README.md'))
@@ -36,6 +36,10 @@ try {
   for (const file of ['operator.ts','web.ts'])
     save('runtime/docker/'+file, read('docker/'+file).replaceAll('./goverun ', 'goverun '))
   copy('next',join(dist,'templates/next'))
+  copy('playground',join(dist,'runtime/playground'))
+  for (const file of ['Dockerfile','.dockerignore','package.json','package-lock.json','next.config.mjs',
+    'tsconfig.json','postcss.config.mjs','app/database.ts'])
+    copy('next/'+file,join(dist,'runtime/playground/expenses',file))
   copy('crates/rootcx-cli/assets/onprem.py', join(dist,'operator/onprem.py'))
   for (const file of ['recovery','managed_recovery','bootstrap'])
     copy('deploy/onprem/'+file+'.py', join(dist,'operator/'+file+'.py'))

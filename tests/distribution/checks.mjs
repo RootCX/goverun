@@ -12,8 +12,8 @@ const cli = fileURLToPath(new URL('../../cli/bin.mjs', import.meta.url))
 const image = 'sha256:' + 'a'.repeat(64)
 
 test('CLI validates names and remote targets before invoking Docker', () => {
-  assert.match(execFileSync(process.execPath,[cli,'--help'],{ encoding:'utf8' }), /deploy/)
-  for (const args of [['login','postgres'],['create','../app','--app','pg_reserved'],['deploy','--image',image]]) {
+  assert.match(execFileSync(process.execPath,[cli,'--help'],{ encoding:'utf8' }), /goverun demo.*[\s\S]*goverun init[\s\S]*deploy/)
+  for (const args of [['demo','--server','https://example.org'],['demo','reset','tasks'],['login','postgres'],['create','../app','--app','pg_reserved'],['deploy','--image',image]]) {
     assert.equal(spawnSync(process.execPath,[cli,...args]).status, 1)
   }
 })
