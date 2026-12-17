@@ -4,7 +4,7 @@
 
 Goverun is a self-hosted application server for internal apps and AI agents. Manage permissions, delegate access to agents, and audit changes across your organization.
 
-![Goverun checks identity, permissions and delegation between your apps, AI agents and the resources they use.](./assets/goverun.svg)
+[![Watch the Goverun demo on YouTube (4:59) — access controls for internal apps and AI agents](./assets/goverun-demo.png)](https://www.youtube.com/watch?v=5-3QN7xrM_k)
 
 ## Getting Started
 
@@ -91,6 +91,10 @@ The importer supports text, UUID, boolean, date, timestamptz, numeric, double pr
 New tables and nullable columns without defaults can be deployed automatically after approval. Changes to existing types, ownership, required fields and destructive migrations need a separate data migration. Existing manifest apps require an explicit transition. A new app ID starts with empty tables.
 
 </details>
+
+## How it works
+
+![Goverun checks identity, permissions and delegation between your apps, AI agents and the resources they use.](./assets/goverun.svg)
 
 ## Permissions and audit logs
 
