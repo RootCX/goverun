@@ -363,7 +363,11 @@ pub(crate) async fn apply(
             exec(&mut tx, &index.create(&table)).await?;
         }
     }
-    // Even cyclic references are installed only after all tables and keys exist.
+    // PostgreSQL validates new FKs with a join over both tables. An existing
+    // parent's FORCE RLS can hide keys from the non-login schema owner.
+    // The trusted Core validates the complete same-owner relationship while
+    // holding the locks. Neither the app nor its owner receives extra grants.
+    exec(&mut tx, "RESET ROLE").await?;
     for (name, t) in &c.tables {
         let table = format!("{schema}.{}", q(name));
         let old = previous.as_ref().and_then(|(_, c)| c.tables.get(name));
@@ -373,7 +377,7 @@ pub(crate) async fn apply(
             }
         }
     }
-    exec(&mut tx, "RESET ROLE").await?;
+
     for name in c.tables.keys() {
         sqlx::query("SELECT rootcx_system.enable_tracking($1::regclass),rootcx_system.enable_hooks($1::regclass)")
             .bind(format!("{schema}.{}",q(name))).execute(&mut *tx).await?;

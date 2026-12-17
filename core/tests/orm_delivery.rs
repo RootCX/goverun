@@ -89,6 +89,19 @@ async fn reviewed_schema_changes_are_atomic_and_fail_closed() {
                 .as_array_mut()
                 .unwrap()
                 .push(json!({"name":"unpublished","type":"text","required":false}));
+            // The new table references already populated, FORCE RLS protected data.
+            contract["tables"]["receipts"] = json!({
+                "owner":"employee_id", "select":["note_id","reference"],
+                "insert":["employee_id","note_id","reference"],
+                "columns":[
+                    {"name":"employee_id","type":"uuid","required":true},
+                    {"name":"id","type":"bigint","default":"identity","required":true},
+                    {"name":"note_id","type":"uuid","required":true},
+                    {"name":"reference","type":"character varying(96)","required":true}
+                ],
+                "indexes":[{"unique":true,"columns":["employee_id","reference"]}],
+                "references":[{"column":"note_id","table":"notes"}]
+            });
         }
         let input = propose(&contract);
         let (status, result) = rt
@@ -275,6 +288,16 @@ async fn reviewed_schema_changes_are_atomic_and_fail_closed() {
                 AND NOT has_column_privilege('rootcx_app_executor','{app}.notes','employee_id','UPDATE')
                 AND EXISTS (SELECT FROM {app}.notes WHERE title='retained' AND unpublished IS NULL)"))
                 .fetch_one(pool).await.unwrap();
+            let guarded: bool = sqlx::query_scalar(&format!(
+                "SELECT EXISTS(SELECT FROM pg_constraint WHERE conrelid='{app}.receipts'::regclass
+                 AND confrelid='{app}.notes'::regclass AND contype='f' AND convalidated
+                 AND cardinality(conkey)=2 AND cardinality(confkey)=2)
+                 AND NOT has_function_privilege('gv_owner_{app}','rootcx_system.orm_enabled(text)','execute')"
+            ))
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            assert!(guarded);
             assert!(protected);
         }
     }

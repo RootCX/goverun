@@ -120,6 +120,11 @@ for ns in rootcx-poc-a rootcx-poc-b rootcx-poc-restore;do
   gvrkubectl -n "$ns" wait cluster.postgresql.cnpg.io/pg --for=condition=Ready --timeout=4m
 done
 run_test tenant_setup.py
+# Catch catalog and import failures before starting unrelated traffic.
+if [[ "$mode" == --orm ]]; then
+  run_test orm_import.py
+  run_test orm_import.py --stress
+fi
 setup(){
   local step
   for step in demos agents; do python3 -B deploy/onprem/tests/profile.py "$step" "$state" "$1"; done
@@ -132,8 +137,6 @@ wait "$left"
 wait "$right"
 if [[ "$mode" == --orm ]]; then
   run_test governance.py
-  run_test orm_import.py
-  run_test orm_import.py --stress
   for file in images orm paired framework-ha delegation orm-import orm-import-stress; do
     cp "$state/$file.json" "$out/"
   done
