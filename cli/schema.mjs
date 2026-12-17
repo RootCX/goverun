@@ -14,10 +14,23 @@ SELECT coalesce(jsonb_object_agg(c.relname, jsonb_build_object(
       SELECT FROM pg_inherits WHERE inhrelid=c.oid OR inhparent=c.oid)
     OR EXISTS (SELECT FROM pg_trigger WHERE tgrelid=c.oid AND NOT tgisinternal)
     OR EXISTS (SELECT FROM pg_constraint WHERE conrelid=c.oid AND contype NOT IN ('p','n'))
-    OR EXISTS (SELECT FROM pg_index WHERE indrelid=c.oid AND NOT indisprimary)
+    OR EXISTS (
+      SELECT FROM pg_index i
+      JOIN pg_class ix ON ix.oid=i.indexrelid JOIN pg_am am ON am.oid=ix.relam
+      LEFT JOIN pg_opclass op ON op.oid=i.indclass[0]
+      LEFT JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum=i.indkey[0]
+      WHERE i.indrelid=c.oid AND NOT i.indisprimary
+        AND (NOT i.indisvalid OR NOT i.indisready OR NOT i.indislive OR i.indisunique
+          OR i.indnkeyatts<>1 OR i.indnatts<>1 OR i.indpred IS NOT NULL OR i.indexprs IS NOT NULL
+          OR am.amname<>'btree' OR i.indoption[0]<>0 OR i.indisclustered OR i.indisreplident
+          OR op.opcdefault IS NOT TRUE OR op.opcnamespace<>'pg_catalog'::regnamespace
+          OR op.opcintype<>'uuid'::regtype OR a.attnotnull IS NOT TRUE OR a.atttypid<>'uuid'::regtype))
     OR NOT EXISTS (SELECT FROM pg_index i JOIN pg_attribute a
       ON a.attrelid=c.oid AND a.attnum=i.indkey[0]
       WHERE i.indrelid=c.oid AND i.indisprimary AND i.indnatts=1 AND a.attname='id' AND a.atttypid=2950),
+  -- Core already creates a plain btree on the owner. Never copy index SQL.
+  'indexed', (SELECT coalesce(jsonb_agg(a.attname),'[]'::jsonb) FROM pg_index i JOIN pg_attribute a
+    ON a.attrelid=c.oid AND a.attnum=i.indkey[0] WHERE i.indrelid=c.oid AND NOT i.indisprimary),
   'columns', (SELECT jsonb_agg(jsonb_build_object(
       'name',a.attname, 'type',format_type(a.atttypid,a.atttypmod),
       'required',a.attnotnull, 'default',CASE
@@ -36,8 +49,7 @@ FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
 WHERE n.nspname=:'source' AND c.relkind IN ('r','p','v','m','f');
 COMMIT;`
 
-function inspect(schema) {
-  const url = process.env.GOVERUN_DEV_DATABASE_URL
+function inspect(schema, url = process.env.GOVERUN_DEV_DATABASE_URL) {
   if (!url || !/^postgres(ql)?:\/\//.test(url)) throw new Error('Set GOVERUN_DEV_DATABASE_URL to your migrated development or CI database.')
   if (!/^[a-z][a-z0-9_]{0,62}$/.test(schema)) throw new Error('Invalid source schema.')
   // PGDATABASE on its own does not parse a connection URI. Use the
@@ -105,10 +117,10 @@ function validatePolicy(name, grants, columns) {
 export function initPolicy(project, app, schema = 'public') {
   if (existsSync(join(project, 'manifest.json'))) throw new Error('Use either manifest.json or governance.json for the same project.')
   const tables = Object.create(null)
-  for (const [name, { columns, unsupported }] of Object.entries(inspect(schema))) {
+  for (const [name, { columns, unsupported, indexed = [] }] of Object.entries(inspect(schema))) {
     if (['alembic_version','flyway_schema_history','schema_migrations','_prisma_migrations'].includes(name)) continue
     const owners = columns?.filter(c => c.type === 'uuid' && c.required && /^(user|employee|owner)_id$/.test(c.name))
-    if (unsupported || !safe(name) || !columns?.length || !columns.every(supported)) {
+    if (unsupported || indexed.length > 1 || !safe(name) || !columns?.length || !columns.every(supported)) {
       console.warn('Skipped unsupported relation ' + JSON.stringify(name))
       continue
     }
@@ -130,16 +142,19 @@ export function policy(project) {
   return input
 }
 
-export function snapshot(input) {
-  const found = inspect(input.schema ?? 'public')
+export function snapshot(input, url) {
+  const found = inspect(input.schema ?? 'public', url)
   const tables = Object.create(null)
   for (const [name, grants] of Object.entries(input.tables)) {
     const source = found[name]
     if (!safe(name) || !Object.hasOwn(found,name) || !source.columns?.length)
       throw new Error('Missing governed table ' + JSON.stringify(name))
     if (source.unsupported || !source.columns.every(supported))
-      throw new Error(name + ' requires review. Expected a UUID id primary key and supported columns without custom defaults, indexes, triggers or foreign keys.')
+      throw new Error(name + ' requires review. Expected a UUID id primary key and supported columns without custom defaults, extra indexes, triggers or foreign keys.')
     validatePolicy(name, grants, source.columns)
+    const indexed = source.indexed ?? []
+    if (indexed.length > 1 || indexed.some(key => key !== grants.owner))
+      throw new Error(name + ': only one plain index matching the approved owner is supported.')
     tables[name] = {...grants, columns: source.columns}
     console.log('Inspected ' + name + ' · ' + source.columns.length + ' columns')
   }

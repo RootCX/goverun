@@ -52,7 +52,7 @@ case "${1:-}" in
       exit 1
     fi
     echo "Goverun is ready at http://127.0.0.1:9100/ready"
-    if $packaged; then exit; fi
+    if $packaged || [[ -n "${GOVERUN_PROJECT_DIR:-}" ]]; then exit; fi
     if [[ -d apps/tasks ]]; then echo "Run ./goverun login tasks or ./goverun deploy tasks."
     else echo "Run ./goverun create tasks and ./goverun deploy tasks."; fi
     exit ;;

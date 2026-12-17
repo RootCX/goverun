@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import { strict as assert } from 'node:assert'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, mkdirSync, readdirSync, statSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
@@ -111,4 +111,49 @@ test('incompatible metadata and ambiguous writes fail before starting local serv
   assert.match(f.run('deploy').stderr,/requires review/)
   f.catalog({})
   assert.match(f.run('deploy').stderr,/Missing governed table/)
+})
+
+test('only an index on the approved owner matches the Core index', t => {
+  const f = fixture(t)
+  for (const indexed of [['title'],['employee_id','employee_id']]) {
+    f.catalog({expenses:{columns,indexed}})
+    f.policy({appId:'claims',schema:'dev',tables:{expenses:{owner:'employee_id'}}})
+    assert.match(f.run('deploy').stderr,/index matching the approved owner/)
+  }
+})
+
+test('links stay private, project-specific, and opt-in for local deployments', t => {
+  const f = fixture(t)
+  const home = mkdtempSync(join(tmpdir(), 'goverun-home-'))
+  t.after(() => rmSync(home, {recursive:true, force:true}))
+  const run = (args,extra={},cwd=f.dir) => spawnSync(process.execPath,[cli,...args],{
+    cwd,encoding:'utf8',env:{HOME:home,PATH:f.dir+':'+process.env.PATH,...extra}
+  })
+  const setup = ['inspect','--app','claims','--schema','dev','--link']
+  const params = {GOVERUN_DEV_DATABASE_URL:'postgresql://dev:secret%3Dtest@127.0.0.1:5533/app?sslmode=require'}
+  f.catalog({expenses:{columns,indexed:['employee_id']}})
+  assert.match(run(setup,{GOVERUN_DEV_DATABASE_URL:'postgresql://dev@prod.invalid/db'}).stderr,/Only link/)
+  const linked = run(setup,params)
+  assert.equal(linked.status,0,linked.stderr)
+  assert.doesNotMatch(linked.stdout + linked.stderr + JSON.stringify(f.read()),/secret|5533/)
+  const file=join(home,'.goverun','sources')
+  const sources=readdirSync(file)
+  assert.equal(sources.length,1)
+  const source=join(file,sources[0])
+  assert.equal(statSync(source).mode & 0o777,0o600)
+  const approved=f.read()
+  approved.tables.expenses.select=['title']
+  f.policy(approved)
+  assert.equal(run(setup,params).status,0)
+  assert.deepEqual(f.read(), approved)
+  assert.match(run(['deploy','.', '--app','claims','--server','https://invalid.invalid']).stderr,/Set GOVERUN_DEV_DATABASE_URL/)
+  assert.match(run(['deploy'],{GOVERUN_DEV_DATABASE_URL:'bogus'}).stderr,/Set GOVERUN_DEV_DATABASE_URL/)
+  f.catalog({})
+  assert.match(run(['deploy']).stderr,/Missing governed table/)
+  const other=join(home,'other')
+  mkdirSync(other)
+  for(const name of ['Dockerfile','governance.json']) copyFileSync(join(f.dir,name),join(other,name))
+  assert.match(run(['deploy'],{},other).stderr,/Set GOVERUN_DEV_DATABASE_URL/)
+  chmodSync(source,0o644)
+  assert.match(run(['deploy']).stderr,/Unsafe development link/)
 })

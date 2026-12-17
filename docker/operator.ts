@@ -108,7 +108,8 @@ async function audit() {
   if (!events.length) console.log(`No committed changes for ${app} yet.`)
   for (const event of events) {
     const row = event.new_record
-    const details = row?.title ? `${JSON.stringify(row.title)} [${row.done ? "done" : "open"}]` : ""
+    const state = typeof row?.done === "boolean" ? ` [${row.done ? "done" : "open"}]` : ""
+    const details = row?.title ? JSON.stringify(row.title) + state : ""
     console.log(
       new Date(event.changed_at).toISOString(),
       emails.get(event.actor_uid) ?? event.actor_uid,

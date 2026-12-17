@@ -40,6 +40,14 @@ npm install -g goverun
 
 [Deploy to Kubernetes](./deploy/onprem/README.md#deploy-an-app) · [Browse examples](#examples)
 
+### Use a coding agent
+
+The [Goverun skill](./skills/goverun/SKILL.md) helps your agent connect an existing app to Goverun. From this checkout, install it with `npx skills add . --skill goverun`. Open the app in your coding agent and ask it to prepare the integration.
+
+> Use $goverun to prepare this app for local deployment. Keep my framework and ORM. Each employee should only see their own records.
+
+Review the changes, then run `goverun deploy` in your app directory. The CLI starts local Docker Compose. Team deployments still require the [tenant review flow](./deploy/onprem/README.md#review-an-orm-deployment).
+
 ### Connect your ORM
 
 Keep your models and migrations in your ORM. Run them against development PostgreSQL or a disposable CI database. Goverun reads the resulting schema and creates the governed tables in the tenant database.
@@ -48,6 +56,7 @@ Use the CLI and Core built from this checkout for schema import. The published 0
 
 1. Install `psql` and set `GOVERUN_DEV_DATABASE_URL` to your migrated database. Keep credentials outside the build context.
 2. Run `goverun inspect . --app claims` in your app directory. Use `--schema NAME` for a schema other than `public`.
+   For repeated local deploys, use `goverun inspect --link` instead. It saves the loopback development URL, including its password, in a private file under `~/.goverun/sources` keyed to this directory and app. An explicit `GOVERUN_DEV_DATABASE_URL` takes precedence. Remote deployments always require an explicit source for ORM import.
 3. Choose who owns each row and which columns your app needs. For the [SQLAlchemy example](./examples/orm-expenses/app.py), edit `tables.expenses` in the generated `governance.json`.
 
 ```json
@@ -75,7 +84,7 @@ Every deployment reads the catalog again. The CLI sends selected table definitio
 <details>
 <summary>Supported schemas and changes</summary>
 
-Use lowercase identifiers, a single `id uuid` primary key and a required UUID owner. The ID and owner are always readable on permitted rows. Other columns start private. Each write needs both a column grant and the caller’s row permission. Each ticket covers one commit.
+Use lowercase identifiers, a single `id uuid` primary key and a required UUID owner. Core creates the owner index and accepts an equivalent plain UUID btree in the source catalog. The ID and owner are always readable on permitted rows. Other columns start private. Each write needs both a column grant and the caller’s row permission. Each ticket covers one commit.
 
 The importer supports text, UUID, boolean, date, timestamptz, numeric, double precision, JSONB and text arrays. Goverun manages the ID default, timestamps, owner index, audit and row policies. Use plain tables without foreign keys, secondary indexes, custom defaults or triggers. Check any relations skipped during inspection.
 
