@@ -21,6 +21,7 @@ export function demo(args) {
     if (args.length === 1 && ['--help', '-h'].includes(action)) return console.log(usage)
     throw new Error(usage)
   }
+  if (!existsSync(join(runtime, 'images.json'))) throw new Error('Use the packaged CLI to run the Playground.')
   const home = resolve(process.env.GOVERUN_HOME || join(homedir(), '.goverun'))
   const file = join(home, 'playground.key')
   const manage = action === 'stop' || action === 'reset'
@@ -40,6 +41,8 @@ export function demo(args) {
     PLAY_KEY: derive('browser'),
     PLAY_SQL_IMAGE: JSON.parse(readFileSync(join(runtime, 'images.json'))).sql,
   }
+  delete env.GOVERUN_DEV_DATABASE_URL
+  delete env.GOVERUN_TOKEN
   delete env.COMPOSE_FILE
   delete env.COMPOSE_ENV_FILES
   const docker = (...args) => {

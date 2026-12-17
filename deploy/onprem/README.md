@@ -25,7 +25,7 @@ Both profiles use PgBouncer, pg_cron and pgmq.
 
 ## Deploy an app
 
-Your platform team provides a Goverun URL and an approved image digest. Set `DIGEST` to the 64 hex characters after `sha256:` and sign in with your company account. You only need the [CLI](../../README.md#install-the-cli) and the `admin:workloads.deploy:portal` permission. You can leave kubectl and the cluster credentials with the platform team.
+Your platform team provides a Goverun URL and an approved image digest. Set `DIGEST` to the 64 hex characters after `sha256:` and sign in with your company account. You only need the [CLI](../../README.md#getting-started) and the `admin:workloads.deploy:portal` permission. You can leave kubectl and the cluster credentials with the platform team.
 
 ```sh
 goverun login --server https://core.example.com
@@ -68,9 +68,29 @@ Core checks the digest, parent revision and current permissions. Approval expire
 
 Users need `app:claims:invoke` and row permissions such as `app:claims:expenses.read.own`. Deployment alone grants no row access. Keep `workload.json` image-only for imported apps. The separate manifest path supports custom callbacks and direct service policies. For a local developer sandbox, Compose skips independent review. Keep `GOVERUN_LOCAL_IMPORT` off in shared environments.
 
+### Transfer existing rows
+
+New tables start empty. A compatible change preserves existing rows. An ORM migration can change development data without changing the catalog. Goverun never infers data changes from a schema comparison.
+
+For a small, insert-only transfer, prepare one JSON file outside the source tree and image. Use at most 500 rows in one table and 1 MiB per approved release. Resolve each employee to the canonical UUID in the destination directory. Use only approved insert columns. The database generates new primary keys. Cross-table ID remapping, updates, deletes, arbitrary SQL and bulk database restores are outside this path.
+
+```json
+{"table":"expenses","rows":[{"employee_id":"b7d234d0-13ee-4bc6-bd5a-8d27451817d9","title":"Train to Brussels"}]}
+```
+
+1. The developer adds `--adoption /secure/expenses.json` to the remote deploy command. Only the table, count and SHA-256 digest are attached to the proposal.
+2. The reviewer independently checks the file contents, owner mapping, expected count and digest (`shasum -a 256 /secure/expenses.json`) against the plan before approving. The platform operator activates the reviewed revision as above.
+3. Before the approval expires, a separate human with `admin:workloads.import:claims` runs the following command. The importer must be distinct from the developer and reviewer.
+
+```sh
+goverun import "$ID" /secure/expenses.json --server https://core.example.com --app claims
+```
+
+The CLI verifies the active plan before transferring the file. The Core checks its bytes again, then inserts through the restricted application executor under each owner's row policy. Owners must be active human users with app access and creation rights. A rejected row rolls back the batch. The audit records the importing actor, trace and assigned owner. The same file digest cannot be imported twice for an app. This prevents exact replays only. Use an owner-scoped business key to prevent semantic duplicates in a different file.
+
 ## Install a tenant
 
-Start with the base profile on a cluster that enforces NetworkPolicies and provisions ReadWriteOnce volumes. On the operator’s machine, install the [CLI](../../README.md#install-the-cli), Helm, kubectl, Python 3.11+ and OpenSSL 3.
+Start with the base profile on a cluster that enforces NetworkPolicies and provisions ReadWriteOnce volumes. On the operator’s machine, install the [CLI](../../README.md#getting-started), Helm, kubectl, Python 3.11+ and OpenSSL 3.
 
 ```bash
 conf=/secure/kubeconfig
@@ -125,15 +145,15 @@ goverun operator bootstrap "${tenant[@]}" --pki /secure/tenant-a --app portal \
 The CLI installs the bundled Helm chart with versioned images pinned by digest. For GitOps, download the [Helm archives](https://github.com/RootCX/goverun/releases/latest) and supply the same values and Secrets. Keep the release name `goverun`.
 
 <details>
-<summary>Pull the charts directly with Helm</summary>
+<summary>Pull the charts with Helm after publication</summary>
 
 ```sh
-helm pull oci://ghcr.io/rootcx/charts/goverun --version 0.1.0
-helm pull oci://ghcr.io/rootcx/charts/goverun-workload --version 0.1.0
-helm pull oci://ghcr.io/rootcx/charts/goverun-database --version 0.1.0
+helm pull oci://ghcr.io/rootcx/charts/goverun --version 0.2.0
+helm pull oci://ghcr.io/rootcx/charts/goverun-workload --version 0.2.0
+helm pull oci://ghcr.io/rootcx/charts/goverun-database --version 0.2.0
 ```
 
-Use the database chart for the replicated profile.
+Use the database chart for the replicated profile. For a local candidate, use the three bundled chart archives and load the matching images into the cluster before deploying.
 
 </details>
 
@@ -306,7 +326,7 @@ destination=tenant-a-restore
 restore_helm=(helm --kubeconfig "$conf" --kube-context "$ctx" -n "$destination")
 goverun operator bootstrap --kubeconfig "$conf" --context "$ctx" --namespace "$destination" \
   --pki /secure/tenant-a-restore --app portal --app tasks
-"${restore_helm[@]}" install goverun ./goverun-0.1.0.tgz -f restore.yaml --set maintenance=true
+"${restore_helm[@]}" install goverun ./goverun-0.2.0.tgz -f restore.yaml --set maintenance=true
 ```
 
 Leave `--wait` off this install. With `WaitForFirstConsumer`, the recovery pods bind the empty volumes. Waiting for the volumes before starting recovery can stall the install. Base recovery restores the database and Core secrets and starts Core.
@@ -320,7 +340,7 @@ if [[ "$profile" == replicated ]]; then
 fi
 goverun operator recover --kubeconfig "$conf" --context "$ctx" --namespace "$destination" \
   restore /vault/snapshot-001 --certificate backup-public.pem --key backup-private.pem \
-  --tenant-chart ./goverun-0.1.0.tgz --workload-chart ./goverun-workload-0.1.0.tgz "${args[@]}"
+  --tenant-chart ./goverun-0.2.0.tgz --workload-chart ./goverun-workload-0.2.0.tgz "${args[@]}"
 ```
 
 Recovery rebinds routes and invalidates temporary SQL tickets. The replicated restore keeps the vault master key, rotates app passwords and excludes sessions, nonces and temporary tickets. Reconcile revocations since the snapshot. Check the queue, roles, providers, files and external workloads.
@@ -329,8 +349,8 @@ Replicated recovery leaves Core in maintenance mode and disables cron jobs. Fenc
 
 ```bash
 restore_helm=(helm --kubeconfig "$conf" --kube-context "$ctx" -n "$destination")
-"${restore_helm[@]}" upgrade goverun ./goverun-0.1.0.tgz --reuse-values --set maintenance=false --wait
-"${restore_helm[@]}" upgrade goverun-db ./goverun-database-0.1.0.tgz --reuse-values --set recovery=false --wait
+"${restore_helm[@]}" upgrade goverun ./goverun-0.2.0.tgz --reuse-values --set maintenance=false --wait
+"${restore_helm[@]}" upgrade goverun-db ./goverun-database-0.2.0.tgz --reuse-values --set recovery=false --wait
 ```
 
 Verify a read and a write as a limited user before reopening traffic.
@@ -360,11 +380,14 @@ Run either suite from the repository root with a local Docker socket, kind, Helm
 
 ```bash
 out=$(mktemp -d)
+# Two local tenants, ORM pools, delegated access and reviewed schema deployment
+bash deploy/onprem/qualify-enterprise.sh "$out/orm" --orm
+# Broader qualification, including recovery
 bash deploy/onprem/qualify-local.sh "$out/base.json"
 bash deploy/onprem/qualify-enterprise.sh "$out/replicated"
 ```
 
-Each suite builds images, creates a disposable cluster, deploys two tenants, tests recovery and deletes the cluster. The base suite saves its report and Helm packages. The replicated suite uses synthetic accounts, a local OIDC provider, Traefik, Chromium, a deterministic agent and three ORMs. It imports a real SQLAlchemy model, checks independent approval, runs 200 employees through one shared app pod and verifies the restored revision. It also tests a five-minute web load, 280 concurrent requests to one Core, loss of a Core pod, an app pod and the PostgreSQL primary, and a restore into a fresh namespace.
+Each suite builds images, creates a disposable cluster, deploys two tenants and deletes the cluster. The focused `--orm` run checks pools, tenant isolation, delegation and SQLAlchemy schema changes. It skips recovery, failover and the extended soak test. The base suite saves its report and Helm packages. The replicated suite uses synthetic accounts, a local OIDC provider, Traefik, Chromium, a deterministic agent and three ORMs. It imports a real SQLAlchemy model, checks independent approval, runs 200 employees through one shared app pod and verifies the restored revision. It also tests a five-minute web load, 280 concurrent requests to one Core, loss of a Core pod, an app pod and the PostgreSQL primary, and a restore into a fresh namespace.
 
 Verify the replicated report offline. Runs longer than ten minutes also renew sessions halfway through. For a 15-minute run, set `GOVERUN_SOAK_SECONDS=900` before running the suite and replace `300` with `900` below.
 

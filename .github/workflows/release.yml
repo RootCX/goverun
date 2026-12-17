@@ -114,6 +114,7 @@ jobs:
           npm ci --prefix tests/web --ignore-scripts
           tests/web/node_modules/.bin/playwright-core install --with-deps chromium
           tests/distribution/package.sh "$PWD/dist/goverun-cli-$VERSION.tgz"
+          tests/orm/run.sh "$PWD/dist/goverun-cli-$VERSION.tgz"
           helm template goverun "dist/goverun-$VERSION.tgz" --set delivery=true >/dev/null
           helm template app "dist/goverun-workload-$VERSION.tgz" --set appId=demo,gatewayIP=192.0.2.1 --set-string image="$(jq -r .core images.json)" >/dev/null
           helm template db "dist/goverun-database-$VERSION.tgz" --set-string 'apiCidrs[0]=192.0.2.1/32' --set-string image="registry.invalid/db:16.13@sha256:$(printf 'a%.0s' {1..64})" >/dev/null

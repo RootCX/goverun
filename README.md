@@ -10,8 +10,11 @@ Goverun is a self-hosted application server for internal apps and AI agents. Man
 
 Try Goverun with a working expense app. You’ll need Node.js 22+ and Docker with Compose 2.33.1+.
 
+Use the CLI archive from the same release as the server. The examples below target 0.2.0. The 0.1.0 CLI predates the Playground and ORM commands.
+
 ```sh
-npx goverun demo
+npm install -g ./goverun-cli-0.2.0.tgz
+goverun demo
 ```
 
 The **Playground** opens in your browser. You’re the demo operator. Switch between local test accounts, change permissions and inspect requests and database writes.
@@ -22,41 +25,29 @@ The **Playground** opens in your browser. You’re the demo operator. Switch bet
 
 The [demo](./playground) runs Next.js, Goverun and PostgreSQL in a separate Docker project. The agent calls a real Core tool with a fixed instruction. No AI provider or API key is required. Use sample data only. Anyone with the private local link can control the demo accounts.
 
-Use `npx goverun demo --no-open` to print the link without opening a browser. Pause with `npx goverun demo stop` and resume with `npx goverun demo`. Run `npx goverun demo reset` to erase the playground data.
+Use `goverun demo --no-open` to print the link without opening a browser. Pause with `goverun demo stop` and resume with `goverun demo`. Run `goverun demo reset` to erase the playground data.
 
-### Create a new app
+### Deploy your app
 
-For your own apps, you’ll also need Bash, OpenSSL and free ports `9100` and `9101`.
-
-```sh
-npx goverun init tasks
-```
-
-This creates a [Next.js task list](./next) in `tasks/` and deploys it locally. Open the sign-in link in the terminal to use the test account `dev@tasks.test`. Choose a different directory name to give your app a different ID.
-
-### Deploy an existing app
-
-Run this from the directory containing your Dockerfile. Your HTTP server should listen on `0.0.0.0:8080`. Exclude secrets from the build context with a `.dockerignore`.
+From your project directory, start the local server. You’ll need Bash, OpenSSL and free ports `9100` and `9101`.
 
 ```sh
-npx goverun deploy
+goverun up
 ```
 
-Goverun checks access, forwards the user’s identity in `X-Goverun-User` and `X-Goverun-Email`, and logs each request. An app without a data contract receives no database credentials.
+Your Dockerfile should start an HTTP server on `0.0.0.0:8080`. Keep credentials out of the build context with a `.dockerignore`.
 
-### Install the CLI
-
-To use `goverun` directly, install the [npm package](https://www.npmjs.com/package/goverun) globally.
+**Using PostgreSQL?** [Connect your ORM](#connect-your-orm) first. For an HTTP-only app, run this from your project directory.
 
 ```sh
-npm install -g goverun
+goverun deploy
 ```
 
-[Deploy to Kubernetes](./deploy/onprem/README.md#deploy-an-app) · [Browse examples](#examples)
+Open the sign-in link printed by the CLI. Goverun checks access, forwards the verified identity in `X-Goverun-User` and `X-Goverun-Email`, and logs each request. An app without a data contract receives no database credentials.
 
 ### Use a coding agent
 
-The [Goverun skill](./skills/goverun/SKILL.md) helps your agent connect an existing app to Goverun. From this checkout, install it with `npx skills add . --skill goverun`. Open the app in your coding agent and ask it to prepare the integration.
+The [Goverun skill](./skills/goverun/SKILL.md) helps your agent connect an existing app. Install it from the CLI package with `npx skills add "$(npm root -g)/goverun" --skill goverun`. Open the app in your coding agent and ask it to prepare the integration.
 
 > Use $goverun to prepare this app for local deployment. Keep my framework and ORM. Each employee should only see their own records.
 
@@ -64,14 +55,17 @@ Review the changes, then run `goverun deploy` in your app directory. The CLI sta
 
 ### Connect your ORM
 
-Keep your models and migrations in your ORM. Run them against development PostgreSQL or a disposable CI database. Goverun reads the resulting schema and creates the governed tables in the tenant database.
+Keep your models and migrations. Apply them to development PostgreSQL first. Goverun reads the resulting tables and creates a separate, governed schema. There’s no second copy of your models to maintain.
 
-Use the CLI and Core built from this checkout for schema import. The published 0.1.0 package predates this feature.
+1. Install `psql`. Set `GOVERUN_DEV_DATABASE_URL` to your migrated development database outside the project. For a database on `127.0.0.1` or `[::1]`, link it once.
 
-1. Install `psql` and set `GOVERUN_DEV_DATABASE_URL` to your migrated database. Keep credentials outside the build context.
-2. Run `goverun inspect . --app claims` in your app directory. Use `--schema NAME` for a schema other than `public`.
-   For repeated local deploys, use `goverun inspect --link` instead. It saves the loopback development URL, including its password, in a private file under `~/.goverun/sources` keyed to this directory and app. An explicit `GOVERUN_DEV_DATABASE_URL` takes precedence. Remote deployments always require an explicit source for ORM import.
-3. Choose who owns each row and which columns your app needs. For the [SQLAlchemy example](./examples/orm-expenses/app.py), edit `tables.expenses` in the generated `governance.json`.
+```sh
+goverun inspect --link
+```
+
+Use `--schema NAME` for a source schema other than `public` and `--app ID` to override the directory name. Linking saves the URL, including its password, in a private file under `~/.goverun/sources`. Use `goverun inspect` without `--link` to supply the URL on each deployment. Remote deployments always require an explicit source.
+
+2. Review `governance.json`. Choose the owner and grant the columns the app needs. For the [SQLAlchemy example](./examples/orm-expenses/app.py), edit `tables.expenses`.
 
 ```json
 {
@@ -83,7 +77,7 @@ Use the CLI and Core built from this checkout for schema import. The published 0
 }
 ```
 
-4. Connect your ORM to the injected `DATABASE_URL`. Use the app ID as the schema. Begin a `READ COMMITTED` transaction and bind the server-side request ticket before your first query.
+3. Connect your ORM to the injected `DATABASE_URL`. Use the app ID as the schema. Begin a `READ COMMITTED` transaction and bind the server-side request ticket before your first query.
 
 ```python
 with Session(engine) as db, db.begin():
@@ -91,20 +85,37 @@ with Session(engine) as db, db.begin():
     titles = db.scalars(select(Expense.title)).all()
 ```
 
-5. Run `goverun deploy .`. Sign in with the link it prints. Run `goverun audit claims` to see the schema revision and committed changes. For Kubernetes, [submit a revision for approval](./deploy/onprem/README.md#review-an-orm-deployment).
+4. Deploy and open the sign-in link.
 
-Every deployment reads the catalog again. The CLI sends selected table definitions and access rules to Core. Development rows, credentials and migration scripts stay local. Keep `governance.json` in version control. Existing projects using `manifest.json` keep their current deployment path.
+```sh
+goverun deploy
+```
+
+Run `goverun audit claims` to see the schema revision and committed changes. For Kubernetes, [submit a revision for approval](./deploy/onprem/README.md#review-an-orm-deployment).
+
+Every deployment reads the catalog again. The CLI sends selected table definitions and access rules to Core. Schema inspection sends no rows, credentials or migration scripts. Keep sensitive files out of the Docker build context. Keep `governance.json` in version control. Existing projects using `manifest.json` keep their current deployment path.
 
 <details>
-<summary>Supported schemas and changes</summary>
+<summary>Supported PostgreSQL schemas and changes</summary>
 
-Use lowercase identifiers, a single `id uuid` primary key and a required UUID owner. Core creates the owner index and accepts an equivalent plain UUID btree in the source catalog. The ID and owner are always readable on permitted rows. Other columns start private. Each write needs both a column grant and the caller’s row permission. Each ticket covers one commit.
+Use ordinary tables with lowercase identifiers. Each needs a single `id` primary key (UUID or generated integer/bigint) and a required owner column (UUID or text containing the canonical user UUID). Goverun generates IDs in PostgreSQL, including for UUID keys without a source default. Keep IDs and owners immutable. On permitted rows, these two fields are readable. Other columns start private.
 
-The importer supports text, UUID, boolean, date, timestamptz, numeric, double precision, JSONB and text arrays. Goverun manages the ID default, timestamps, owner index, audit and row policies. Use plain tables without foreign keys, secondary indexes, custom defaults or triggers. Check any relations skipped during inspection.
-
-New tables and nullable columns without defaults can be deployed automatically after approval. Changes to existing types, ownership, required fields and destructive migrations need a separate data migration. Existing manifest apps require an explicit transition. A new app ID starts with empty tables.
+- Supported fields include text, varchar, integer types, UUID, boolean, date, timestamps, numeric, double precision, JSONB and text arrays. Goverun manages `created_at` and `updated_at` as required timestamptz fields with a server default. Select only approved columns. Avoid implicit `RETURNING *`.
+- Ordinary btree indexes can use up to eight keys. Unique indexes must include the owner. A single-column foreign key to another governed table’s `id` becomes a same-owner relationship. Both tables must use the same owner type. Cascades, triggers, generated expressions, check constraints and custom defaults are excluded.
+- Review every skipped table. Add new tables, compatible indexes, relationships or nullable columns without defaults. The Core checks the previous catalog, refuses destructive changes and never replays developer SQL. A migration that updates rows in development does not update tenant data. See [reviewed data imports](./deploy/onprem/README.md#transfer-existing-rows).
+- Start with a new app ID. Existing manifest apps retain their deployment path. An in-place conversion of a manifest app requires a separate transition.
 
 </details>
+
+### Create a new app
+
+```sh
+goverun init tasks
+```
+
+This creates a [Next.js task list](./next) in `tasks/` and deploys it locally. Open the sign-in link in the terminal to use the test account `dev@tasks.test`. Choose a different directory name to give your app a different ID.
+
+[Deploy to Kubernetes](./deploy/onprem/README.md#deploy-an-app) · [Browse examples](#examples)
 
 ## How it works
 
@@ -169,7 +180,7 @@ export COMPOSE_PROJECT_NAME=gvrtest
 ./goverun stop
 ```
 
-To test schema import, run `node --test tests/distribution/checks.mjs`. The [replicated kind suite](./deploy/onprem/README.md#test-on-kind) runs the full developer, reviewer and operator flow against two tenants.
+Run `node --test tests/distribution/checks.mjs` for CLI checks. With a matching package and `psql`, run `tests/orm/run.sh /path/to/goverun-cli-0.2.0.tgz` for 200 users each on [SQLAlchemy](tests/orm/claims), [Next.js and Prisma](tests/orm/procurement), [Hibernate](tests/orm/support) and [GORM](tests/orm/inventory). These fixtures deliberately attempt prohibited operations. Keep them out of deployments. The [replicated kind suite](./deploy/onprem/README.md#test-on-kind) runs the full developer, reviewer and operator flow against two tenants.
 
 ## License
 

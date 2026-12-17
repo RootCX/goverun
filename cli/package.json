@@ -8,5 +8,5 @@
   "type": "module",
   "bin": { "goverun": "bin.mjs" },
   "engines": { "node": ">=22" },
-  "files": ["*.mjs", "runtime", "templates", "operator", "NOTICE"]
+  "files": ["*.mjs", "skills", "runtime", "templates", "operator", "NOTICE"]
 }
