@@ -2,6 +2,10 @@ name: Release Goverun
 on:
   workflow_dispatch:
     inputs:
+      npm_preflight_only:
+        description: Check npm trusted publishing without building or publishing
+        type: boolean
+        default: false
       verify_only:
         description: Verify the current CLI release on npm without building or publishing
         type: boolean
@@ -40,11 +44,41 @@ jobs:
           node --test tests/distribution/checks.mjs
           python3 -B deploy/onprem/tests/direct_contract.py
           python3 -B deploy/onprem/tests/replica_contract.py
-  images:
+  npm-preflight:
     if: >-
       github.repository == 'RootCX/goverun' && !inputs.verify_only &&
       (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch')
     needs: checks
+    runs-on: ubuntu-24.04
+    permissions:
+      id-token: write
+    steps:
+      # Verify the trusted publisher before tagging images or creating a release.
+      # No checkout, user token or persisted credentials.
+      - name: Verify npm accepts this workflow for goverun
+        env:
+          NPM_OIDC: ${{ vars.GOVERUN_NPM_OIDC }}
+        run: |
+          node --input-type=module <<'JS'
+          if (process.env.NPM_OIDC !== 'true') throw new Error('Enable GOVERUN_NPM_OIDC for this repository')
+          const url = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL)
+          url.searchParams.set('audience', 'npm:registry.npmjs.org')
+          const identity = await fetch(url, {
+            headers: { authorization: 'Bearer ' + process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN }
+          })
+          if (!identity.ok) throw new Error('GitHub OIDC request failed: ' + identity.status)
+          const { value } = await identity.json()
+          if (!value) throw new Error('Missing GitHub identity')
+          const exchange = await fetch('https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/goverun', {
+            method: 'POST', headers: { authorization: 'Bearer ' + value }
+          })
+          if (!exchange.ok || !(await exchange.json()).token)
+            throw new Error('npm rejected the trusted publisher for goverun: ' + exchange.status)
+          console.log('npm accepted the workflow identity for goverun')
+          JS
+  images:
+    if: ${{ !inputs.npm_preflight_only }}
+    needs: npm-preflight
     strategy:
       fail-fast: false
       matrix:
