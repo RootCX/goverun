@@ -68,6 +68,17 @@ async function login(server, options) {
   }
 }
 
+function batch(file) {
+  const bytes = readFileSync(file)
+  if (bytes.length > 1024*1024) throw new Error('Use a batch up to 1 MiB.')
+  let data
+  try { data = JSON.parse(bytes) } catch { throw new Error('Invalid adoption JSON.') }
+  if (!data || typeof data.table !== 'string' || !Array.isArray(data.rows) ||
+      !data.rows.length || data.rows.length > 500 || Object.keys(data).length !== 2)
+    throw new Error('Use a table and 1 to 500 rows.')
+  return {bytes, summary: {table:data.table, rows:data.rows.length, sha256:createHash('sha256').update(bytes).digest('hex')}}
+}
+
 export async function remote(command, app, options, args) {
   const server = new URL(options.server)
   const loopback = ['127.0.0.1', '[::1]'].includes(server.hostname)
@@ -80,7 +91,7 @@ export async function remote(command, app, options, args) {
   const endpoint = server.origin + '/api/v1/apps/' + app + '/deployments'
   async function send(path, body) {
     const response = await fetch(endpoint + path, {
-      method: body ? 'POST' : 'GET', body: body && JSON.stringify(body),
+      method: body ? 'POST' : 'GET', body: Buffer.isBuffer(body) ? body : body && JSON.stringify(body),
       redirect: 'error', signal: AbortSignal.timeout(15000),
       headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }
     })
@@ -94,10 +105,22 @@ export async function remote(command, app, options, args) {
   if (command === 'deploy' && !args.length) {
     const digest = options.image?.match(/^(?:[a-z0-9._:/-]+@)?(sha256:[a-f0-9]{64})$/)?.[1]
     if (!digest) throw new Error('Use --image with an immutable sha256 digest.')
+    if (options.adoption !== undefined) {
+      const {summary} = batch(options.adoption)
+      if (!options.contract?.tables?.[summary.table]?.insert?.length) throw new Error('Expected an insertable governed table.')
+      options.contract.adoption = summary
+    }
     const requestId = options['request-id'] || randomUUID()
     console.error('Request ID ' + requestId)
     result = await send('', { digest, requestId, contract: options.contract })
     if (result.plan) console.log('Review plan ' + result.plan)
+  } else if (command === 'import' && args.length === 2 && /^[a-f0-9-]{36}$/.test(args[0])) {
+    const {bytes, summary} = batch(args[1])
+    const plan = await send('/' + args[0] + '/import')
+    if (plan.sha256 !== summary.sha256 || plan.table !== summary.table || plan.rows !== summary.rows)
+      throw new Error('The local batch does not match this approved release.')
+    console.log(JSON.stringify(await send('/' + args[0] + '/import', bytes)))
+    return
   } else if (['review','approve','reject'].includes(command) && args.length === 1 && /^[a-f0-9-]{36}$/.test(args[0])) {
     const path = '/' + args[0] + '/review'
     const decision = command !== 'review'

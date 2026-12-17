@@ -26,7 +26,8 @@ const help = `Goverun ${version}
   goverun logs APP | audit APP          Inspect a local deployment
 
   goverun login --server URL [--provider ID]   Sign in with your company account
-  goverun deploy [directory] --server URL --app ID --image REPO@sha256:DIGEST
+  goverun deploy [directory] --server URL --app ID --image REPO@sha256:DIGEST [--adoption FILE]
+  goverun import ID FILE --server URL --app APP  Import an approved batch once
   goverun review ID --server URL --app APP
   goverun approve|reject ID --plan SHA256 --server URL --app APP
   goverun status ID --server URL --app APP
@@ -55,7 +56,7 @@ async function main([command, ...args]) {
     return run('python3', ['-B', join(root, 'operator', script + '.py'), ...args])
   }
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
-    link: {type:'boolean'}, schema: {type:'string'}, plan: {type:'string'},
+    adoption: {type:'string'}, link: {type:'boolean'}, schema: {type:'string'}, plan: {type:'string'},
     provider: { type: 'string' }, app: { type: 'string' }, server: { type: 'string' }, image: { type: 'string' },
     'token-file': { type: 'string' }, 'request-id': { type: 'string' }, wait: { type: 'boolean' }
   } })
@@ -75,7 +76,7 @@ async function main([command, ...args]) {
     } else initPolicy(dir, id, values.schema)
     return linkSource(dir, id, url)
   }
-  if (values.link || values.provider || values.schema || (values.server && !['deploy','status','review','approve','reject'].includes(command))) throw new Error(help)
+  if ((values.adoption !== undefined && command !== 'deploy') || values.link || values.provider || values.schema || (values.server && !['deploy','status','review','approve','reject','import'].includes(command))) throw new Error(help)
   if (command === 'status' || Object.keys(values).some(key => key !== 'app')) {
     if (!values.server || !values.app) throw new Error('Remote deployments require --server and --app.')
     const id = appId(values.app)

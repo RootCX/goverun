@@ -79,7 +79,9 @@ export async function provision(db: SQL, contract: Contract, secret: string) {
           CREATE ROLE ${role} NOLOGIN NOSUPERUSER NOBYPASSRLS NOINHERIT;
           COMMENT ON ROLE ${role} IS 'Goverun local app';
         ELSIF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='pool_${app}' AND NOT rolsuper
-          AND NOT rolbypassrls AND NOT rolinherit AND shobj_description(oid,'pg_authid')='Goverun local app')
+          AND NOT (rolbypassrls OR rolinherit OR rolcreaterole OR rolcreatedb OR rolreplication)
+          AND NOT EXISTS (SELECT FROM pg_auth_members m WHERE m.member=pg_roles.oid OR m.roleid=pg_roles.oid)
+          AND shobj_description(oid,'pg_authid')='Goverun local app')
         THEN RAISE EXCEPTION 'Unmanaged database role'; END IF;
       END $$;
       ALTER ROLE ${role} LOGIN PASSWORD '${secret}' CONNECTION LIMIT 8;

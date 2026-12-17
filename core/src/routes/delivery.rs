@@ -290,6 +290,33 @@ pub(crate) async fn development(
     ))
 }
 
+pub(crate) async fn import_plan(
+    identity: ExpiringIdentity,
+    State(rt): State<SharedRuntime>,
+    Extension(trace): Extension<RequestAudit>,
+    Path((app, id)): Path<(String, Uuid)>,
+) -> Result<Json<Value>, ApiError> {
+    let actor = identity.identity.user_id;
+    authority::require_app_perm(rt.pool(), actor, "admin:workloads.import", &app).await?;
+    Ok(Json(
+        orm::adopt(rt.pool(), &app, id, actor, trace.trace, &[]).await?,
+    ))
+}
+
+pub(crate) async fn import_rows(
+    identity: ExpiringIdentity,
+    State(rt): State<SharedRuntime>,
+    Extension(trace): Extension<RequestAudit>,
+    Path((app, id)): Path<(String, Uuid)>,
+    bytes: axum::body::Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let actor = identity.identity.user_id;
+    authority::require_app_perm(rt.pool(), actor, "admin:workloads.import", &app).await?;
+    Ok(Json(
+        orm::adopt(rt.pool(), &app, id, actor, trace.trace, &bytes).await?,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

@@ -25,6 +25,24 @@ class OperatorPolicy(unittest.TestCase):
             path.write_text(json.dumps(policy))
             return read_policy(path)
 
+    def test_numeric_id_orm_projections_are_not_callback_targets(self):
+        module = runpy.run_path(ONPREM.parents[1] / "crates/rootcx-cli/assets/onprem.py")
+        calls = []
+        class Local:
+            def sql(self, stmt):
+                calls.append(stmt)
+        args = (Local(), "tickets", "b" * 64, "127.0.0.1",
+                {"issues": (["id","owner_id","title"], ["title"], ["title","owner_id"], False)})
+        revision = "00112233-4455-6677-8899-aabbccddeeff"
+        module["activate"](*args, {}, {}, revision)
+        self.assertIn("pooled.target()) IS NULL", calls[0])
+        self.assertNotIn("OR id=(SELECT pooled.target())", calls[0])
+        self.assertIn("Unexpected workload role or membership", calls[0])
+        with self.assertRaises(ValueError):
+            module["activate"](*args, {"update":("issues","title")}, {}, revision)
+        module["activate"](*args, {}, {})
+        self.assertIn("OR id=(SELECT pooled.target())", calls[1])
+
     def test_exact_route_with_read_and_invoke(self):
         value = {"POST reports/view": {"permissions": ["tool:describe_app", "app:assistant:invoke"],
                                        "tools": ["describe_app"], "agents": ["assistant"]}}

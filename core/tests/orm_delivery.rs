@@ -3,6 +3,7 @@ mod harness;
 
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 #[tokio::test]
@@ -67,8 +68,23 @@ async fn reviewed_schema_changes_are_atomic_and_fail_closed() {
             .0
             .is_success()
     );
+    let lea: Uuid =
+        sqlx::query_scalar("SELECT id FROM rootcx_system.users WHERE email='lea@example.invalid'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let paul: Uuid = sqlx::query_scalar(
+        "SELECT id FROM rootcx_system.users WHERE email='reviewer@example.invalid'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let batch = json!({"table":"notes","rows":[{"employee_id":lea,"title":"train"},{"employee_id":paul,"title":"taxi"}]});
+    let checksum = hex::encode(Sha256::digest(serde_json::to_vec(&batch).unwrap()));
+    contract["adoption"] = json!({"table":"notes","sha256":checksum,"rows":2});
     for iteration in 0..4 {
         if iteration == 1 {
+            contract.as_object_mut().unwrap().remove("adoption");
             contract["tables"]["notes"]["columns"]
                 .as_array_mut()
                 .unwrap()
@@ -187,6 +203,50 @@ async fn reviewed_schema_changes_are_atomic_and_fail_closed() {
             .await
             .unwrap();
         if iteration == 0 {
+            let import = format!("{url}/{id}/import");
+            assert_eq!(rt.post_json(&import, &batch).await.0, 409);
+            sqlx::query("UPDATE rootcx_system.orm_contracts SET enabled=true WHERE app_id=$1")
+                .bind(&app)
+                .execute(pool)
+                .await
+                .unwrap();
+            assert_eq!(
+                rt.request_as(Method::POST, &import, &actor, Some(&batch))
+                    .await
+                    .0,
+                403
+            );
+            let plan = rt.request_as(Method::GET, &import, &rt.token, None).await;
+            assert_eq!(plan.0, 200, "{:?}", plan.1);
+            assert_eq!(plan.1["sha256"], checksum);
+            assert_eq!(
+                rt.post_json(&import, &json!({"table":"notes","rows":[]}))
+                    .await
+                    .0,
+                409
+            );
+            for (i, role) in ["developer", "approver"].iter().enumerate() {
+                sqlx::query("UPDATE rootcx_system.rbac_roles SET permissions=permissions || $1::text[] WHERE name=$2")
+                    .bind(vec![format!("app:{app}:invoke"),format!("app:{app}:notes.create.own")])
+                    .bind(role).execute(pool).await.unwrap();
+                if i == 0 {
+                    assert_eq!(rt.post_json(&import, &batch).await.0, 400);
+                    let empty: bool =
+                        sqlx::query_scalar(&format!("SELECT NOT EXISTS(SELECT FROM {app}.notes)"))
+                            .fetch_one(pool)
+                            .await
+                            .unwrap();
+                    assert!(empty);
+                }
+            }
+            let (out, report) = rt.post_json(&import, &batch).await;
+            assert_eq!(out, 200, "{report}");
+            assert_eq!(report["imported"], 2);
+            assert_eq!(rt.post_json(&import, &batch).await.0, 409);
+            let logged:i64=sqlx::query_scalar("SELECT count(*) FROM rootcx_system.audit_log l JOIN rootcx_system.orm_imports i ON l.trigger_ref=i.trace::text AND l.actor_uid=i.actor WHERE i.app_id=$1")
+                .bind(&app).fetch_one(pool).await.unwrap();
+            assert_eq!(logged, 2);
+
             sqlx::query(&format!(
                 "INSERT INTO {app}.notes(employee_id,title) VALUES(gen_random_uuid(),'retained')"
             ))

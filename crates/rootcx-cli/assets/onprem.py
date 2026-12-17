@@ -221,6 +221,11 @@ def activate(t,app,secret,address,grants,callbacks,policy,revision=None):
       IF NOT EXISTS(SELECT FROM pg_roles WHERE rolname='{login}') THEN
         CREATE ROLE "{login}" NOLOGIN NOSUPERUSER NOBYPASSRLS NOINHERIT;
         COMMENT ON ROLE "{login}" IS 'RootCX native workload';
+      ELSIF NOT EXISTS(SELECT FROM pg_roles r WHERE r.rolname='{login}'
+        AND NOT (r.rolsuper OR r.rolbypassrls OR r.rolinherit OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication)
+        AND NOT EXISTS(SELECT FROM pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid)
+        AND shobj_description(r.oid,'pg_authid')='RootCX native workload')
+      THEN RAISE EXCEPTION 'Unexpected workload role or membership';
       END IF; END $$;
       ALTER ROLE "{login}" LOGIN PASSWORD '{secret}';
       GRANT USAGE ON SCHEMA pooled,rootcx_system,"{app}" TO "{login}";
@@ -241,6 +246,11 @@ def activate(t,app,secret,address,grants,callbacks,policy,revision=None):
       END LOOP; END $$;
       INSERT INTO pooled.workloads SELECT id,'{address}'::inet FROM rootcx_system.app_installations WHERE app_id='{app}' AND active;
       DO $$ BEGIN IF NOT EXISTS (SELECT FROM pooled.workloads w JOIN rootcx_system.app_installations i ON i.id=w.installation WHERE i.app_id='{app}' AND i.active) THEN RAISE EXCEPTION 'active installation required'; END IF; END $$;"""]
+    if revision and callbacks:
+        raise ValueError("ORM revisions do not expose native callbacks")
+    scope = "(SELECT pooled.target()) IS NULL"
+    if not revision:
+        scope = f"({scope} OR id=(SELECT pooled.target()))"
     for entity,(selected,updated,inserted,deleted) in grants.items():
         tab=f'"{app}"."{entity}"'
         names=lambda seq:",".join('"'+n+'"' for n in seq)
@@ -248,8 +258,8 @@ def activate(t,app,secret,address,grants,callbacks,policy,revision=None):
         (SELECT FROM pg_policy WHERE polrelid=pg_class.oid AND polpermissive)) THEN RAISE EXCEPTION 'canonical row policy required'; END IF; END $$;
         GRANT SELECT ({names(selected)}) ON {tab} TO "{login}";
         CREATE POLICY rootcx_native_request ON {tab} AS RESTRICTIVE TO "{login}" USING
-        ((SELECT pooled.live()) AND ((SELECT pooled.target()) IS NULL OR id=(SELECT pooled.target())))
-        WITH CHECK ((SELECT pooled.live()) AND ((SELECT pooled.target()) IS NULL OR id=(SELECT pooled.target())));""")
+        ((SELECT pooled.live()) AND {scope})
+        WITH CHECK ((SELECT pooled.live()) AND {scope});""")
         if inserted:
             sql.append(f'GRANT INSERT ({names(inserted)}) ON {tab} TO "{login}"; CREATE POLICY rootcx_native_insert ON {tab} AS RESTRICTIVE FOR INSERT TO "{login}" WITH CHECK ((SELECT pooled.target()) IS NULL);')
         if deleted:

@@ -1,0 +1,33 @@
+-- Compare facts, never SQL text or ORM-generated object names.
+WITH tables AS (
+  SELECT c.oid, c.relname FROM pg_class c JOIN pg_namespace n ON c.relnamespace=n.oid
+  WHERE n.nspname=$1 AND c.relkind='r'
+), keys AS (
+  SELECT t.relname || ':' || CASE
+    WHEN NOT (i.indisvalid AND i.indisready AND i.indislive AND i.indimmediate)
+      OR i.indpred IS NOT NULL OR i.indexprs IS NOT NULL OR am.amname <> 'btree'
+      OR i.indnullsnotdistinct OR i.indnkeyatts<>i.indnatts OR EXISTS (
+        SELECT FROM generate_series(0,i.indnatts-1) k
+        JOIN pg_opclass op ON op.oid=i.indclass[k]
+        JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=i.indkey[k]
+        WHERE i.indoption[k]<>0 OR NOT op.opcdefault OR op.opcnamespace<>'pg_catalog'::regnamespace
+           OR i.indcollation[k]<>a.attcollation) THEN 'invalid'
+    WHEN i.indisprimary THEN 'p' WHEN i.indisunique THEN 'u' ELSE 'i' END
+    || ':' || array_to_string(ARRAY(SELECT a.attname FROM unnest(i.indkey) WITH ORDINALITY k(num,pos)
+       JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=k.num ORDER BY k.pos),',') AS key
+  FROM tables t JOIN pg_index i ON i.indrelid=t.oid
+  JOIN pg_class ix ON ix.oid=i.indexrelid JOIN pg_am am ON am.oid=ix.relam
+  UNION ALL
+  SELECT CASE WHEN f.contype='f' AND f.convalidated AND NOT f.condeferrable
+      AND f.confupdtype='a' AND f.confdeltype='a' AND f.confmatchtype='s' AND p.oid IS NOT NULL
+    THEN t.relname || ':f:' || array_to_string(ARRAY(
+      SELECT a.attname FROM unnest(f.conkey) WITH ORDINALITY k(num,pos)
+      JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=k.num ORDER BY k.pos),',')
+    || ':' || p.relname || ':' || array_to_string(ARRAY(
+      SELECT a.attname FROM unnest(f.confkey) WITH ORDINALITY k(num,pos)
+      JOIN pg_attribute a ON a.attrelid=p.oid AND a.attnum=k.num ORDER BY k.pos),',')
+    ELSE 'invalid' END
+  FROM tables t JOIN pg_constraint f ON f.conrelid=t.oid
+  LEFT JOIN tables p ON p.oid=f.confrelid WHERE f.contype NOT IN ('p','n')
+)
+SELECT key FROM keys ORDER BY key COLLATE "C"

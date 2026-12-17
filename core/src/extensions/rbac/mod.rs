@@ -189,6 +189,7 @@ impl RuntimeExtension for RbacExtension {
         for (key, description) in [
             ("admin:workloads.deploy", "Propose immutable application releases"),
             ("admin:workloads.approve", "Review application images, schemas and grants"),
+            ("admin:workloads.import", "Transfer a reviewed batch into an active application"),
             ("admin:cross_app.grants.manage", "Create, inspect and revoke cross-app collection grants"),
             ("admin:cross_app.grants.approve", "Approve cross-app collection grants"),
         ] {

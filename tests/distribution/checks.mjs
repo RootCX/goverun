@@ -113,13 +113,13 @@ test('incompatible metadata and ambiguous writes fail before starting local serv
   assert.match(f.run('deploy').stderr,/Missing governed table/)
 })
 
-test('only an index on the approved owner matches the Core index', t => {
+test('unsafe uniqueness and ungoverned parents fail before deployment', t => {
   const f = fixture(t)
-  for (const indexed of [['title'],['employee_id','employee_id']]) {
-    f.catalog({expenses:{columns,indexed}})
-    f.policy({appId:'claims',schema:'dev',tables:{expenses:{owner:'employee_id'}}})
-    assert.match(f.run('deploy').stderr,/index matching the approved owner/)
-  }
+  f.policy({appId:'claims',schema:'dev',tables:{expenses:{owner:'employee_id'}}})
+  f.catalog({expenses:{columns,indexes:[{unique:true,columns:['title']}]}})
+  assert.match(f.run('deploy').stderr,/unique keys must include the row owner/)
+  f.catalog({expenses:{columns,references:[{column:'title',table:'other'}]}})
+  assert.match(f.run('deploy').stderr,/parent table must also be governed/)
 })
 
 test('links stay private, project-specific, and opt-in for local deployments', t => {
@@ -131,7 +131,7 @@ test('links stay private, project-specific, and opt-in for local deployments', t
   })
   const setup = ['inspect','--app','claims','--schema','dev','--link']
   const params = {GOVERUN_DEV_DATABASE_URL:'postgresql://dev:secret%3Dtest@127.0.0.1:5533/app?sslmode=require'}
-  f.catalog({expenses:{columns,indexed:['employee_id']}})
+  f.catalog({expenses:{columns,indexes:[{unique:false,columns:['employee_id']}]}})
   assert.match(run(setup,{GOVERUN_DEV_DATABASE_URL:'postgresql://dev@prod.invalid/db'}).stderr,/Only link/)
   const linked = run(setup,params)
   assert.equal(linked.status,0,linked.stderr)
@@ -156,4 +156,42 @@ test('links stay private, project-specific, and opt-in for local deployments', t
   assert.match(run(['deploy'],{},other).stderr,/Set GOVERUN_DEV_DATABASE_URL/)
   chmodSync(source,0o644)
   assert.match(run(['deploy']).stderr,/Unsafe development link/)
+})
+
+test('only the batch commitment enters a proposal, and a mismatched release receives no rows', async t => {
+  const { dir } = fixture(t)
+  const file = join(dir,'batch.json')
+  const rows = {table:'expenses',rows:[{employee_id:'00112233-4455-6677-8899-aabbccddeeff',title:'private travel'}]}
+  writeFileSync(file, JSON.stringify(rows))
+  const token = join(dir,'token')
+  writeFileSync(token,'test')
+  const id = '1c2b9f1e-f700-4893-9aed-7ade872f9539'
+  let approval, body
+  const uploads = []
+  const server = createServer(async (req,res) => {
+    let text = ''
+    for await (const data of req) text += data
+    res.setHeader('content-type','application/json')
+    if (req.url.endsWith('/deployments')) {
+      body = JSON.parse(text)
+      approval = body.contract.adoption
+      return res.end(JSON.stringify({id,state:'pending'}))
+    }
+    if (req.method === 'GET') return res.end(JSON.stringify(approval))
+    uploads.push(text)
+    res.end('{"imported":1}')
+  })
+  server.listen(0,'127.0.0.1')
+  await new Promise(resolve=>server.once('listening',resolve))
+  t.after(()=>server.close())
+  const options = {server:'http://127.0.0.1:'+server.address().port, 'token-file':token}
+  await remote('deploy','claims',{...options, image, adoption:file,
+    contract:{tables:{expenses:{insert:['employee_id','title']}}}},[])
+  assert.doesNotMatch(JSON.stringify(body),/private travel|00112233|batch.json/)
+  assert.match(approval.sha256,/^[a-f0-9]{64}$/)
+  assert.equal(approval.rows,1)
+  await remote('import','claims',options,[id,file])
+  writeFileSync(file,JSON.stringify(rows)+'\n')
+  await assert.rejects(remote('import','claims',options,[id,file]),/does not match/)
+  assert.deepEqual(uploads,[JSON.stringify(rows)])
 })

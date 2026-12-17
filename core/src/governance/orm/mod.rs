@@ -10,7 +10,10 @@ use sha2::{Digest, Sha256};
 use crate::data_types::FieldType;
 use crate::{RuntimeError, manifest};
 
+mod adoption;
+pub(crate) use adoption::adopt;
 mod install;
+mod physical;
 pub(crate) use install::{Change, apply, bootstrap, guarded, projection, revision};
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -18,6 +21,16 @@ pub(crate) use install::{Change, apply, bootstrap, guarded, projection, revision
 pub(crate) struct Contract {
     version: u8,
     tables: BTreeMap<String, Table>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    adoption: Option<Adoption>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Adoption {
+    table: String,
+    rows: u16,
+    sha256: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -33,6 +46,24 @@ struct Table {
     update: BTreeSet<String>,
     #[serde(default)]
     delete: bool,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    indexes: BTreeSet<Index>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    references: BTreeSet<Reference>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(deny_unknown_fields)]
+struct Index {
+    unique: bool,
+    columns: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(deny_unknown_fields)]
+struct Reference {
+    column: String,
+    table: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -49,6 +80,23 @@ fn invalid(reason: impl Into<String>) -> RuntimeError {
     RuntimeError::Invalid(reason.into())
 }
 
+fn varchar(ty: &str) -> bool {
+    ty.strip_prefix("character varying(")
+        .and_then(|v| v.strip_suffix(')'))
+        .and_then(|v| v.parse::<u32>().ok())
+        .is_some_and(|n| (1..=10485760).contains(&n) && ty == format!("character varying({n})"))
+}
+
+fn timestamp(ty: &str) -> bool {
+    let Some(prefix) = ty
+        .strip_suffix(" with time zone")
+        .or_else(|| ty.strip_suffix(" without time zone"))
+    else {
+        return false;
+    };
+    prefix == "timestamp" || (0..=6).any(|n| prefix == format!("timestamp({n})"))
+}
+
 impl Column {
     fn field(&self, owner: bool, sensitive: bool) -> Result<FieldContract, RuntimeError> {
         manifest::validate_new_ident(&self.name, "column")?;
@@ -62,7 +110,10 @@ impl Column {
         let ty = self.sql_type.as_str();
         field.field_type = match ty {
             "text" | "uuid" | "boolean" | "date" | "text[]" => ty,
-            "timestamp with time zone" => "timestamp",
+            "smallint" | "integer" | "bigint" => "number",
+            "character varying" => "text",
+            _ if varchar(ty) => "text",
+            _ if timestamp(ty) => "timestamp",
             "jsonb" => "json",
             "double precision" => "number",
             "numeric" => "decimal",
@@ -72,22 +123,39 @@ impl Column {
                     .ok_or_else(|| invalid("invalid numeric type"))?;
                 field.precision = Some(p.parse().map_err(|_| invalid("invalid precision"))?);
                 field.scale = Some(s.parse().map_err(|_| invalid("invalid scale"))?);
+                if ty
+                    != format!(
+                        "numeric({},{})",
+                        field.precision.unwrap(),
+                        field.scale.unwrap()
+                    )
+                {
+                    return Err(invalid("noncanonical numeric type"));
+                }
                 "decimal"
             }
             _ => return Err(invalid(format!("unsupported type on {}", self.name))),
         }
         .into();
         if self.name == "id" {
-            if ty != "uuid" || !self.required || owner {
-                return Err(invalid("expected a UUID id primary key"));
+            if !self.required
+                || owner
+                || !(ty == "uuid"
+                    || (matches!(ty, "integer" | "bigint")
+                        && self.default.as_deref() == Some("identity")))
+            {
+                return Err(invalid("expected a UUID or generated integer/bigint id"));
             }
             field.is_primary_key = Some(true);
         }
-        if owner && (ty != "uuid" || !self.required) {
-            return Err(invalid("ownership requires a non-null UUID column"));
+        if owner && (!matches!(ty, "uuid" | "text") || !self.required || self.default.is_some()) {
+            return Err(invalid("ownership requires a non-null UUID or text column"));
         }
         match (self.name.as_str(), ty, self.default.as_deref()) {
-            (_, _, None) | ("id", "uuid", Some("uuid")) => {}
+            (_, _, None)
+            | ("id", "uuid", Some("uuid"))
+            | ("id", "integer" | "bigint", Some("identity")) => {}
+            (_, _, Some("now")) if timestamp(ty) => field.default_value = Some(json!("now()")),
             (_, "boolean", Some(v @ ("true" | "false"))) => {
                 field.default_value = Some(json!(v == "true"))
             }
@@ -162,6 +230,11 @@ impl Table {
     }
 
     fn extends(&self, old: &Self) -> Result<(), RuntimeError> {
+        if !old.indexes.is_subset(&self.indexes) || !old.references.is_subset(&self.references) {
+            return Err(invalid(
+                "cannot drop an index or relationship during schema import",
+            ));
+        }
         if self.owner != old.owner {
             return Err(invalid("ownership change requires a separate data review"));
         }
@@ -202,6 +275,24 @@ impl Contract {
                 return Err(invalid("expected unique columns sorted by name"));
             }
             manifest.data_contract.push(table.entity(name)?);
+            table.check_relations(self)?;
+        }
+        if let Some(batch) = &self.adoption {
+            if !(1..=500).contains(&batch.rows)
+                || batch.sha256.len() != 64
+                || !batch
+                    .sha256
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                || self
+                    .tables
+                    .get(&batch.table)
+                    .is_none_or(|t| t.insert.is_empty())
+            {
+                return Err(invalid(
+                    "expected a bounded data batch for an insertable table",
+                ));
+            }
         }
         manifest::validate_manifest(&manifest)?;
         Ok(manifest)
@@ -274,7 +365,17 @@ mod tests {
     }
     #[test]
     fn reject_untrusted_fragments_and_incompatible_changes() {
-        for kind in ["int4", "text;", "numeric(3,4)", "serial"] {
+        for kind in [
+            "int4",
+            "text;",
+            "numeric(3,4)",
+            "serial",
+            "numeric(01,0)",
+            "character varying(0)",
+            "character varying(4)[]",
+            "timestamp(7) with time zone",
+            "bigint default 1",
+        ] {
             let mut c = contract();
             c.tables.get_mut("reports").unwrap().columns[0].sql_type = kind.into();
             assert!(c.manifest("expenses").is_err());
@@ -283,5 +384,72 @@ mod tests {
         c.tables.get_mut("reports").unwrap().columns[0].required = true;
         assert!(c.extends(&contract()).is_err());
         assert!(c.manifest("core").is_err());
+    }
+
+    #[test]
+    fn only_protected_relationships_can_be_proposed() {
+        let baseline = contract();
+        let mut valid = baseline.clone();
+        let table = valid.tables.get_mut("reports").unwrap();
+        table.indexes.insert(Index {
+            unique: true,
+            columns: vec!["employee_id".into(), "title".into()],
+        });
+        table.columns.insert(
+            3,
+            Column {
+                name: "parent_id".into(),
+                sql_type: "uuid".into(),
+                required: false,
+                default: None,
+            },
+        );
+        table.references.insert(Reference {
+            column: "parent_id".into(),
+            table: "reports".into(),
+        });
+        valid.manifest("expenses").unwrap();
+        valid.extends(&baseline).unwrap();
+        let mut changed = valid.clone();
+        changed
+            .tables
+            .get_mut("reports")
+            .unwrap()
+            .references
+            .clear();
+        assert!(changed.extends(&valid).is_err());
+        for index in [
+            vec!["title"],
+            vec!["employee_id", "missing"],
+            vec!["employee_id", "employee_id"],
+        ] {
+            let mut changed = valid.clone();
+            changed
+                .tables
+                .get_mut("reports")
+                .unwrap()
+                .indexes
+                .insert(Index {
+                    unique: true,
+                    columns: index.into_iter().map(String::from).collect(),
+                });
+            assert!(changed.manifest("expenses").is_err());
+        }
+        for (column, parent) in [
+            ("employee_id", "reports"),
+            ("id", "reports"),
+            ("title", "reports"),
+            ("parent_id", "unknown"),
+        ] {
+            let mut changed = valid.clone();
+            changed.tables.get_mut("reports").unwrap().references = BTreeSet::from([Reference {
+                column: column.into(),
+                table: parent.into(),
+            }]);
+            assert!(changed.manifest("expenses").is_err());
+        }
+        let mut raw = json!(baseline);
+        raw["tables"]["reports"]["sql"] = json!("untrusted");
+        assert!(serde_json::from_value::<Contract>(raw).is_err());
     }
 }

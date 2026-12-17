@@ -24,6 +24,10 @@ pub(crate) async fn bootstrap(pool: &PgPool) -> Result<(), RuntimeError> {
       CREATE TABLE IF NOT EXISTS rootcx_system.orm_contracts (
         app_id text PRIMARY KEY, revision uuid NOT NULL, enabled boolean NOT NULL DEFAULT false,
         FOREIGN KEY (app_id,revision) REFERENCES rootcx_system.orm_revisions(app_id,id));
+      CREATE TABLE IF NOT EXISTS rootcx_system.orm_imports (
+        app_id text NOT NULL, revision uuid PRIMARY KEY, actor uuid NOT NULL, trace uuid UNIQUE NOT NULL,
+        sha256 text NOT NULL, imported_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+        UNIQUE (app_id,sha256), FOREIGN KEY(app_id,revision) REFERENCES rootcx_system.orm_revisions(app_id,id));
       CREATE OR REPLACE FUNCTION rootcx_system.orm_enabled(target text)
         RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $$
           SELECT EXISTS (SELECT FROM rootcx_system.orm_contracts WHERE app_id=target AND enabled)
@@ -86,7 +90,7 @@ async fn check_owner(conn: &mut PgConnection, app: &str) -> Result<(), RuntimeEr
 
 // Compare the deployed catalog with the last accepted snapshot before
 // evolving it. Never silently adopt a column, table or altered default.
-async fn verify(
+pub(super) async fn verify(
     conn: &mut PgConnection,
     app: &str,
     contract: &Contract,
@@ -95,7 +99,9 @@ async fn verify(
     let actual: Value = sqlx::query_scalar(
         "SELECT coalesce(jsonb_object_agg(c.relname,
         (SELECT jsonb_object_agg(a.attname,jsonb_build_array(format_type(a.atttypid,a.atttypmod),
-            a.attnotnull,pg_get_expr(d.adbin,d.adrelid)))
+            a.attnotnull,CASE WHEN a.attgenerated<>'' THEN 'unexpected'
+            WHEN a.attidentity='a' THEN 'identity' WHEN a.attidentity<>'' THEN 'unexpected'
+            ELSE pg_get_expr(d.adbin,d.adrelid) END))
          FROM pg_catalog.pg_attribute a LEFT JOIN pg_catalog.pg_attrdef d
              ON d.adrelid=a.attrelid AND d.adnum=a.attnum
          WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped)), '{}'::jsonb)
@@ -116,15 +122,38 @@ async fn verify(
     for (name, t) in &contract.tables {
         let mut columns = json!({});
         for col in &t.columns {
-            columns[&col.name] = json!([col.sql_type, col.required, col.default]);
+            columns[&col.name] = col.catalog();
         }
-        columns["id"] = json!(["uuid", true, "gen_random_uuid()"]);
+
         for key in ["created_at", "updated_at"] {
             columns[key] = json!(["timestamp with time zone", true, "now()"]);
         }
         expected[name] = columns;
     }
-    if bad || expected != actual {
+    let actual_keys: Vec<String> = sqlx::query_scalar(include_str!("keys.sql"))
+        .bind(app)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(RuntimeError::Schema)?;
+    let mut keys = Vec::new();
+    for (name, t) in &contract.tables {
+        keys.push(format!("{name}:p:id"));
+        for i in t.physical_indexes(name, contract) {
+            keys.push(format!(
+                "{name}:{}:{}",
+                if i.unique { "u" } else { "i" },
+                i.columns.join(",")
+            ));
+        }
+        for r in &t.references {
+            keys.push(format!(
+                "{name}:f:{},{}:{}:{},id",
+                t.owner, r.column, r.table, contract.tables[&r.table].owner
+            ));
+        }
+    }
+    keys.sort();
+    if bad || expected != actual || keys != actual_keys {
         return Err(invalid("deployed catalog diverges from governance history"));
     }
     Ok(())
@@ -220,8 +249,12 @@ pub(crate) async fn apply(
     let m = c.manifest(app)?;
     let mut lock = cross_app::lock_app_lifecycle(pool, app).await?;
     let mut tx = lock.begin().await?;
-    for sql in ["SET LOCAL lock_timeout='3s'","SET LOCAL statement_timeout='15s'","SET LOCAL search_path=pg_catalog"] {
-        exec(&mut tx,sql).await?;
+    for sql in [
+        "SET LOCAL lock_timeout='3s'",
+        "SET LOCAL statement_timeout='15s'",
+        "SET LOCAL search_path=pg_catalog",
+    ] {
+        exec(&mut tx, sql).await?;
     }
     if change.plan != c.hash(app, &change.digest, change.parent, change.id, change.actor) {
         return Err(ApiError::Conflict(
@@ -258,7 +291,7 @@ pub(crate) async fn apply(
                 ));
             }
         }
-    } else if change.digest != "local" {
+    } else if change.digest != "local" || c.adoption.is_some() {
         return Err(ApiError::Forbidden("review required".into()));
     }
     let previous = revision(&mut tx, app).await?;
@@ -311,29 +344,33 @@ pub(crate) async fn apply(
         check_owner(&mut tx, app).await?;
     }
     exec(&mut tx, &format!("SET LOCAL ROLE {owner}")).await?;
-    for entity in &m.data_contract {
-        let name = &entity.entity_name;
+    for (name, t) in &c.tables {
         let table = format!("{schema}.{}", q(name));
-        if let Some(old) = previous.as_ref().and_then(|(_, c)| c.tables.get(name)) {
-            for field in entity
-                .fields
-                .iter()
-                .filter(|f| !old.columns.iter().any(|c| c.name == f.name))
-            {
-                let col = manifest::field_to_column(field, &Default::default());
+        let old = previous.as_ref().and_then(|(_, c)| c.tables.get(name));
+        if let Some(old) = old {
+            for field in t.columns.iter().filter(|col| !old.columns.contains(col)) {
+                let col = field.definition()?;
                 exec(&mut tx, &format!("ALTER TABLE {table} ADD COLUMN {col}")).await?;
             }
         } else {
-            exec(
-                &mut tx,
-                &manifest::generate_create_table(app, entity, &Default::default()),
-            )
-            .await?;
-            exec(
-                &mut tx,
-                &format!("CREATE INDEX ON {table} ({})", q(&c.tables[name].owner)),
-            )
-            .await?;
+            exec(&mut tx, &t.create(&table)?).await?;
+        }
+        let existing = previous
+            .as_ref()
+            .and_then(|(_, p)| p.tables.get(name).map(|t| t.physical_indexes(name, p)))
+            .unwrap_or_default();
+        for index in t.physical_indexes(name, c).difference(&existing) {
+            exec(&mut tx, &index.create(&table)).await?;
+        }
+    }
+    // Even cyclic references are installed only after all tables and keys exist.
+    for (name, t) in &c.tables {
+        let table = format!("{schema}.{}", q(name));
+        let old = previous.as_ref().and_then(|(_, c)| c.tables.get(name));
+        for reference in &t.references {
+            if old.is_none_or(|old| !old.references.contains(reference)) {
+                exec(&mut tx, &reference.create(&schema, &table, t, c)).await?;
+            }
         }
     }
     exec(&mut tx, "RESET ROLE").await?;
