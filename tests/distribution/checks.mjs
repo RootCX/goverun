@@ -195,3 +195,14 @@ test('only the batch commitment enters a proposal, and a mismatched release rece
   await assert.rejects(remote('import','claims',options,[id,file]),/does not match/)
   assert.deepEqual(uploads,[JSON.stringify(rows)])
 })
+
+test('the quickstart and all three source charts match the CLI release', () => {
+  const read = path => readFileSync(new URL('../../' + path, import.meta.url), 'utf8')
+  const { version } = JSON.parse(read('cli/package.json'))
+  assert.ok(read('README.md').includes('npx goverun@' + version + ' demo'))
+  for (const [dir, name] of [['chart', 'goverun'], ['workload', 'goverun-workload'], ['database', 'goverun-database']]) {
+    const lines = read('deploy/onprem/' + dir + '/Chart.yaml').split('\n')
+    assert.ok(lines.includes('name: ' + name), dir)
+    assert.ok(lines.includes('version: ' + version), dir)
+  }
+})

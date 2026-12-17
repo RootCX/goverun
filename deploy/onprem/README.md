@@ -25,7 +25,7 @@ Both profiles use PgBouncer, pg_cron and pgmq.
 
 ## Deploy an app
 
-Your platform team provides a Goverun URL and an approved image digest. Set `DIGEST` to the 64 hex characters after `sha256:` and sign in with your company account. You only need the [CLI](../../README.md#getting-started) and the `admin:workloads.deploy:portal` permission. You can leave kubectl and the cluster credentials with the platform team.
+Your platform team provides a Goverun URL and an approved image digest. Set `DIGEST` to the 64 hex characters after `sha256:` and sign in with your company account. You only need the [CLI](../../README.md#deploy-your-app) and the `admin:workloads.deploy:portal` permission. You can leave kubectl and the cluster credentials with the platform team.
 
 ```sh
 goverun login --server https://core.example.com
@@ -39,7 +39,7 @@ Run `goverun status ID --server https://core.example.com --app portal` to check 
 
 ## Review an ORM deployment
 
-Use matching builds of the CLI, operator and Core from this checkout. The tenant must have delivery enabled, a certificate for `claims` and a separate operator identity. Start with a new app ID. Follow [Connect your ORM](../../README.md#connect-your-orm) to run your migrations on a development database, inspect it and set column access.
+Use the same Goverun release for the CLI, operator and Core. The tenant must have delivery enabled, a certificate for `claims` and a separate operator identity. Start with a new app ID. Follow [Connect your ORM](../../README.md#connect-your-orm) to run your migrations on a development database, inspect it and set column access.
 
 **Developer.** With `admin:workloads.deploy:claims`, submit your image and selected tables. Set `GOVERUN_DEV_DATABASE_URL` in your local shell or CI secret store. Use the same image digest throughout.
 
@@ -145,7 +145,7 @@ goverun operator bootstrap "${tenant[@]}" --pki /secure/tenant-a --app portal \
 The CLI installs the bundled Helm chart with versioned images pinned by digest. For GitOps, download the [Helm archives](https://github.com/RootCX/goverun/releases/latest) and supply the same values and Secrets. Keep the release name `goverun`.
 
 <details>
-<summary>Pull the charts with Helm after publication</summary>
+<summary>Pull the charts with Helm</summary>
 
 ```sh
 helm pull oci://ghcr.io/rootcx/charts/goverun --version 0.2.0

@@ -6,16 +6,18 @@ on:
         description: Verify the current CLI release on npm without building or publishing
         type: boolean
         default: false
+  pull_request:
   push:
+    branches: [main]
     tags: ['v*']
 permissions:
   contents: read
-concurrency: goverun-release
+concurrency: ${{ (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'goverun-release' || github.ref }}
 env:
   REGISTRY: ghcr.io/rootcx/goverun
 jobs:
   checks:
-    if: github.repository == 'RootCX/goverun' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -39,7 +41,9 @@ jobs:
           python3 -B deploy/onprem/tests/direct_contract.py
           python3 -B deploy/onprem/tests/replica_contract.py
   images:
-    if: ${{ !inputs.verify_only }}
+    if: >-
+      github.repository == 'RootCX/goverun' && !inputs.verify_only &&
+      (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch')
     needs: checks
     strategy:
       fail-fast: false
@@ -151,16 +155,15 @@ jobs:
           sha256sum -c SHA256SUMS
           version="${GITHUB_REF_NAME#v}"
           cat > notes.md <<'END'
-          Run your first app locally with Node.js 22+, Docker Compose 2.33.1+, Bash and OpenSSL.
+          Try the expense app with Léa, Paul and Sarah. Change permissions, compare SQL results and inspect the audit trail. You’ll need Node.js 22+ and Docker Compose 2.33.1+.
 
           ```sh
-          npm install -g https://github.com/RootCX/goverun/releases/download/vVERSION/goverun-cli-VERSION.tgz
-          goverun init tasks
+          npx goverun@VERSION demo
           ```
 
-          To deploy an existing HTTP server, run `goverun deploy` in the directory containing its Dockerfile.
+          To deploy your own app, install the CLI with `npm install -g goverun@VERSION`. For an existing PostgreSQL app, review the supported schemas and bind each transaction to the request identity before deploying. Schema inspection leaves development data in place.
 
-          [Getting started](https://github.com/RootCX/goverun/tree/vVERSION#getting-started) · [Kubernetes](https://github.com/RootCX/goverun/blob/vVERSION/deploy/onprem/README.md)
+          [Deploy your app](https://github.com/RootCX/goverun/tree/vVERSION#deploy-your-app) · [Connect your ORM](https://github.com/RootCX/goverun/tree/vVERSION#connect-your-orm) · [Kubernetes](https://github.com/RootCX/goverun/blob/vVERSION/deploy/onprem/README.md)
 
           The CLI bundles all three Helm charts. `images.json` pins the Linux AMD64 and ARM64 images by digest. Verify the downloads with `sha256sum -c SHA256SUMS`.
           END

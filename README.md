@@ -10,11 +10,8 @@ Goverun is a self-hosted application server for internal apps and AI agents. Man
 
 Try Goverun with a working expense app. You’ll need Node.js 22+ and Docker with Compose 2.33.1+.
 
-Use the CLI archive from the same release as the server. The examples below target 0.2.0. The 0.1.0 CLI predates the Playground and ORM commands.
-
 ```sh
-npm install -g ./goverun-cli-0.2.0.tgz
-goverun demo
+npx goverun@0.2.0 demo
 ```
 
 The **Playground** opens in your browser. You’re the demo operator. Switch between local test accounts, change permissions and inspect requests and database writes.
@@ -25,19 +22,20 @@ The **Playground** opens in your browser. You’re the demo operator. Switch bet
 
 The [demo](./playground) runs Next.js, Goverun and PostgreSQL in a separate Docker project. The agent calls a real Core tool with a fixed instruction. No AI provider or API key is required. Use sample data only. Anyone with the private local link can control the demo accounts.
 
-Use `goverun demo --no-open` to print the link without opening a browser. Pause with `goverun demo stop` and resume with `goverun demo`. Run `goverun demo reset` to erase the playground data.
+Add `--no-open` to print the link without opening a browser. Run `npx goverun@0.2.0 demo stop` to pause the Playground. Repeat the first command to resume, or run `npx goverun@0.2.0 demo reset` to erase its data.
 
 ### Deploy your app
 
-From your project directory, start the local server. You’ll need Bash, OpenSSL and free ports `9100` and `9101`.
+Install the CLI and start the local server. You’ll need Bash, OpenSSL and free ports `9100` and `9101`.
 
 ```sh
+npm install -g goverun@0.2.0
 goverun up
 ```
 
 Your Dockerfile should start an HTTP server on `0.0.0.0:8080`. Keep credentials out of the build context with a `.dockerignore`.
 
-**Using PostgreSQL?** [Connect your ORM](#connect-your-orm) first. For an HTTP-only app, run this from your project directory.
+**Using PostgreSQL?** [Connect your ORM](#connect-your-orm) first. For an HTTP-only app, run the following command from your project directory.
 
 ```sh
 goverun deploy
@@ -91,9 +89,9 @@ with Session(engine) as db, db.begin():
 goverun deploy
 ```
 
-Run `goverun audit claims` to see the schema revision and committed changes. For Kubernetes, [submit a revision for approval](./deploy/onprem/README.md#review-an-orm-deployment).
+Run `goverun audit <app-id>` with your app ID to see the schema revision and committed changes. For Kubernetes, [submit a revision for approval](./deploy/onprem/README.md#review-an-orm-deployment).
 
-Every deployment reads the catalog again. The CLI sends selected table definitions and access rules to Core. Schema inspection sends no rows, credentials or migration scripts. Keep sensitive files out of the Docker build context. Keep `governance.json` in version control. Existing projects using `manifest.json` keep their current deployment path.
+Every deployment reads the catalog again. The CLI sends selected table definitions and access rules to Core. Schema inspection sends no rows, credentials or migration scripts. Keep sensitive files out of the Docker build context. Keep `governance.json` in version control.
 
 <details>
 <summary>Supported PostgreSQL schemas and changes</summary>
@@ -123,7 +121,7 @@ This creates a [Next.js task list](./next) in `tasks/` and deploys it locally. O
 
 ## Permissions and audit logs
 
-Change permissions on a running app without redeploying it.
+Use the [task list](#create-a-new-app) to change permissions without redeploying the app.
 
 | Command | Result |
 | --- | --- |
@@ -170,7 +168,7 @@ Deploy apps you trust to handle the data they receive. Users share the same appl
 
 ## Contributing
 
-Run the browser and isolation tests from a fresh checkout with Node.js 22 and Docker. The suite deploys two apps and exercises four permission profiles across 200 test users.
+Run the browser and isolation tests from a fresh checkout with Node.js 22+, Docker Compose 2.33.1+ and free ports 9100 and 9101. The suite deploys two apps and exercises four permission profiles across 200 test users.
 
 ```sh
 npm ci --prefix tests/web --ignore-scripts
