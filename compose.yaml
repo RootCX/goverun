@@ -53,8 +53,8 @@ services:
         condition: service_healthy
     entrypoint: ["/opt/rootcx/resources/bun", "/operator.ts"]
     volumes:
-      - ./docker/operator.ts:/operator.ts:ro
-      - ./docker/web.ts:/web.ts:ro
+      - ${GOVERUN_MOUNTS:-.}/docker/operator.ts:/operator.ts:ro
+      - ${GOVERUN_MOUNTS:-.}/docker/web.ts:/web.ts:ro
     environment:
       LOCAL_DATABASE_URL: *db
     networks: [default, database]

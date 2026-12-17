@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process'
 import { homedir, tmpdir } from 'node:os'
 import { initPolicy, policy, snapshot } from './schema.mjs'
 import { linkCandidate, linkSource, localSource } from './source.mjs'
+import { mounts } from './mounts.mjs'
 import { remote } from './remote.mjs'
 
 const root = dirname(fileURLToPath(import.meta.url))
@@ -100,7 +101,10 @@ async function main([command, ...args]) {
     COMPOSE_PROJECT_NAME: bundled ? process.env.GOVERUN_PROJECT || 'goverun-local' : process.env.COMPOSE_PROJECT_NAME,
     GOVERUN_SQL_IMAGE: bundled ? read(join(runtime, 'images.json')).sql : undefined,
   }
-  const invoke = (...cmd) => run('bash', [join(runtime, 'goverun'), ...cmd], env)
+  const invoke = (...cmd) => {
+    if (bundled && cmd[0] !== 'create') env.GOVERUN_MOUNTS ??= mounts(runtime, local)
+    run('bash', [join(runtime, 'goverun'), ...cmd], env)
+  }
   if (['init', 'create', 'deploy'].includes(command)) {
     if (positionals.length > 1) throw new Error('Provide one directory.')
     const project = resolve(positionals[0] ?? (command === 'deploy' ? '.' : 'tasks'))

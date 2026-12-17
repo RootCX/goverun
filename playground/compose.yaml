@@ -5,7 +5,7 @@ services:
     environment:
       ROOTCX_ASSISTANT_DIR: /finance
     volumes:
-      - ./playground/agent:/finance:ro
+      - ${GOVERUN_MOUNTS:-.}/playground/agent:/finance:ro
       - core-data:/data
     networks:
       expenses: {}
@@ -19,7 +19,7 @@ services:
     ports:
       - "127.0.0.1::8080"
     volumes:
-      - ./playground:/playground:ro
+      - ${GOVERUN_MOUNTS:-.}/playground:/playground:ro
     networks: [assets]
     depends_on:
       web-expenses:

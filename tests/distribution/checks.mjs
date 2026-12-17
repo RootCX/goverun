@@ -206,3 +206,29 @@ test('the quickstart and all three source charts match the CLI release', () => {
     assert.ok(lines.includes('version: ' + version), dir)
   }
 })
+
+test('private npm installs expose only public runtime files to non-root Compose services', async t => {
+  const { mounts } = await import('../../cli/mounts.mjs')
+  const root = mkdtempSync(join(tmpdir(), 'goverun-mounts-'))
+  t.after(() => rmSync(root, {recursive:true,force:true}))
+  const home = join(root, 'state')
+  const source = fileURLToPath(new URL('../..', import.meta.url))
+  const previous = process.umask(0o077)
+  try {
+    const dir = mounts(source, home)
+    assert.equal(mounts(source, home), dir)
+    const mode = path => statSync(path).mode & 0o777
+    assert.equal(mode(home), 0o700)
+    assert.equal(mode(dir), 0o700)
+    assert.deepEqual(readdirSync(dir).sort(), ['docker', 'playground'])
+    assert.deepEqual(readdirSync(join(dir,'playground')).sort(), ['agent','core.ts','expenses','server.ts'])
+    for (const name of ['playground', 'playground/agent', 'playground/expenses'])
+      assert.equal(mode(join(dir,name)), 0o755)
+    for (const name of ['docker/operator.ts', 'docker/web.ts', 'playground/agent/index.ts', 'playground/agent/agent.json', 'playground/expenses/manifest.json', 'playground/core.ts', 'playground/server.ts']) {
+      assert.equal(mode(join(dir,name)), 0o444)
+      assert.deepEqual(readFileSync(join(dir,name)), readFileSync(join(source,name)))
+    }
+  } finally {
+    process.umask(previous)
+  }
+})

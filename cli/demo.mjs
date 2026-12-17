@@ -1,3 +1,4 @@
+import { mounts } from './mounts.mjs'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHmac, randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -36,6 +37,7 @@ export function demo(args) {
   const project = 'goverun-demo-' + derive('project').slice(0, 16)
   const env = {
     ...process.env,
+    GOVERUN_MOUNTS: mounts(runtime, home),
     COMPOSE_DISABLE_ENV_FILE: '1',
     PLAY_SQL_PASSWORD: derive('database'),
     PLAY_KEY: derive('browser'),

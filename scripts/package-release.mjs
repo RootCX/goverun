@@ -34,7 +34,7 @@ function copyFiles(source, target, files) {
 const save = (path, data) => writeFileSync(join(dist, path), data)
 try {
   mkdirSync(join(dist,'runtime/docker'), { recursive: true })
-  for (const file of ['package.json','bin.mjs','remote.mjs','schema.mjs','source.mjs','demo.mjs']) copy('cli/'+file, join(dist,file))
+  for (const file of ['package.json','bin.mjs','remote.mjs','schema.mjs','source.mjs','demo.mjs','mounts.mjs']) copy('cli/'+file, join(dist,file))
   copyFiles('skills/goverun', join(dist,'skills/goverun'), ['SKILL.md', 'agents/openai.yaml'])
   copy('NOTICE',join(dist,'NOTICE'))
   copy('LICENSE.md',join(dist,'LICENSE.md'))
