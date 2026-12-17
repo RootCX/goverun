@@ -8,17 +8,31 @@ Goverun is a self-hosted application server for internal apps and AI agents. Man
 
 ## Getting Started
 
-You’ll need Node.js 22+, Docker Compose 2.33.1+, Bash and OpenSSL.
+Try Goverun with a working expense app. You’ll need Node.js 22+ and Docker with Compose 2.33.1+.
+
+```sh
+npx goverun demo
+```
+
+The **Playground** opens in your browser. You’re the demo operator. Switch between local test accounts, change permissions and inspect requests and database writes.
+
+1. Submit Léa’s train ticket. Switch to Paul and try to submit his taxi receipt.
+2. Give Paul the **Editor** role and retry. Compare the same SQL query under both accounts.
+3. Ask the Finance Agent to approve the taxi, first as Paul, then as his manager, Sarah. Change the agent’s permissions and check the audit trail.
+
+The [demo](./playground) runs Next.js, Goverun and PostgreSQL in a separate Docker project. The agent calls a real Core tool with a fixed instruction. No AI provider or API key is required. Use sample data only. Anyone with the private local link can control the demo accounts.
+
+Use `npx goverun demo --no-open` to print the link without opening a browser. Pause with `npx goverun demo stop` and resume with `npx goverun demo`. Run `npx goverun demo reset` to erase the playground data.
 
 ### Create a new app
+
+For your own apps, you’ll also need Bash, OpenSSL and free ports `9100` and `9101`.
 
 ```sh
 npx goverun init tasks
 ```
 
-Goverun starts the server, creates a [Next.js app](./next) in `tasks/` and deploys it locally. Open the link in your terminal and add a task.
-
-Run `npx goverun access tasks viewer` and try adding another task. You’ll see **Permission denied**. Run `npx goverun audit tasks` to see the requests and your first write.
+This creates a [Next.js task list](./next) in `tasks/` and deploys it locally. Open the sign-in link in the terminal to use the test account `dev@tasks.test`. Choose a different directory name to give your app a different ID.
 
 ### Deploy an existing app
 

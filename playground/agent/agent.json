@@ -1,0 +1,5 @@
+{
+  "name": "Finance Agent",
+  "memory": { "enabled": true },
+  "supervision": { "mode": "autonomous" }
+}

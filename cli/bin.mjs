@@ -12,6 +12,7 @@ const read = file => JSON.parse(readFileSync(file, 'utf8'))
 const { version } = read(join(root, 'package.json'))
 const help = `Goverun ${version}
 
+  goverun demo [stop|reset] [--no-open]  Explore permissions in an isolated local app
   goverun init [name]                   Create and run a local app
   goverun create [name]                 Create a project without starting Docker
   goverun deploy [directory]            Deploy a Dockerfile from this directory
@@ -42,6 +43,7 @@ function appId(name) {
 async function main([command, ...args]) {
   if (!command || ['-h', '--help', 'help'].includes(command)) return console.log(help)
   if (['--version', '-v'].includes(command)) return console.log(version)
+  if (command === 'demo') return (await import('./demo.mjs')).demo(args)
   if (command === 'operator') {
     const script = ['bootstrap', 'recover'].includes(args[0]) ? args.shift().replace(/^recover$/, 'recovery') : 'onprem'
     return run('python3', ['-B', join(root, 'operator', script + '.py'), ...args])
