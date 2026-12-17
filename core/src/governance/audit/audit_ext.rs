@@ -199,7 +199,7 @@ impl RuntimeExtension for AuditExtension {
     }
 
     /// A derived entity is recomputed from audited sources: auditing it would
-    /// record the rebuild of an index, one JSON row per indexed row (ADR 0012).
+    /// record the rebuild of an index, one JSON row per indexed row.
     async fn on_derived_table(&self, pool: &PgPool, schema: &str, table: &str) -> Result<(), RuntimeError> {
         let sql =
             format!("SELECT rootcx_system.disable_tracking('{}.{}'::regclass)", quote_ident(schema), quote_ident(table));

@@ -1,7 +1,7 @@
 mod harness;
 use harness::TestRuntime;
 use reqwest::{Method, StatusCode};
-use serde_json::{Value, json};
+use serde_json::json;
 
 async fn setup_integration(rt: &TestRuntime) {
     rt.install_manifest(&json!({

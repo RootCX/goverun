@@ -631,7 +631,7 @@ async fn try_complete_link(
     .execute(&mut *tx).await.ok()?;
     tx.commit().await.ok()?;
 
-    // Phase 6b: linking grants a standing 'channel' delegation to the active
+    // Linking grants a standing 'channel' delegation to the active
     // app's agent. The deterministic trigger_ref enables revoke_by_trigger on unlink.
     {
         let (app_id, _) = resolve_session(pool, channel_id, chat_id, false).await.ok()?;

@@ -149,14 +149,14 @@ mod tests {
     #[test]
     fn workspace_url_requires_http_without_embedded_credentials() {
         for (input, valid) in [
-            ("https://kova.rootcx.com", true),
+            ("https://tenant.example.org", true),
             ("http://localhost:9100", true),
             ("", false),
             ("/app/projects", false),
             ("not a URL", false),
             ("javascript:alert(1)", false),
             ("file:///tmp/core", false),
-            ("https://user:secret@kova.rootcx.com", false),
+            ("https://user:secret@tenant.example.org", false),
         ] {
             assert_eq!(validate_workspace_url(input).is_ok(), valid, "{input:?}");
         }

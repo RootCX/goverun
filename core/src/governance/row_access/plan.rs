@@ -56,7 +56,7 @@ pub(super) const RLS_POLICIES: [(&str, &str, &str, &[&str]); 4] = [
 /// which is what makes a replay at boot safe.
 ///
 /// `guard` names the entity whose permission keys guard the table: the table
-/// itself, or for a derived entity the entity it is computed from (ADR 0012), so
+/// itself, or for a derived entity the entity it is computed from, so
 /// that reading an index takes exactly the right to read what it indexes.
 pub(crate) fn table_rls(
     schema: &str,
@@ -448,7 +448,7 @@ mod tests {
 
     /// A derived table is guarded by the keys of the entity it is computed from:
     /// reading an index takes the right to read what it indexes, and no key of
-    /// its own gates anything (ADR 0012).
+    /// its own gates anything.
     #[test]
     fn a_derived_table_is_guarded_by_its_source_keys() {
         let plan = table_rls("shop", "article_word", "article", &facts(&["word", "article_id"], None), None, &[], false).unwrap();

@@ -37,7 +37,7 @@ pub async fn bootstrap(pool: &PgPool) -> Result<(), RuntimeError> {
     ).execute(pool).await.map_err(err)?;
 
     // Widen the CHECK explicitly (CREATE TABLE IF NOT EXISTS skips it on old DBs):
-    // admit 'channel' (Phase 6b) and 'act_as' (service accounts).
+    // admit 'channel' and 'act_as' (service accounts).
     sqlx::query(&format!(
         "ALTER TABLE rootcx_system.delegations DROP CONSTRAINT IF EXISTS delegations_trigger_type_check, \
          ADD CONSTRAINT delegations_trigger_type_check \

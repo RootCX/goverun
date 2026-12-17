@@ -1,4 +1,4 @@
-//! Governed declarative rules (ADR 0010).
+//! Governed declarative rules.
 //!
 //! Apps declare database rules — checks, partial-index predicates, index
 //! expressions and field shorthands — in a closed language that this module

@@ -7,7 +7,7 @@ use serde_json::Value as JsonValue;
 use super::ast::{BinOp, Expr, Func};
 use super::typing::{Checker, Ty};
 
-/// Kova's email rule: something, `@`, something, a dot, something; no spaces.
+/// Require a local part and a dotted domain without whitespace.
 pub(crate) const EMAIL_PATTERN: &str = r"^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$";
 const JSON_TYPES: &[&str] = &["object", "array", "string", "number", "boolean", "null"];
 

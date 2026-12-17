@@ -373,11 +373,11 @@ async fn rejected_uploads_leave_no_rows_or_large_objects() {
 #[tokio::test]
 async fn resumable_upload_state_machine_preserves_committed_bytes() {
     let rt = TestRuntime::boot().await;
-    rt.install("kova_erp", "catalog_items").await;
+    rt.install("demo_erp", "catalog_items").await;
     let expected = b"large catalog payload";
     let response = rt
         .client
-        .post(rt.url("/api/v1/apps/kova_erp/storage/uploads"))
+        .post(rt.url("/api/v1/apps/demo_erp/storage/uploads"))
         .bearer_auth(&rt.token)
         .json(&json!({
             "name": "catalog.xlsx",
@@ -390,7 +390,7 @@ async fn resumable_upload_state_machine_preserves_committed_bytes() {
     assert_eq!(response.status(), 201);
     let created: Value = response.json().await.unwrap();
     let upload_id = created["id"].as_str().unwrap();
-    let upload_url = format!("/api/v1/apps/kova_erp/storage/uploads/{upload_id}");
+    let upload_url = format!("/api/v1/apps/demo_erp/storage/uploads/{upload_id}");
 
     let first = rt
         .client
@@ -500,7 +500,7 @@ async fn resumable_upload_state_machine_preserves_committed_bytes() {
     let file_id = completed["file_id"].as_str().unwrap();
     let downloaded = rt
         .client
-        .get(rt.url(&format!("/api/v1/apps/kova_erp/storage/{file_id}")))
+        .get(rt.url(&format!("/api/v1/apps/demo_erp/storage/{file_id}")))
         .bearer_auth(&rt.token)
         .send()
         .await
@@ -514,7 +514,7 @@ async fn resumable_upload_state_machine_preserves_committed_bytes() {
 #[tokio::test]
 async fn resumable_upload_creation_is_idempotent_by_client_id() {
     let rt = TestRuntime::boot().await;
-    rt.install("kova_erp", "catalog_items").await;
+    rt.install("demo_erp", "catalog_items").await;
     let upload_id = uuid::Uuid::new_v4();
     let request = json!({
         "upload_id": upload_id,
@@ -525,7 +525,7 @@ async fn resumable_upload_creation_is_idempotent_by_client_id() {
 
     let create = || {
         rt.client
-            .post(rt.url("/api/v1/apps/kova_erp/storage/uploads"))
+            .post(rt.url("/api/v1/apps/demo_erp/storage/uploads"))
             .bearer_auth(&rt.token)
             .json(&request)
             .send()
@@ -551,7 +551,7 @@ async fn resumable_upload_creation_is_idempotent_by_client_id() {
 
     let conflict = rt
         .client
-        .post(rt.url("/api/v1/apps/kova_erp/storage/uploads"))
+        .post(rt.url("/api/v1/apps/demo_erp/storage/uploads"))
         .bearer_auth(&rt.token)
         .json(&json!({
             "upload_id": upload_id,
@@ -569,10 +569,10 @@ async fn resumable_upload_creation_is_idempotent_by_client_id() {
 #[tokio::test]
 async fn cancelling_resumable_upload_unlinks_its_large_object() {
     let rt = TestRuntime::boot().await;
-    rt.install("kova_erp", "catalog_items").await;
+    rt.install("demo_erp", "catalog_items").await;
     let response = rt
         .client
-        .post(rt.url("/api/v1/apps/kova_erp/storage/uploads"))
+        .post(rt.url("/api/v1/apps/demo_erp/storage/uploads"))
         .bearer_auth(&rt.token)
         .json(&json!({"name": "cancel.xlsx", "size": 10}))
         .send()
@@ -591,7 +591,7 @@ async fn cancelling_resumable_upload_unlinks_its_large_object() {
     let response = rt
         .client
         .delete(rt.url(&format!(
-            "/api/v1/apps/kova_erp/storage/uploads/{upload_id}"
+            "/api/v1/apps/demo_erp/storage/uploads/{upload_id}"
         )))
         .bearer_auth(&rt.token)
         .send()

@@ -1,4 +1,4 @@
-//! Governed declarative rules (ADR 0010) against a real Core and PostgreSQL:
+//! Governed declarative rules against a real Core and PostgreSQL:
 //! legacy adoption without rebuilds, gap-free replacement under concurrent
 //! writers, preflight that changes nothing, leftover cleanup and error mapping.
 
@@ -369,35 +369,24 @@ fn legacy_index_sql(schema: &str, table: &str, index: &Value) -> String {
     sql
 }
 
-/// A real application's manifest, kept out of the repository
-/// (`core/tests/fixtures/private/corpus_manifest.json`). Its constraints and
-/// indexes are recreated exactly as an older Core built them from raw SQL; the
-/// new Core must adopt every one without rebuilding any.
+/// Adopt a mix of legacy checks, enum constraints and indexes in one install.
 #[tokio::test]
-async fn private_corpus_adopts_every_rule_without_rebuilding() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/private/corpus_manifest.json");
-    let Ok(raw) = std::fs::read_to_string(path) else { return };
-    let original: Value = serde_json::from_str(&raw).unwrap();
-    let app = original["appId"].as_str().unwrap().to_string();
-    // The two edits the authors need: trigram indexes, no misspelled keys.
+async fn mixed_legacy_rules_are_adopted_without_rebuilding() {
+    let app = "rules_mixed";
+    let mut original = lines(
+        app,
+        json!([{"name": "ck_lines_qty", "expr": "qty > 0 AND scale(qty) <= 2"}]),
+        json!([
+            {"name": "uq_lines_ref", "columns": ["ref"], "unique": true, "where": "status <> 'closed'"},
+            {"name": "ix_lines_ref_trgm", "using": "gin", "columns": [{"column": "ref", "ops": "rootcx_ext.gin_trgm_ops"}]}
+        ]),
+    );
+    original["dataContract"][0]["fields"].as_array_mut().unwrap().push(
+        json!({"name": "labels", "type": "[text]", "enum_values": ["travel", "meals"]}),
+    );
     let mut declared = original.clone();
-    for entity in declared["dataContract"].as_array_mut().unwrap() {
-        for field in entity["fields"].as_array_mut().unwrap() {
-            field.as_object_mut().unwrap().remove("onDelete");
-        }
-        for index in entity.get_mut("indexes").and_then(|i| i.as_array_mut()).into_iter().flatten() {
-            let trigram = index["columns"].as_array().unwrap().iter()
-                .any(|c| c["ops"].as_str().is_some_and(|o| o.ends_with("gin_trgm_ops")));
-            if trigram {
-                let names: Vec<Value> = index["columns"].as_array().unwrap().iter().map(|c| c["column"].clone()).collect();
-                index["columns"] = json!(names);
-                index["using"] = json!("trigram");
-            }
-        }
-    }
-    for key in ["crons", "actions"] {
-        declared.as_object_mut().unwrap().remove(key);
-    }
+    declared["dataContract"][0]["indexes"][1] =
+        json!({"name": "ix_lines_ref_trgm", "using": "trigram", "columns": ["ref"]});
 
     let rt = TestRuntime::boot().await;
     rt.install_manifest(&declared).await;
@@ -407,7 +396,7 @@ async fn private_corpus_adopts_every_rule_without_rebuilding() {
     let mut legacy = Vec::new();
     for entity in original["dataContract"].as_array().unwrap() {
         let table = entity["entityName"].as_str().unwrap();
-        let fq = format!("{}.{}", quote(&app), quote(table));
+        let fq = format!("{}.{}", quote(app), quote(table));
         for check in entity["checks"].as_array().into_iter().flatten() {
             let (name, expr) = (check["name"].as_str().unwrap(), check["expr"].as_str().unwrap());
             legacy.push(format!("ALTER TABLE {fq} DROP CONSTRAINT {}", quote(name)));
@@ -433,9 +422,9 @@ async fn private_corpus_adopts_every_rule_without_rebuilding() {
                     *ops = json!(format!("{}.gin_trgm_ops", quote(&trigram)));
                 }
             }
-            legacy.push(format!("DROP INDEX {}.{}", quote(&app), quote(name)));
-            legacy.push(legacy_index_sql(&app, table, &raw));
-            legacy.push(format!("COMMENT ON INDEX {}.{} IS 'rootcx:idx:{}'", quote(&app), quote(name), legacy_index_tag(index)));
+            legacy.push(format!("DROP INDEX {}.{}", quote(app), quote(name)));
+            legacy.push(legacy_index_sql(app, table, &raw));
+            legacy.push(format!("COMMENT ON INDEX {}.{} IS 'rootcx:idx:{}'", quote(app), quote(name), legacy_index_tag(index)));
         }
     }
     let mut tx = rt.pool().begin().await.unwrap();
@@ -444,7 +433,7 @@ async fn private_corpus_adopts_every_rule_without_rebuilding() {
     }
     tx.commit().await.unwrap();
     sqlx::query("UPDATE rootcx_system.apps SET manifest = $2 WHERE id = $1")
-        .bind(&app).bind(&original).execute(rt.pool()).await.unwrap();
+        .bind(app).bind(&original).execute(rt.pool()).await.unwrap();
 
     let objects = "SELECT kind, name, oid::bigint, comment FROM (
           SELECT 'check' kind, con.conname::text name, con.oid, obj_description(con.oid, 'pg_constraint') comment
@@ -453,11 +442,11 @@ async fn private_corpus_adopts_every_rule_without_rebuilding() {
           SELECT 'index', c.relname::text, c.oid, obj_description(c.oid, 'pg_class')
           FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relkind = 'i'
         ) o WHERE comment LIKE 'rootcx:%' ORDER BY kind, name";
-    let before: Vec<(String, String, i64, String)> = sqlx::query_as(objects).bind(&app).fetch_all(rt.pool()).await.unwrap();
+    let before: Vec<(String, String, i64, String)> = sqlx::query_as(objects).bind(app).fetch_all(rt.pool()).await.unwrap();
     assert!(before.iter().all(|(_, _, _, c)| !c.contains(":r1-")), "every rule starts with a legacy tag");
 
     rt.install_manifest(&declared).await;
-    let after: Vec<(String, String, i64, String)> = sqlx::query_as(objects).bind(&app).fetch_all(rt.pool()).await.unwrap();
+    let after: Vec<(String, String, i64, String)> = sqlx::query_as(objects).bind(app).fetch_all(rt.pool()).await.unwrap();
     let rebuilt: Vec<&String> = before.iter().zip(&after)
         .filter(|((k1, n1, o1, _), (k2, n2, o2, _))| (k1, n1, o1) != (k2, n2, o2))
         .map(|((_, name, _, _), _)| name).collect();

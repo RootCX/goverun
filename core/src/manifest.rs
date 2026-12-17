@@ -275,7 +275,7 @@ pub(crate) fn generate_create_table(app_id: &str, entity: &EntityContract, pk_ty
     let mut columns: Vec<String> = Vec::new();
 
     // A derived entity is rebuilt by its app and never reached by id: it gets
-    // exactly the columns it declares (ADR 0012).
+    // exactly the columns it declares.
     let has_id = entity.is_derived() || entity.fields.iter().any(|f| f.name == "id");
     if !has_id {
         columns.push("\"id\" UUID PRIMARY KEY DEFAULT gen_random_uuid()".to_string());
@@ -429,7 +429,7 @@ async fn load_entity(
 /// The entity as every path other than its app's worker SQL reaches it: the CRUD
 /// routes, the worker's collection API, the agent data tools, publications and
 /// cross-app operations all resolve it here. A derived entity is internal to its
-/// app (ADR 0012), so it is refused once, here, rather than at each of them.
+/// app, so it is refused once, here, rather than at each of them.
 async fn load_reachable_entity(
     pool: &PgPool,
     app_id: &str,
@@ -547,7 +547,7 @@ async fn drop_orphaned_identity_indexes(
 // ── Cross-app reference DSL ─────────────────────────────────────────
 // "accounts"      → Local  (same app)
 // "core:users"    → Core   (rootcx_system)
-// "crm:contacts"  → App    (cross-app, Phase 2)
+// "crm:contacts"  → App    (cross-app)
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RefTarget {
@@ -766,8 +766,8 @@ pub fn validate_manifest(manifest: &AppManifest) -> Result<(), RuntimeError> {
     crate::governance::row_access::validate_sql_declarations(manifest)
 }
 
-/// A derived entity is a table internal to its app, rebuilt by its worker
-/// (ADR 0012). Everything that would reach its rows from outside that worker, or
+/// A derived entity is a table internal to its app, rebuilt by its worker.
+/// Everything that would reach its rows from outside that worker, or
 /// that assumes the system columns it does not have, is refused at install rather
 /// than failing later on a missing `id`.
 fn validate_derived_entities(manifest: &AppManifest) -> Result<(), RuntimeError> {
@@ -1646,17 +1646,17 @@ mod tests {
     }
 
     /// A derived table carries exactly what it declares: no `id`, no timestamps,
-    /// because nothing reaches its rows by id and nothing edits them (ADR 0012).
+    /// because nothing reaches its rows by id and nothing edits them.
     #[test]
     fn a_derived_table_has_only_its_declared_columns() {
         let postings = derived("word_posting", vec![field("word_no", "number"), field("doc_no", "number")]);
-        let ddl = generate_create_table("kova", &postings, &build_pk_type_map(std::slice::from_ref(&postings)));
+        let ddl = generate_create_table("ledger", &postings, &build_pk_type_map(std::slice::from_ref(&postings)));
         assert!(ddl.contains("\"word_no\" DOUBLE PRECISION") && ddl.contains("\"doc_no\" DOUBLE PRECISION"), "{ddl}");
         for system in ["\"id\"", "\"created_at\"", "\"updated_at\""] {
             assert!(!ddl.contains(system), "a derived table must not get {system}: {ddl}");
         }
         let ordinary = entity("notes", vec![field("body", "text")]);
-        let ddl = generate_create_table("kova", &ordinary, &build_pk_type_map(std::slice::from_ref(&ordinary)));
+        let ddl = generate_create_table("ledger", &ordinary, &build_pk_type_map(std::slice::from_ref(&ordinary)));
         assert!(ddl.contains("\"id\" UUID PRIMARY KEY") && ddl.contains("\"updated_at\""), "{ddl}");
     }
 

@@ -1,4 +1,4 @@
-//! Admit app rule declarations before privileged schema DDL (ADR 0010).
+//! Admit app rule declarations before privileged schema DDL.
 //!
 //! Checks, index predicates and index expressions are programs in the governed
 //! rule language, which `crate::rules` parses, type-checks and compiles; no app

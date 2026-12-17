@@ -321,7 +321,7 @@ pub enum InboundMessage {
         #[serde(default)]
         data: JsonValue,
     },
-    /// App SQL forwarded to the core (Phase 2 SQL proxy). The core executes it
+    /// App SQL forwarded to the core. The core executes it
     /// inside a transaction under `rootcx_app_executor`. Identity is NOT carried
     /// on the message: the core uses the worker's fixed identity (`WorkerConfig.
     /// identity`, bound at spawn), so a malicious worker cannot select another

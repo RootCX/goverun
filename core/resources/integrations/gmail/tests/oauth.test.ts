@@ -28,8 +28,8 @@ describe("oauth2ClientFor cache isolation", () => {
 
 describe("parseIdTokenEmail", () => {
   const cases: Array<[string, string | undefined, string | null]> = [
-    ["valid email", fakeIdToken({ email: "sandro@getrootcx.com" }), "sandro@getrootcx.com"],
-    ["uppercased email", fakeIdToken({ email: "Sandro@RootCX.com" }), "sandro@rootcx.com"],
+    ["valid email", fakeIdToken({ email: "lee@example.org" }), "lee@example.org"],
+    ["uppercased email", fakeIdToken({ email: "Lee@Example.ORG" }), "lee@example.org"],
     ["no email field in payload", fakeIdToken({ sub: "789" }), null],
     ["undefined input", undefined, null],
     ["empty string", "", null],

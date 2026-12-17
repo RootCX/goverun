@@ -359,9 +359,8 @@ pub async fn sync_schema(
 
 // ── Legacy rule identity ─────────────────────────────────────────────
 //
-// Declarative checks and indexes are compiled and reconciled by `crate::rules`
-// (ADR 0010). What stays here is how older Cores named and tagged indexes, so
-// objects they created can be recognized and adopted.
+// Declarative checks and indexes are compiled and reconciled by `crate::rules`.
+// Keep the old naming and tagging scheme to recognize and adopt existing indexes.
 
 /// Stable hash of an index's DEFINITION (not its name): columns + per-column
 /// sort/nulls/ops/expr, unique, method, partial predicate, storage params.

@@ -973,7 +973,7 @@ impl ActionCaller for AppActionCallImpl {
         &self, app_id: &str, action_id: &str, input: JsonValue, user_id: uuid::Uuid,
         _caller_app_id: &str, effective_perms: Option<Vec<String>>,
     ) -> Result<JsonValue, String> {
-        // Phase 6a: the agent's effective authority (intersection grant∩human)
+        // The agent's effective authority (intersection grant∩human)
         // rides along on the caller so the target re-poses it as the RLS GUC.
         // No token: the worker never replays a JWT.
         let caller = Some(RpcCaller {

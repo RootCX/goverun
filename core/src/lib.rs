@@ -150,7 +150,7 @@ impl Runtime {
             .await
             .map_err(RuntimeError::Database)?;
 
-        // Phase 0d: env_clear() on spawn + setuid(1001) already prevent workers
+        // env_clear() on spawn + setuid(1001) already prevent workers
         // from reading core secrets. remove_var was here as belt-and-suspenders
         // but is UB in edition 2024 (not thread-safe with tokio running).
 

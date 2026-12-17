@@ -45,8 +45,7 @@ fn refusal(expr: &str) -> String {
     }
 }
 
-/// Emitted SQL for representative rules, including every construct Kova uses
-/// and every precedence level.
+/// Emitted SQL for representative rules, covering every precedence level.
 pub(super) const GOLDENS: &[(&str, &str)] = &[
     ("qty > 0 AND scale(qty) <= 2", r#"(("qty" > 0) AND (pg_catalog.scale("qty") <= 2))"#),
     ("NOT flag = true", r#"(NOT ("flag" = TRUE))"#),
@@ -167,7 +166,7 @@ fn adversarial_corpus_is_refused() {
         ("ctid IS NULL".into(), "unknown field 'ctid'"),
         ("xmin IS NULL".into(), "unknown field 'xmin'"),
         ("tableoid IS NULL".into(), "unknown field 'tableoid'"),
-        ("kova_erp.f(name) IS NULL".into(), "qualified names"),
+        ("demo_erp.f(name) IS NULL".into(), "qualified names"),
         ("pg_catalog.length(name) > 0".into(), "qualified names"),
         ("name = E'a'".into(), "prefixed string"),
         ("name = U&'a'".into(), "lowercase"),
@@ -265,7 +264,7 @@ fn indexes_compile_predicates_expressions_and_trigram() {
 #[test]
 fn raw_index_sql_stays_refused() {
     for (index, fragment) in [
-        (json!({"columns": [{"column": "name", "ops": "kova_erp.gin_trgm_ops"}], "using": "gin"}), "\"using\": \"trigram\""),
+        (json!({"columns": [{"column": "name", "ops": "demo_erp.gin_trgm_ops"}], "using": "gin"}), "\"using\": \"trigram\""),
         (json!({"columns": ["name"], "with": {"fillfactor": "70"}}), "storage parameters"),
         (json!({"columns": ["name"], "where": "true) WITH (fillfactor=10"}), "unexpected"),
         (json!({"columns": [{"expr": "pg_read_file(name)"}]}), "not allowed"),

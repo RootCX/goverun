@@ -490,13 +490,7 @@ fn worker_has_no_work_in_flight(
 
 /// May a message against an already-open transaction proceed? It must quote the
 /// invocation that opened the transaction, and that invocation must still be live.
-///
-/// ADR 0002 point 6 requires this continuity of every transaction message. It was
-/// hand-written at three arms instead, and `SqlRollback` checked only the first half
-/// — so a rollback was accepted under a dead invocation while an exec or a commit
-/// was not. Naming `echoes_invocation` did not prevent that divergence, because a
-/// name is not a choke point. One function is: the three arms now share the whole
-/// rule rather than each remembering both halves of it.
+/// Exec, commit and rollback all use this check.
 fn tx_message_admitted(
     invocation: &crate::governance::enforcement::InvocationContext,
     worker_protocol: u32,
@@ -2010,7 +2004,7 @@ async fn spawn_worker(
     info!(app_id = %config.app_id, bin = %bin.display(), entry = %config.entry_point.display(), "spawning worker");
 
     let mut cmd = Command::new(bin);
-    // Phase 0a: empty the environment, then add back ONLY the strict allow-list
+    // Empty the environment, then add back ONLY the strict allow-list
     // (`sandbox_env`). The worker must never inherit DATABASE_URL /
     // ROOTCX_JWT_SECRET / etc — the sandbox's central claim, asserted executably
     // by the governance contract suite (Category 4).
@@ -2711,12 +2705,7 @@ mod tests {
         assert_eq!(capability_context(&bare, 4, &live, None).unwrap(), bare);
     }
 
-    /// ADR 0002 point 6 asks that every transaction message still belong to the live
-    /// invocation that opened it. Three arms hand-wrote that, and `SqlRollback`
-    /// checked only that the ids matched, never that the invocation was still alive
-    /// — so a rollback went through under a dead invocation where an exec or a commit
-    /// was refused. Both halves are asserted here, because dropping either one
-    /// reproduces a shipped divergence.
+    /// Rollback must reject a stale invocation even if the transaction ID matches.
     #[test]
     fn a_transaction_message_needs_a_matching_and_live_invocation() {
         use crate::governance::enforcement::InvocationContext;

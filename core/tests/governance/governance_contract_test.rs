@@ -453,7 +453,7 @@ async fn call_action_dispatches_only_declared_authorized_actions() {
     rt.shutdown().await;
 }
 
-// ── DB-level : Phase 1 plpgsql RBAC + Phase 2 restricted role ─────────
+// ── DB-level : PL/pgSQL RBAC and restricted roles ─────────
 
 #[tokio::test]
 async fn db_has_permission_wildcard_and_boundary() {
@@ -966,28 +966,28 @@ async fn call_integration_requires_binding_consent() {
     let caller = RecordingCaller::new();
 
     // The gate reads only app_integrations — no user rows needed.
-    let sandro = Uuid::new_v4();
+    let requester = Uuid::new_v4();
     let colleague = Uuid::new_v4();
 
     let base = json!({"integrationId": "gmail", "action": "send_email", "input": {}});
 
     // 1. No binding at all → the app may not touch the integration.
-    let r = call_ci(pool, &caller, base.clone(), sandro).await;
+    let r = call_ci(pool, &caller, base.clone(), requester).await;
     assert!(r.is_err() && r.as_ref().unwrap_err().contains("no binding"),
         "unbound app must be refused: {r:?}");
 
     // 2. App-wide binding → acting as self is allowed.
     sqlx::query("INSERT INTO rootcx_system.app_integrations (app_id, integration_id, user_id) VALUES ('prospection', 'gmail', '')")
         .execute(pool).await.unwrap();
-    let r = call_ci(pool, &caller, base.clone(), sandro).await;
+    let r = call_ci(pool, &caller, base.clone(), requester).await;
     assert!(r.is_ok(), "{r:?}");
-    assert_eq!(*caller.last_user.lock().unwrap(), Some(sandro), "acts as the requester by default");
+    assert_eq!(*caller.last_user.lock().unwrap(), Some(requester), "acts as the requester by default");
 
     // 3. asUser without THAT user's own binding → deny, even though the
     //    app-wide binding exists. Another user's mailbox needs their consent.
     let mut p = base.clone();
     p["asUser"] = json!(colleague.to_string());
-    let r = call_ci(pool, &caller, p.clone(), sandro).await;
+    let r = call_ci(pool, &caller, p.clone(), requester).await;
     assert!(r.is_err() && r.as_ref().unwrap_err().contains("no binding"),
         "asUser without user-scoped binding must be refused: {r:?}");
 
@@ -995,7 +995,7 @@ async fn call_integration_requires_binding_consent() {
     //    granted, the app may now act through their connection.
     sqlx::query("INSERT INTO rootcx_system.app_integrations (app_id, integration_id, user_id, connection_id) VALUES ('prospection', 'gmail', $1, 'conn-colleague')")
         .bind(colleague.to_string()).execute(pool).await.unwrap();
-    let r = call_ci(pool, &caller, p, sandro).await;
+    let r = call_ci(pool, &caller, p, requester).await;
     assert!(r.is_ok(), "{r:?}");
     assert_eq!(*caller.last_user.lock().unwrap(), Some(colleague), "acts as the consenting user");
 

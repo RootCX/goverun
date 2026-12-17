@@ -72,7 +72,7 @@ pub struct ActionDefinition {
     #[serde(default)]
     pub output_schema: Option<JsonValue>,
     /// Opt in to a dedicated worker process for this action, so Core can expose
-    /// an unforgeable `rootcx.invocation_*` identity to the app's SQL (ADR 0003).
+    /// an unforgeable `rootcx.invocation_*` identity to the app's SQL.
     ///
     /// Off by default because it costs one process per declared action per
     /// caller: an app with 58 actions reached fifteen times its pod's memory
@@ -306,7 +306,7 @@ pub struct EntityContract {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<CheckContract>,
     /// The local entity this one is recomputed from, which makes it a derived
-    /// entity (ADR 0012): a table its app's worker rebuilds, with no implicit
+    /// entity: a table its app's worker rebuilds, with no implicit
     /// columns, no audit or hooks trigger, reachable only through the worker's SQL,
     /// and guarded by the source's permission keys.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -372,7 +372,7 @@ pub struct ShareCondition {
 }
 
 /// A declarative index. `where` and column `expr` are written in the governed
-/// rule language (ADR 0010), never SQL; `ops` and `with` are legacy SQL
+/// rule language, never SQL; `ops` and `with` are legacy SQL
 /// fragments that installation refuses. `name` is auto-derived when omitted.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -406,7 +406,7 @@ pub enum IndexColumn {
 }
 
 /// A declarative table-level CHECK. `expr` is a boolean expression in the
-/// governed rule language (ADR 0010), which Core parses and compiles — never
+/// governed rule language, which Core parses and compiles — never
 /// SQL. Installation requires `name`; stored legacy checks may lack one.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CheckContract {
@@ -499,7 +499,7 @@ pub struct FieldContract {
     /// [`sensitive`]: FieldContract::sensitive
     #[serde(default)]
     pub owner: bool,
-    /// Rule shorthands (ADR 0010). Each compiles to a Core-named database check
+    /// Rule shorthands. Each compiles to a Core-named database check
     /// that passes on NULL; combine with `required` to forbid NULL. Numeric
     /// bounds are JSON numbers for `number` and JSON strings for `decimal`.
     #[serde(flatten)]

@@ -704,7 +704,7 @@ describe("v4: serve()", () => {
       serve({
         rpc: {
           async download(_p: any, _c: any, ctx: any) {
-            const file = await ctx.openFile("kova_erp", "11111111-1111-1111-1111-111111111111");
+            const file = await ctx.openFile("demo_erp", "11111111-1111-1111-1111-111111111111");
             return {
               size: file.size,
               text: await new Response(file.stream).text(),
@@ -722,7 +722,7 @@ describe("v4: serve()", () => {
     w.send({
       type: "storage_download_result",
       id: req.id,
-      app_id: "kova_erp",
+      app_id: "demo_erp",
       file_id: "11111111-1111-1111-1111-111111111111",
       name: "catalog.xlsx",
       content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

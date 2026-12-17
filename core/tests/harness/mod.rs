@@ -330,7 +330,7 @@ fn timing(phase: &str, started: Instant) {
 }
 
 async fn fresh_database() -> (PgConnection, String) {
-    let url = std::env::var("TEST_DATABASE_URL").expect("run integration tests with make test-integration");
+    let url = std::env::var("TEST_DATABASE_URL").expect("set TEST_DATABASE_URL to a disposable PostgreSQL database named rootcx_test");
     let options: PgConnectOptions = url.parse().expect("valid test database URL");
     assert_eq!(options.get_database(), Some("rootcx_test"), "refusing to reset a non-test database");
     let database = tokio::time::timeout(Duration::from_secs(45), async {

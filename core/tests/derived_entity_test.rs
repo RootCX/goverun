@@ -1,4 +1,4 @@
-//! Derived entities against a real install (ADR 0012).
+//! Derived entities against a real install.
 //!
 //! A derived entity is a table its app rebuilds from its other entities. Through
 //! the real install route this asserts that it gets exactly its declared columns,

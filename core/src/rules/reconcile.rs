@@ -1,5 +1,5 @@
 //! Reconcile compiled rules with the database without ever leaving a declared
-//! rule unenforced (ADR 0010).
+//! rule unenforced.
 //!
 //! Core owns only objects carrying its `rootcx:chk:`/`rootcx:idx:` comment. One
 //! install runs on one dedicated session with a pinned search path and timeouts:
