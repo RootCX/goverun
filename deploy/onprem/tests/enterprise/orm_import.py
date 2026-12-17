@@ -1,6 +1,7 @@
 """Prove the CLI / API / operator / ORM path against a private kind tenant."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -135,12 +136,12 @@ def verify(state, tenant):
     ref=image("goverun-claims:qualification")
     admin=p.refresh_token().read_text()
     people=[]
-    for role,permission in [("developer","deploy"),("reviewer","approve")]:
+    for role,permission in [("developer","deploy"),("reviewer","approve"),("importer","import")]:
         who=p.t.invite(role+run,admin)
         p.t.api("/api/v1/roles",{"name":run+role,"permissions":["admin:workloads."+permission+":claims"]},admin)
         p.t.api("/api/v1/roles/assign",{"userId":who["user"]["id"],"role":run+role},admin)
         people.append(who["accessToken"])
-    lea,reviewer=people
+    lea,reviewer,importer=people
     package=p.private/app
     package.mkdir(exist_ok=True)
     (package/"workload.json").write_text(json.dumps({"image":ref}))
@@ -166,11 +167,15 @@ def verify(state, tenant):
                 return
             assert not r.returncode,r.stderr
             return r.stdout.strip()
-        def propose():
-            lines=employee(lea,"deploy",work,"--image",ref).splitlines()
+        def propose(*options):
+            lines=employee(lea,"deploy",work,"--image",ref,*options).splitlines()
             rid=str(UUID(lines[-1].split()[0]))
             review=json.loads(employee(reviewer,"review",rid))
             assert review["id"]==rid and review["plan"] in lines[-2] and ref.endswith(review["image"])
+            if options:
+                assert review["proposed"]["adoption"] == {
+                    "table":"receipts","rows":200,"sha256":hashlib.sha256(batch.read_bytes()).hexdigest()}
+                assert "receipt-" not in json.dumps(review)
             return rid,review["plan"]
         rid,plan=propose()
         employee(lea,"approve",rid,"--plan",plan,error="HTTP 403")
@@ -196,10 +201,48 @@ def verify(state, tenant):
         assert len(pods)==1
         result=exercise(p,server,admin,run,200 if tenant=="rootcx-poc-b" else 20)
         assert p.run("get","pod","-l","execution=claims-pool","-o","name").splitlines()==pods
-        sql("ALTER TABLE expenses ADD COLUMN cost_center text")
+        # The second development migration adds a private field, a new related
+        # table and a data UPDATE. Only an independently reviewed file may move.
+        sql("""ALTER TABLE expenses ADD COLUMN cost_center text;
+            UPDATE expenses SET cost_center='dev only';
+            CREATE TABLE receipts(id bigserial PRIMARY KEY, employee_id uuid NOT NULL,
+                expense_id uuid NOT NULL REFERENCES expenses(id), reference varchar(96) NOT NULL,
+                UNIQUE (employee_id,reference))""")
         table["update"]=[]
+        rules["tables"]["receipts"]={"owner":"employee_id","select":["reference","expense_id"],
+            "insert":["employee_id","reference","expense_id"]}
         policy.write_text(json.dumps(rules))
-        second=release()
+        rows=json.loads(p.t.sql("""SELECT json_agg(json_build_object('employee_id',employee_id,
+            'expense_id',id,'reference','receipt-'||title) ORDER BY title) FROM claims.expenses"""))
+        assert len(rows)==200
+        batch=Path(work)/"approved.json"
+        batch.write_text(json.dumps({"table":"receipts","rows":rows}))
+        rid,second=propose("--adoption",str(batch))
+        employee(reviewer,"approve",rid,"--plan",second)
+        sync()
+        assert employee(lea,"status",rid).endswith(" deployed")
+        employee(lea,"import",rid,str(batch),error="HTTP 403")
+        original=batch.read_bytes()
+        batch.write_bytes(original+b"\n")
+        employee(importer,"import",rid,str(batch),error="does not match")
+        batch.write_bytes(original)
+        # With one missing grant the entire batch has to roll back.
+        p.t.sql(f"""UPDATE rootcx_system.rbac_roles SET permissions=array_append(permissions,
+            'app:claims:receipts.create.own') WHERE name IN ('{run}edit','{run}own','{run}all')""")
+        employee(importer,"import",rid,str(batch),error="HTTP 400")
+        assert p.t.sql("SELECT count(*) FROM claims.receipts")=="0"
+        p.t.sql(f"""UPDATE rootcx_system.rbac_roles SET permissions=array_append(permissions,
+            'app:claims:receipts.create.own') WHERE name='{run}empty'""")
+        transfer=json.loads(employee(importer,"import",rid,str(batch)))
+        assert transfer["imported"]==200
+        employee(importer,"import",rid,str(batch),error="HTTP 409")
+        assert p.t.sql("""SELECT count(*) FROM claims.receipts r JOIN claims.expenses e
+            ON r.expense_id=e.id AND r.employee_id=e.employee_id""")=="200"
+        assert p.t.sql(f"""SELECT count(*) FROM rootcx_system.orm_imports i JOIN rootcx_system.audit_log a
+            ON i.trace::text=a.trigger_ref AND i.actor=a.actor_uid
+            WHERE i.revision='{rid}' AND a.table_name='receipts' AND a.operation='INSERT'""")=="200"
+        result.update(imported_receipts=200,import_audit_rows=200,changed_batch_denied=True,
+            unauthorized_import_denied=True,import_rollback=True,exact_replay_denied=True)
         assert initial!=second
         assert p.t.sql("""SELECT count(*) FROM claims.expenses WHERE cost_center IS NULL AND
             NOT has_column_privilege('pool_claims','claims.expenses','cost_center','SELECT') AND

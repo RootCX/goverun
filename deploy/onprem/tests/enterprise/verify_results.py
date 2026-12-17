@@ -57,6 +57,47 @@ def check_pool(paired, tenants):
     return changes
 
 
+def check_import(imported, stress):
+    assert imported["tenant"] == "rootcx-poc-a"
+    assert stress["tenant"] == "rootcx-poc-b" and stress["peak_client_reads"] == 200
+    assert set(imported["plans"]).isdisjoint(stress["plans"])
+    for report in (imported, stress):
+        assert report["employees"] == 200 and report["pods"] == 1
+        assert report["http_calls"] == 600 and report["manual_schema_declarations"] == 0
+        assert report["profiles"] == {"edit": 50, "own": 50, "all": 50, "empty": 50}
+        assert report["foreign_writes_blocked"] == 200 and report["unexpected_rows"] == 0
+        assert report["audited_updates"] == 50 and len(set(report["plans"])) == 2
+        assert report["destructive_change_denied"] and report["private_column_denied"]
+        assert report["wrong_hash_denied"] and report["independent_review"]
+        assert report["revoked"] and report["development_rows_copied"] == 0
+        assert report["imported_receipts"] == report["import_audit_rows"] == 200
+        assert report["changed_batch_denied"] and report["unauthorized_import_denied"]
+        assert report["exact_replay_denied"] and report["import_rollback"]
+
+
+def verify_orm(directory):
+    if not __debug__:
+        raise RuntimeError("Python assertions must be enabled")
+
+    def read(name):
+        return json.loads((directory / (name + ".json")).read_text())
+
+    paired = read("paired")
+    changes = check_pool(paired, {"rootcx-poc-a", "rootcx-poc-b"})
+    imported, stress = read("orm-import"), read("orm-import-stress")
+    check_import(imported, stress)
+    return {
+        "tenants": len(paired["tenants"]),
+        "transactions": sum(t["transactions_checked"] for t in paired["tenants"].values()),
+        "identity_changes": changes,
+        "unexpected_http_results": 0,
+        "employees_per_tenant": stress["employees"],
+        "audited_imports": sum(r["import_audit_rows"] for r in (imported, stress)),
+        "orm_import_peak_client_reads": stress["peak_client_reads"],
+        "orm_import_foreign_writes_blocked": sum(r["foreign_writes_blocked"] for r in (imported, stress)),
+    }
+
+
 def summarize(directory, duration):
     if not __debug__:
         raise RuntimeError("Python assertions must be enabled")
@@ -169,17 +210,7 @@ def summarize(directory, duration):
 
     imported = read("orm-import")
     stress = read("orm-import-stress")
-    assert stress["tenant"] == "rootcx-poc-b" and stress["peak_client_reads"] == 200
-    assert set(imported["plans"]).isdisjoint(stress["plans"])
-    for report in (imported, stress):
-        assert report["employees"] == 200 and report["pods"] == 1
-        assert report["http_calls"] == 600 and report["manual_schema_declarations"] == 0
-        assert report["profiles"] == {"edit": 50, "own": 50, "all": 50, "empty": 50}
-        assert report["foreign_writes_blocked"] == 200 and report["unexpected_rows"] == 0
-        assert report["audited_updates"] == 50 and len(set(report["plans"])) == 2
-        assert report["destructive_change_denied"] and report["private_column_denied"]
-        assert report["wrong_hash_denied"] and report["independent_review"]
-        assert report["revoked"] and report["development_rows_copied"] == 0
+    check_import(imported, stress)
     restore = read("restore-checked")
     assert restore["orm_revision_and_data_verified"]
     assert restore["workloads"] == 4 and restore["old_credentials_rejected"]
@@ -207,4 +238,6 @@ def summarize(directory, duration):
 
 
 if __name__ == "__main__":
-    print(json.dumps(summarize(Path(sys.argv[1]), int(sys.argv[2])), indent=2))
+    path = Path(sys.argv[1])
+    result = verify_orm(path) if sys.argv[2] == "--orm" else summarize(path, int(sys.argv[2]))
+    print(json.dumps(result, indent=2))

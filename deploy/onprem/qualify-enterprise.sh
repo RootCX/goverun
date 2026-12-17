@@ -2,7 +2,9 @@
 # End-to-end qualification on an isolated local Docker-backed kind cluster.
 set -euo pipefail
 umask 077
-out=${1:?Usage: qualify-enterprise.sh NEW_EVIDENCE_DIRECTORY}
+out=${1:?Usage: qualify-enterprise.sh NEW_EVIDENCE_DIRECTORY [--orm]}
+[[ $# == 1 || ( $# == 2 && "$2" == --orm ) ]] || exit 2
+mode=${2:-full}
 duration=${GOVERUN_SOAK_SECONDS:-300}
 [[ "$duration" =~ ^[1-9][0-9]{2}$ && "$duration" -ge 300 && "$duration" -le 900 ]] || {
   echo "Choose a duration between 300 and 900 seconds" >&2
@@ -128,6 +130,16 @@ setup rootcx-poc-b &
 right=$!
 wait "$left"
 wait "$right"
+if [[ "$mode" == --orm ]]; then
+  run_test governance.py
+  run_test orm_import.py
+  run_test orm_import.py --stress
+  for file in images orm paired framework-ha delegation orm-import orm-import-stress; do
+    cp "$state/$file.json" "$out/"
+  done
+  python3 -B "$tests/verify_results.py" "$out" --orm | tee "$out/summary.json"
+  exit 0
+fi
 run_test tasks.py
 run_test edge.py
 run_test web.py

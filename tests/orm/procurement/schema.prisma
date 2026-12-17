@@ -1,0 +1,21 @@
+generator client {
+  provider = "prisma-client-js"
+}
+datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+  schemas = ["procurement"]
+}
+model Requisition {
+  id        Int @id @default(autoincrement())
+  owner_id  String @db.Uuid
+  reference String @db.VarChar(96)
+  status    String?
+  tenant    String?
+  price     Decimal? @db.Decimal(12,2)
+  requested DateTime? @default(now())
+  @@unique([owner_id, reference])
+  @@index([owner_id, status])
+  @@map("requests")
+  @@schema("procurement")
+}

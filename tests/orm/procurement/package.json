@@ -1,0 +1,14 @@
+{
+  "name": "rootcx-procurement-demo",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@prisma/client": "6.19.3",
+    "next": "16.5.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "prisma": "6.19.3"
+  }
+}
