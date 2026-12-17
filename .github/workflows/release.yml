@@ -53,16 +53,19 @@ jobs:
     permissions:
       id-token: write
     steps:
+      - name: Require manual npm publication
+        if: vars.GOVERUN_NPM_OIDC != 'true' && !inputs.npm_preflight_only
+        run: echo "Publish the tested CLI manually and run the npm verification workflow."
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        if: vars.GOVERUN_NPM_OIDC == 'true' || inputs.npm_preflight_only
         with:
           node-version: 24
           package-manager-cache: false
       - name: Verify npm accepts this workflow for goverun
+        if: vars.GOVERUN_NPM_OIDC == 'true' || inputs.npm_preflight_only
         env:
-          NPM_OIDC: ${{ vars.GOVERUN_NPM_OIDC }}
           VERSION: ${{ needs.checks.outputs.version }}
         run: |
-          test "$NPM_OIDC" = true
           # Let the same npm CLI as the publish job negotiate OIDC without uploading anything.
           jq -n --arg version "$VERSION" '{name:"goverun",version:$version}' > package.json
           log="$RUNNER_TEMP/npm-preflight.log"
