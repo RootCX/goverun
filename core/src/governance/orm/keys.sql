@@ -28,6 +28,20 @@ WITH tables AS (
       JOIN pg_attribute a ON a.attrelid=p.oid AND a.attnum=k.num ORDER BY k.pos),',')
     ELSE 'invalid' END
   FROM tables t JOIN pg_constraint f ON f.conrelid=t.oid
-  LEFT JOIN tables p ON p.oid=f.confrelid WHERE f.contype NOT IN ('p','n')
+  LEFT JOIN tables p ON p.oid=f.confrelid
+  WHERE f.contype NOT IN ('p','n')
+    -- PostgreSQL also catalogs the operator's deferred request guard as a
+    -- constraint. Recognize its actual trigger and function, never just a name.
+    AND NOT EXISTS (
+      SELECT FROM pg_trigger g JOIN pg_proc fn ON fn.oid=g.tgfoid
+      JOIN pg_namespace n ON n.oid=fn.pronamespace
+      WHERE f.contype='t' AND f.conname='rootcx_native_effect' AND f.convalidated
+        AND f.condeferrable AND f.condeferred AND g.tgconstraint=f.oid
+        AND g.tgrelid=t.oid AND g.tgname=f.conname AND g.tgenabled='O'
+        AND NOT g.tgisinternal AND g.tgdeferrable AND g.tginitdeferred
+        AND g.tgtype=17 AND g.tgnargs=0 AND g.tgattr=''::int2vector AND g.tgqual IS NULL
+        AND n.nspname='pooled' AND fn.proowner=n.nspowner AND fn.prosecdef
+        AND fn.proname='check_effect' AND fn.pronargs=0 AND fn.prorettype='trigger'::regtype
+    )
 )
 SELECT key FROM keys ORDER BY key COLLATE "C"

@@ -168,6 +168,23 @@ async fn reviewed_schema_changes_are_atomic_and_fail_closed() {
             break;
         }
         if iteration == 1 {
+            // The on-prem operator leaves a deferred guard on writable tables.
+            // A disabled guard with the right name must still block the revision.
+            sqlx::raw_sql(&format!(
+                "CREATE CONSTRAINT TRIGGER rootcx_native_effect AFTER UPDATE ON {app}.notes
+                DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION pooled.check_effect();
+                ALTER TABLE {app}.notes DISABLE TRIGGER rootcx_native_effect"
+            ))
+            .execute(pool)
+            .await
+            .unwrap();
+            assert_eq!(rt.post_json(&apply, &release).await.0, 400);
+            sqlx::query(&format!(
+                "ALTER TABLE {app}.notes ENABLE TRIGGER rootcx_native_effect"
+            ))
+            .execute(pool)
+            .await
+            .unwrap();
             // Simulate a failure after ALTER TABLE inside the transaction.
             sqlx::query(
                 "ALTER FUNCTION rootcx_system.enable_hooks(regclass) RENAME TO paused_hooks",
