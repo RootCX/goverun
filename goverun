@@ -140,9 +140,15 @@ YAML
       GOVERUN_APP: $app
 YAML
   if [[ -f "$project/manifest.json" || -n "${GOVERUN_IMPORT_FILE:-}" ]]; then
+    # Closing SQL sessions invalidates the app's pool even on a schema-only
+    # deploy. Recreate just this web service when its SQL credential rotates.
+    local deployment
+    deployment=$(openssl rand -hex 16)
     cat >> "$state/app.yaml" <<YAML
       DATABASE_URL: postgresql://app@sql-$host:6432/goverun?sslmode=disable
     depends_on: [sql-$host]
+    labels:
+      io.goverun.deployment: "$deployment"
 YAML
   fi
   cat >> "$state/app.yaml" <<YAML

@@ -110,8 +110,14 @@ TEST_HTTP_PORT=$(docker compose port core 9101 | cut -d: -f2)
 export TEST_HTTP_PORT
 docker compose ps --format '{{.Service}} {{.State}}'
 node "$here/load.cjs"
+before=$(docker compose ps -q web-claims)
+other=$(docker compose ps -q web-support)
 development -c "ALTER TABLE claims.expenses ADD COLUMN unpublished text; UPDATE claims.expenses SET unpublished='dev-data'"
 deploy claims
+after=$(docker compose ps -q web-claims)
+[[ -n "$before" && -n "$after" && "$before" != "$after" ]]
+[[ -n "$other" && "$other" == "$(docker compose ps -q web-support)" ]]
+echo "Only the redeployed app renewed its connection pool"
 TEST_HTTP_PORT=$(docker compose port core 9101 | cut -d: -f2)
 export TEST_HTTP_PORT
 node "$here/load.cjs" evolution
