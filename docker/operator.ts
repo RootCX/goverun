@@ -236,7 +236,7 @@ async function execute() {
         const [prior] = await db`SELECT 1 FROM rootcx_system.orm_revisions WHERE app_id=${app}
           UNION ALL SELECT 1 FROM rootcx_system.app_installations WHERE app_id=${app} LIMIT 1`
         if (!prior) samples = input.localSamples
-        else console.log("Existing app · skipping local samples and identity setup")
+        else console.log("Redeploying · keeping existing data and identity links")
       } finally { await db.close() }
       delete input.localSamples
     }
@@ -245,15 +245,24 @@ async function execute() {
       : parseContract(app,raw)
     if (command !== "import") await api("/apps", contract)
     const db = new SQL(process.env.LOCAL_DATABASE_URL!)
+    const mapped = contract.collections?.some(t => t.scope === "mapped")
+    let linked = false
     try {
       await provision(db, contract, process.env.CONNECTOR_SECRET ?? "")
+      if (mapped && !samples) {
+        const [row] = await db`SELECT 1 FROM rootcx_system.orm_identities i
+          JOIN rootcx_system.users u ON u.id=i.user_id WHERE i.app_id=${app} AND u.email=${email}`
+        linked = Boolean(row)
+      }
     } finally {
       await db.close()
     }
     entities = contract.dataContract.map((t) => t.entityName)
     console.log(`Deployed ${app} · http://${app.replaceAll("_", "-")}.localhost:${process.env.GOVERUN_WEB_PORT || "9101"}`)
-    if (!samples && contract.collections?.some(t => t.scope === "mapped"))
-      console.log(`Private rows require a linked customer. Run goverun link-user --app ${app} USER CUSTOMER_ID after granting local access.`)
+    if (mapped && !samples)
+      console.log(linked ? `Customer linked · ${email}` : `No customer linked to ${email}. Private customer rows are unavailable.`)
+    console.log(`Inspect access    ./goverun access ${app}`)
+    console.log(`View activity     ./goverun audit ${app}`)
   } else if (action === "deploy") {
     const archive = await Bun.stdin.bytes()
     const form = new FormData()

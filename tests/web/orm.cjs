@@ -49,7 +49,9 @@ async function main() {
     await paul({op:"create",title:"wrong"},403)
     cli("access",app,"none","paul"+run)
     await paul({op:"list"},403)
-    const log = cli("audit",app)
+    const changes = JSON.parse(cli("audit",app,"--changes","--json"))
+    for (const record of [a.id,b.id]) assert.ok(changes.some(e => e.details.record_id === record))
+    const log = cli("audit",app,"--raw")
     assert(log.includes("Schema") && log.includes(a.id) && log.includes(b.id))
     assert(!log.includes("internal_note") && !log.includes("wrong"))
     console.log(JSON.stringify({orm:"SQLAlchemy",browsers:2,concurrentReadPairs:40,

@@ -248,7 +248,7 @@ export function policy(project) {
   return input
 }
 
-export function snapshot(input, url) {
+export function snapshot(input, url, verbose = true) {
   const version = input.version ?? 1
   const found = inspect(input.schema ?? 'public', url)
   const tables = Object.create(null)
@@ -269,7 +269,7 @@ export function snapshot(input, url) {
     }
     const { indexes = [], references = [] } = source
     tables[name] = {...grants, columns: source.columns, indexes, references}
-    console.log('Inspected ' + name + ' · ' + source.columns.length + ' columns · ' + (grants.scope ?? 'user'))
+    if (verbose) console.log('Inspected ' + name + ' · ' + source.columns.length + ' columns · ' + (grants.scope ?? 'user'))
   }
   if (!Object.keys(tables).length || Object.keys(tables).length > 40) throw new Error('Choose 1 to 40 tables in governance.json.')
   if (enums.size > 64) throw new Error('Use at most 64 native enums in the governed schema.')

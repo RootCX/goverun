@@ -164,4 +164,4 @@ deploy claims
 TEST_HTTP_PORT=$(docker compose port core 9101 | cut -d: -f2)
 export TEST_HTTP_PORT
 node "$here/load.cjs" restored
-goverun audit claims | grep '^Schema' | head -3
+goverun audit claims --raw | grep '^Schema' | head -3

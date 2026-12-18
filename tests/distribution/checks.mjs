@@ -281,7 +281,7 @@ console.log(JSON.stringify({args:process.argv.slice(process.argv.indexOf('operat
   }
   assert.deepEqual(local('seed','--app','shop','users.json'),{args:['seed','shop'],data:seed})
   assert.deepEqual(local('login','shop','paul'),{args:['login','shop','paul'],data:''})
-  assert.deepEqual(local('audit','shop'),{args:['audit','shop'],data:''})
+  assert.deepEqual(local('audit','shop','--raw'),{args:['audit','shop'],data:''})
   assert.deepEqual(local('link-user','--app','shop','paul','42'),{args:['link-user','shop','paul','42'],data:''})
   for(const value of ['0','+1','01','42.5','9223372036854775808'])
     assert.match(f.run('unlink-user','--app','shop','paul',value).stderr,/positive integer/,value)
@@ -691,4 +691,70 @@ test('the skill links in the default profile and verifies it in a second clean p
   assert.ok(!readdirSync(home).includes('agent'))
   assert.notEqual(run('--server','https://invalid.invalid').status,0)
   assert.notEqual(run('--link','--compose','db').status,0)
+})
+
+test('console reads are scoped to a local project and never inherit credentials', t => {
+  const f = fixture(t)
+  f.policy({appId:'sales_app'})
+  writeFileSync(join(f.dir,'docker'),String.raw`#!/usr/bin/env node
+const [cmd,...args]=process.argv.slice(2)
+if (process.env.GOVERUN_TOKEN || process.env.GOVERUN_DEV_DATABASE_URL) process.exit(1)
+if (cmd==='context') console.log('unix:///test.sock')
+else if (cmd==='ps') {
+  if (!args.includes('label=com.docker.compose.project=goverun')) process.exit(1)
+  const service=(n,name,state='running',port='',label='')=>
+    console.log([String(n).repeat(64),name,state,'Up',port,label].join('\t'))
+  service(1,'core','running','127.0.0.1:9292->9101/tcp')
+  service(2,'postgres')
+  service(3,'web-sales-app','running','','deployment')
+  service(4,'web-other','exited')
+} else if (cmd==='exec') {
+  if (!args.includes('2'.repeat(64)) || !args.includes('app=sales_app')) process.exit(1)
+  const sql = require('node:fs').readFileSync(0,'utf8')
+  if (!/^BEGIN READ ONLY;/.test(sql) || !sql.endsWith('ROLLBACK;\n') || /new_record|old_record/.test(sql)) process.exit(1)
+  if (sql.includes('orm_identities')) console.log(JSON.stringify({needsLink:true,
+    users:[{user:'paul',invoke:true,linked:true,grants:['cart.read.own','cart.create.own']}]}))
+  else if(sql.includes('json_agg')) {
+    if (!args.includes('who=paul') || !args.includes('seconds=3600') || !args.includes('count=3')) process.exit(1)
+    console.log(JSON.stringify([
+      {kind:'decision',email:'paul@sales_app.test',allowed:false,permission:'app:sales_app:invoke'},
+      {kind:'response',email:'paul@sales_app.test',details:{status:403}},
+      {kind:'write',email:'paul@sales_app.test',action:'INSERT',details:{table:'cart\x1b[2J\n',record_id:'42'}}
+    ]))
+  } else console.log(JSON.stringify({registered:true,tables:[{name:'cart',scope:'mapped',owner:'customer_id',enforced:true}]}))
+} else process.exit(1)
+`,{mode:0o700})
+  function result(...args) {
+    const r=f.run(...args)
+    assert.equal(r.status,0,r.stderr)
+    return r.stdout
+  }
+  const apps=JSON.parse(result('ps','--json'))
+  assert.equal(apps.length,1)
+  assert.equal(apps[0].url,'http://sales-app.localhost:9292')
+  assert.equal(apps[0].status,'degraded')
+  assert.match(result('ls','-a'),/Stopped/)
+  assert.match(result('describe'),/cart\s+Linked customer/)
+  assert.match(result('access','sales-app','--user','paul'),/cart\s+Own rows\s+Yes\s+Yes\s+—\s+—/)
+  const events=result('audit','--user','paul','--since','1h','-n','3')
+  assert.equal(events.match(/Denied by Goverun/g).length,2)
+  assert.match(events,/Forbidden response/)
+  assert.match(events,/Created cart/)
+  assert.doesNotMatch(events,/\x1b|secret|never-forward/)
+  assert.match(f.run('describe','unknown').stderr,/goverun ps -a/)
+})
+
+test('console rejects invalid filters, remote Docker and ambiguous access commands', t => {
+  const f=fixture(t)
+  const marker=join(f.dir,'invoked')
+  writeFileSync(join(f.dir,'docker'),'#!/bin/sh\ntouch "'+marker+'"\nexit 1\n',{mode:0o700})
+  for (const args of [['audit','shop','--since','yesterday'],['audit','shop','--limit','0'],
+    ['audit','shop','--denied','--changes'],['audit','shop','--trace','bad'],['audit','shop','--user','*'],
+    ['ps','shop'],['ps','--server','https://invalid.invalid'],['describe','../shop'],
+    ['logs','shop','--tail','-1'],['access','shop','--user','paul','editor'],['access','shop','editor','--json']])
+    assert.notEqual(f.run(...args).status,0,args.join(' '))
+  const r=spawnSync(process.execPath,[cli,'ps'],{env:{PATH:f.dir+':'+process.env.PATH,DOCKER_HOST:'tcp://remote.invalid'},encoding:'utf8'})
+  assert.notEqual(r.status,0)
+  assert.match(r.stderr,/local Docker socket/)
+  assert.ok(!readdirSync(f.dir).includes('invoked'))
 })

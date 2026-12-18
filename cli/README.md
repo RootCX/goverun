@@ -32,6 +32,26 @@ For PostgreSQL running in a local Compose service named `db`, run `goverun inspe
 
 See [Connect your ORM](https://github.com/RootCX/goverun#connect-your-orm).
 
+## Inspect local apps
+
+Run `goverun ps` to list running apps or `goverun ps -a` to include stopped apps. Status comes from Docker. Use `goverun describe` to check registration with Core, the active policy and PostgreSQL row security.
+
+```sh
+goverun describe shop
+goverun access shop
+goverun access shop --user dev
+goverun audit shop --user dev --since 1h
+goverun audit shop --denied
+goverun audit shop --changes -n 10
+goverun logs shop --tail 50 --follow
+```
+
+Omit the app name in its directory. Goverun uses the app ID in `governance.json` or `manifest.json`, then falls back to the directory name. Access listings show local test roles. A customer link is required for mapped rows. The deployed policy can further restrict a grant.
+
+The local timeline shows recent events first. A committed change replaces its successful HTTP response. A denial by Goverun replaces the matching 401 or 403. Apps can return those codes themselves. Use `--requests` for HTTP responses or `--trace UUID` for the individual events in a request and its direct children. `--since` accepts minutes, hours or days. `--limit` accepts 1–200 events.
+
+Use `--json` with `ps`, `describe`, `access` or `audit` for scripts. These views use local Docker access and read-only queries against the selected local project. The legacy `goverun audit shop --raw` output can include record titles. Keep it private.
+
 ## Open a company app
 
 With your company's matching CLI installed, use the Core address supplied by your platform team and the ID of an app you have permission to open.
@@ -52,6 +72,6 @@ goverun audit --server https://core.example.com --app shop
 goverun audit --server https://core.example.com --app shop --trace "$TRACE"
 ```
 
-Set `TRACE` to a trace UUID from the first result to include that request and its direct children in this app. For the next page, repeat the query with the printed `--after ID`. A `decision` describes an access check. A `write` confirms a committed change. The JSON summary omits record contents and full permission snapshots. Keep the remaining identifiers private.
+Set `TRACE` to a trace UUID from the first result to include that request and its direct children in this app. For the next page, repeat the query with the printed `--after ID`. A `decision` describes an access check. A `write` confirms a committed change. Use `--json` for structured output. Pipes keep the existing JSON format. The JSON summary omits record contents and full permission snapshots. Keep the remaining identifiers private.
 
 See the [examples](https://github.com/RootCX/goverun#examples) and the [Kubernetes guide](https://github.com/RootCX/goverun/tree/main/deploy/onprem).

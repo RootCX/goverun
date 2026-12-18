@@ -1,3 +1,4 @@
+import { auditList } from './display.mjs'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
@@ -122,7 +123,7 @@ function scalars(row, keys) {
   return Object.fromEntries(keys.filter(k => ['string','boolean','number'].includes(typeof row?.[k])).map(k => [k,row[k]]))
 }
 
-async function audit(send, app, {trace, after}) {
+async function audit(send, app, {trace, after, json}) {
   const limit = 100
   const query = new URLSearchParams({app_id:app, limit:String(limit + 1)})
   if (trace !== undefined) {
@@ -149,7 +150,8 @@ async function audit(send, app, {trace, after}) {
         ? {fields:e.details.fields} : {})
     }
   }))
-  console.log(JSON.stringify(page,null,2))
+  if (json || !process.stdout.isTTY) console.log(JSON.stringify(page,null,2))
+  else auditList(app,page,{remote:true})
   if (events.length > page.length) console.error('More events available. Repeat with --after ' + page.at(-1).id)
 }
 

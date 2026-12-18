@@ -34,6 +34,12 @@ cp -R "$repo/tests/distribution/portal" .
 (cd portal && goverun check --trial)
 test ! -e "$GOVERUN_HOME/.goverun/portal"
 (cd portal && goverun deploy) | sed 's/#.*/#redacted/'
+goverun ps --json | node -e 'const apps=JSON.parse(require("fs").readFileSync(0))
+  for (const id of ["portal","tasks"]) require("node:assert").ok(apps.some(a=>a.app===id && a.status==="running"))'
+(cd portal && goverun describe --json) | node -e 'const app=JSON.parse(require("fs").readFileSync(0))
+  require("node:assert").ok(app.registered && !app.components.connector && !app.tables.length)'
+goverun access portal --user dev --json | node -e 'const result=JSON.parse(require("fs").readFileSync(0))
+  require("node:assert").ok(result.users[0].invoke && !result.needsLink)'
 test ! -e "$GOVERUN_HOME/.goverun/portal/password"
 if grep -q DATABASE_URL "$GOVERUN_HOME/.goverun/portal/app.yaml"; then exit 1;fi
 goverun stop

@@ -31,6 +31,21 @@ goverun deploy
 
 Goverun starts locally and prints a private sign-in link. Open it within 90 seconds. Local deployments use test identities. To deploy for your team, follow the [Kubernetes deployment guide](./deploy/onprem/README.md#deploy-an-app).
 
+### See what’s running
+
+Run `goverun ps` to list local apps. From your app directory, try these commands.
+
+| Command | What you’ll see |
+| --- | --- |
+| `goverun describe` | Services, deployment and row security for each table |
+| `goverun access` | Local test accounts and customer links |
+| `goverun access --user dev` | What your account can read, create, update and delete |
+| `goverun audit` | Recent activity, including access changes and denials |
+| `goverun audit --changes` | Database writes that committed |
+| `goverun logs -f` | Live application logs |
+
+You can also pass an app ID from any directory. See [local CLI commands](./cli/README.md#inspect-local-apps) for filters and JSON output.
+
 ### Connect manually
 
 Use Bash, OpenSSL and [two free ports](#self-hosting). Your Dockerfile should start an HTTP server on `0.0.0.0:8080` before connecting to SQL. Exclude credentials from the build context with a `.dockerignore`. Local app containers run on an internal network. Check external dependencies before deploying.

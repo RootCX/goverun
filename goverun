@@ -15,6 +15,13 @@ if ! $packaged && [[ "${1:-}" == inspect || ( "${1:-}" == deploy && -z "${GOVERU
     exec node cli/bin.mjs "$1" "apps/$2" --app "$2" "${@:3}"
   fi
 fi
+if ! $packaged; then
+  case "${1:-}" in
+    ps|ls|describe|logs) exec node cli/bin.mjs "$@" ;;
+    audit) if [[ "${GOVERUN_LEGACY_AUDIT:-}" != 1 ]]; then exec node cli/bin.mjs "$@"; fi ;;
+    access) if [[ $# -le 2 || "${3:-}" == -* ]]; then exec node cli/bin.mjs "$@"; fi ;;
+  esac
+fi
 unset GOVERUN_DEV_DATABASE_URL
 for port in "${GOVERUN_CORE_PORT:-9100}" "${GOVERUN_WEB_PORT:-9101}"; do
   [[ "$port" =~ ^[1-9][0-9]{0,4}$ && "$port" -le 65535 ]] || { echo "Invalid local port" >&2; exit 1; }
@@ -24,6 +31,9 @@ umask 022
 
 usage() {
   cat <<'HELP'
+./goverun ps [-a]                    List local apps
+./goverun describe APP               Show services and data scopes
+./goverun access APP [--user USER]   Show local access grants
 ./goverun up                         Start local Goverun
 ./goverun create APP [next|static]   Create a Next.js server or a static starter
 ./goverun inspect APP [--schema NAME] Read a development PostgreSQL schema
@@ -33,7 +43,7 @@ usage() {
 ./goverun link-user|unlink-user APP USER CUSTOMER_ID
 ./goverun seed APP < FILE            Load a synthetic local catalog or identity fixture
 ./goverun audit APP                  Inspect requests and committed changes
-./goverun logs APP                   Show the latest server logs
+./goverun logs APP [-f]              Show or follow application logs
 ./goverun stop                       Pause the local environment
 HELP
 }
