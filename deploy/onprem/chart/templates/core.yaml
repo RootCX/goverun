@@ -46,6 +46,12 @@ spec:
             {{- if .Values.delivery }}
             - {name: GOVERUN_DELIVERY, value: "1"}
             {{- end }}
+            {{- with .Values.nativeAuthSecret }}
+            {{- if $.Values.identitySecret }}{{ fail "Choose native authentication or OIDC" }}{{ end }}
+            - {name: GOVERUN_NATIVE_AUTH, value: "1"}
+            - name: GOVERUN_BOOTSTRAP_SHA256
+              valueFrom: {secretKeyRef: {name: {{ . | quote }}, key: sha256}}
+            {{- end }}
             {{- with .Values.identitySecret }}
             {{- range $key := list "ROOTCX_OIDC_ISSUER" "ROOTCX_OIDC_CLIENT_ID" "ROOTCX_OIDC_CLIENT_SECRET" "ROOTCX_PUBLIC_URL" }}
             - name: {{ $key }}

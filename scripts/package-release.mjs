@@ -34,7 +34,7 @@ function copyFiles(source, target, files) {
 const save = (path, data) => writeFileSync(join(dist, path), data)
 try {
   mkdirSync(join(dist,'runtime/docker'), { recursive: true })
-  for (const file of ['package.json','bin.mjs','remote.mjs','schema.mjs','source.mjs','compose-source.mjs','samples.mjs','check.mjs','trial.mjs','console.mjs','company.mjs','local.mjs','display.mjs','demo.mjs','mounts.mjs']) copy('cli/'+file, join(dist,file))
+  for (const file of ['package.json','bin.mjs','remote.mjs','schema.mjs','source.mjs','compose-source.mjs','samples.mjs','check.mjs','trial.mjs','console.mjs','company.mjs','local.mjs','display.mjs','accounts.mjs','mounts.mjs']) copy('cli/'+file, join(dist,file))
   copyFiles('skills/goverun', join(dist,'skills/goverun'), ['SKILL.md', 'scripts/ready.mjs', 'agents/openai.yaml', 'references/postgresql.md', 'references/operations.md'])
   copy('NOTICE',join(dist,'NOTICE'))
   copy('LICENSE.md',join(dist,'LICENSE.md'))
@@ -47,13 +47,6 @@ try {
   copyFiles('next', join(dist,'templates/next'), [
     ...shared, 'manifest.json', 'app/Tasks.tsx', 'app/actions.ts', 'app/globals.css', 'app/layout.tsx', 'app/page.tsx'
   ])
-  const playground = join(dist,'runtime/playground')
-  copyFiles('playground', playground, [
-    'compose.yaml', 'core.ts', 'server.ts', 'agent/agent.json', 'agent/index.ts', 'expenses/manifest.json',
-    'expenses/app/Activity.tsx', 'expenses/app/api/expenses/route.ts', 'expenses/app/globals.css',
-    'expenses/app/layout.tsx', 'expenses/app/model.ts', 'expenses/app/page.tsx'
-  ])
-  copyFiles('next', join(playground,'expenses'), shared)
   copy('crates/rootcx-cli/assets/onprem.py', join(dist,'operator/onprem.py'))
   for (const file of ['recovery','managed_recovery','bootstrap'])
     copy('deploy/onprem/'+file+'.py', join(dist,'operator/'+file+'.py'))

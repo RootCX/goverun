@@ -35,6 +35,8 @@ resources:
 delivery: false
 # Optional Secret containing the four ROOTCX_OIDC_* and ROOTCX_PUBLIC_URL settings.
 identitySecret: ""
+# Fresh tenant only. Secret key sha256 holds the hex digest of the installation key.
+nativeAuthSecret: ""
 # Optional Secret containing actions.json. Only Core can read this policy.
 actionsSecret: ""
 

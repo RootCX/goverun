@@ -10,9 +10,19 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 const positiveInt = value => /^[1-9]\d{0,18}$/.test(value) && BigInt(value) <= 9223372036854775807n
 
-function sessionFile(server) {
+export function sessionFile(server) {
   const name = createHash('sha256').update(server.origin).digest('hex')
   return join(process.env.GOVERUN_HOME || join(homedir(), '.goverun'), 'sessions', name)
+}
+
+export function saveSession(server,accessToken) {
+  if (!accessToken || typeof accessToken !== 'string') throw new Error('Missing access token.')
+  const file = sessionFile(server)
+  mkdirSync(dirname(file), {recursive:true, mode:0o700})
+  const tmp = file + '.' + randomUUID()
+  writeFileSync(tmp, accessToken, {mode:0o600, flag:'wx'})
+  renameSync(tmp, file)
+  return file
 }
 
 function credentials(server, file) {
@@ -57,12 +67,7 @@ async function login(server, options) {
     })
     if (!response.ok) throw new Error('Sign-in failed with HTTP ' + response.status)
     const {accessToken} = await response.json()
-    if (!accessToken || typeof accessToken !== 'string') throw new Error('Missing access token.')
-    const file = sessionFile(server)
-    mkdirSync(dirname(file), {recursive:true, mode:0o700})
-    const tmp = file + '.' + randomUUID()
-    writeFileSync(tmp, accessToken, {mode:0o600, flag:'wx'})
-    renameSync(tmp, file)
+    const file = saveSession(server,accessToken)
     console.error('Signed in to ' + server.origin)
     console.log(file)
   } finally {

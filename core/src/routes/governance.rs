@@ -23,7 +23,7 @@ fn local() -> bool {
 }
 
 pub(crate) fn register(mut router: Router<SharedRuntime>) -> Router<SharedRuntime> {
-    if local() {
+    if local() && !crate::routes::accounts::enabled() {
         router = router.route(
             "/api/v1/apps/{app_id}/development-seed",
             post(seed).layer(DefaultBodyLimit::max(1024 * 1024)),

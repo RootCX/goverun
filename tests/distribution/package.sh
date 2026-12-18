@@ -4,12 +4,12 @@ set -euo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 archive=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 state=$(mktemp -d)
+export GOVERUN_TEST_FIXTURES=1
 export GOVERUN_HOME="$state/home" GOVERUN_PROJECT="gvrtest$(openssl rand -hex 6)"
 export npm_config_cache="$state/cache" npm_config_audit=false npm_config_fund=false
 export PATH="$state/bin/bin:$PATH"
 cleanup() {
   local outcome=$?
-  if [[ -f "$GOVERUN_HOME/playground.key" ]]; then goverun demo reset; fi
   if [[ -d "$GOVERUN_HOME/.goverun" ]]; then
     local config=(-f "$state/bin/lib/node_modules/goverun/runtime/compose.yaml") path
     for path in "$GOVERUN_HOME"/.goverun/*/app.yaml; do
@@ -52,12 +52,6 @@ export COMPOSE_PROJECT_NAME="$GOVERUN_PROJECT"
 export COMPOSE_FILE="$state/bin/lib/node_modules/goverun/runtime/compose.yaml"
 for file in "$GOVERUN_HOME"/.goverun/*/app.yaml; do COMPOSE_FILE+=":$file"; done
 docker compose exec -T web-probe python3 - < "$repo/tests/web/isolation.py"
-# Coexist with the ordinary services and verify the npm tarball's browser journey.
-npx -y --offline --package="$archive" goverun demo --no-open | node "$repo/tests/distribution/playground.cjs"
-goverun demo stop
-goverun demo --no-open | sed 's/#.*/#redacted/'
-goverun demo reset
-test ! -e "$GOVERUN_HOME/playground.key"
 node "$repo/tests/web/transport.cjs"
 node "$repo/tests/web/load.cjs"
 node "$repo/tests/web/browser.cjs"

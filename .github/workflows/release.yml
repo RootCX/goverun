@@ -161,10 +161,11 @@ jobs:
           npm ci --prefix tests/web --ignore-scripts
           tests/web/node_modules/.bin/playwright-core install --with-deps chromium
           tests/distribution/package.sh "$PWD/dist/goverun-cli-$VERSION.tgz"
+          bash tests/distribution/accounts.sh "$PWD/dist/goverun-cli-$VERSION.tgz"
           bash tests/distribution/identity.sh "$PWD/dist/goverun-cli-$VERSION.tgz"
           tests/orm/run.sh "$PWD/dist/goverun-cli-$VERSION.tgz"
           helm template goverun "dist/goverun-$VERSION.tgz" --set delivery=true >/dev/null
-          helm template app "dist/goverun-workload-$VERSION.tgz" --set appId=demo,gatewayIP=192.0.2.1 --set-string image="$(jq -r .core images.json)" >/dev/null
+          helm template app "dist/goverun-workload-$VERSION.tgz" --set appId=portal,gatewayIP=192.0.2.1 --set-string image="$(jq -r .core images.json)" >/dev/null
           helm template db "dist/goverun-database-$VERSION.tgz" --set-string 'apiCidrs[0]=192.0.2.1/32' --set-string image="registry.invalid/db:16.13@sha256:$(printf 'a%.0s' {1..64})" >/dev/null
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -199,10 +200,10 @@ jobs:
           sha256sum -c SHA256SUMS
           version="${GITHUB_REF_NAME#v}"
           cat > notes.md <<'END'
-          Try the expense app with Léa, Paul and Sarah. Change permissions, compare SQL results and inspect the audit trail. You’ll need Node.js 22+ and Docker Compose 2.33.1+.
+          Create your organization and enroll your first administrator with a password and an authenticator. You’ll need Node.js 22+ and Docker Compose 2.33.1+.
 
           ```sh
-          npx goverun@VERSION demo
+          npx goverun@VERSION up
           ```
 
           To deploy your own app, install the CLI with `npm install -g goverun@VERSION`. For an existing PostgreSQL app, review the supported schemas and bind each transaction to the request identity before deploying. Schema inspection leaves development data in place.

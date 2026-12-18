@@ -9,12 +9,12 @@ const guides = {
   ps: 'goverun ps [-a | --all] [--json]\n\nList apps and service status. Include stopped apps with -a.\nRegistered means Core has a workload. Running requires observed replica status on Kubernetes.',
   logs: 'goverun logs [APP] [-f | --follow] [--tail LINES]\n\nShow the last 80 lines of app output. Use -f to follow new lines.',
   describe: 'goverun describe [APP] [--json]\n\nSee the deployment, services, data scopes and row security.',
-  access: 'goverun access [APP] [--user USER] [--json]\n\nList accounts or inspect one account’s grants.\nTo change local access, use goverun access APP viewer|editor|editor-delete|none [USER].',
+  access: 'goverun access [APP] [--user USER] [--json]\n\nList accounts or inspect one account’s grants.\nSet access with goverun access APP viewer|editor|editor-delete|none EMAIL.',
   audit: 'goverun audit [APP] [--changes | --denied | --requests] [--user USER] [--since 1h] [--limit 20] [--json]\n\n'+
     'Show recent activity, newest first. Times are local. Use --since with m, h or d.\n'+
     '--changes      Committed changes only\n--denied       Denied decisions and HTTP 401/403 responses\n'+
-    '--requests     All recorded HTTP responses\n--trace UUID   Inspect a request and its direct children\n--raw          Legacy local operator output (requires APP)\n\n'+
-    'Examples\n  goverun audit --user paul --since 1h\n  goverun audit shop --changes -n 10\n\nFor paginated evidence, use goverun audit --server URL --app ID [--trace UUID] [--after ID] [--json].'
+    '--requests     All recorded HTTP responses\n--trace UUID   Inspect a request and its direct children\n\n'+
+    'Examples\n  goverun audit --user paul@example.com --since 1h\n  goverun audit shop --changes -n 10\n\nFor paginated evidence, use goverun audit --server URL --app ID [--trace UUID] [--after ID] [--json].'
 }
 
 export function consoleHelp(command) {
@@ -62,9 +62,9 @@ function filters({limit='20',since,changes,denied,requests,trace='',user=''}) {
   return {count:limit,seconds,who:user,trace:trace.toLowerCase(),mode:changes ? 'changes' : denied ? 'denied' : requests ? 'requests' : 'all'}
 }
 
-export async function inspectApps(command,args,project,appId) {
+export async function inspectApps(command,args,project,appId,localCore) {
   const {values:v,positionals} = parseArgs({args,options:{...options[command],server:user,'token-file':user},allowPositionals:true})
-  const server = v.server ?? process.env.GOVERUN_SERVER
+  const server = v.server ?? process.env.GOVERUN_SERVER ?? localCore
   const remote = server !== undefined
   if (v['token-file'] !== undefined && (!remote || !v['token-file'])) throw new Error('Use --token-file PATH with a company server.')
   const list = command === 'ps'
@@ -79,7 +79,15 @@ export async function inspectApps(command,args,project,appId) {
   if (v.tail !== undefined && !/^[1-9]\d{0,4}$/.test(v.tail)) throw new Error('Choose a line count between 1 and 99999.')
   const show = (data,render) => v.json ? console.log(JSON.stringify(data,null,2)) : render(data)
   if (remote) {
-    const data = await companyView(server,command,app,v,scope)
+    let data = await companyView(server,command,app,v,scope)
+    if (localCore && (list || command==='describe')) {
+      const {apps}=localProject(project)
+      const actual = row => {
+        const container=apps.find(a=>a.app===row.app)
+        return container ? {...row,...container} : row
+      }
+      data=list ? data.map(actual) : actual(data)
+    }
     if (command === 'logs') return
     const target = v.server === undefined ? '' : ' --server '+new URL(server).origin
     if (list) return show(data.filter(a => v.all || a.status !== 'stopped'),rows => listApps(rows,v.all,target))

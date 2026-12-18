@@ -264,7 +264,14 @@ pub(crate) async fn revoke_role(
 
     let mut tx = role_change(&pool, identity.user_id).await?;
     let admin_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM (SELECT 1 FROM rootcx_system.rbac_assignments WHERE role = 'admin' FOR UPDATE) t",
+        if crate::routes::accounts::enabled() {
+            "SELECT COUNT(*) FROM (SELECT 1 FROM rootcx_system.rbac_assignments r
+               JOIN rootcx_system.native_accounts a ON a.user_id=r.user_id
+               JOIN rootcx_system.users u ON u.id=r.user_id
+              WHERE r.role='admin' AND u.disabled_at IS NULL FOR UPDATE OF r) t"
+        } else {
+            "SELECT COUNT(*) FROM (SELECT 1 FROM rootcx_system.rbac_assignments WHERE role = 'admin' FOR UPDATE) t"
+        },
     ).fetch_one(&mut *tx).await?;
 
     if body.role == "admin" && admin_count <= 1 {

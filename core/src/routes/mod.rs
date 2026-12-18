@@ -1,3 +1,4 @@
+pub(crate) mod accounts;
 pub mod auth;
 pub(crate) mod console;
 mod crons;

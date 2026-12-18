@@ -5,11 +5,14 @@ FROM (
     json_strip_nulls(json_build_object(
       'verb',e.details->>'verb', 'status',e.details->'status',
       'outcome',e.details->>'outcome', 'table',e.details->>'table',
-      'record_id',e.details->>'record_id'
+      'record_id',e.details->>'record_id',
+      'user',CASE WHEN e.kind='account' THEN e.details->>'user' END,
+      'operation',CASE WHEN e.kind='account' THEN e.details->>'operation' END
     )) AS details
   FROM rootcx_system.governance_evidence e LEFT JOIN rootcx_system.users u ON e.actor=u.id
   WHERE e.app_id=$1
-    AND ($2='' OR u.email=$2 OR e.actor::text=$2)
+    AND ($2='' OR u.email=$2 OR e.actor::text=$2
+        OR (e.kind='account' AND (e.subject::text=$2 OR e.details->>'user'=$2)))
     AND ($3=0 OR e.at>=now()-make_interval(secs=>$3::integer))
     AND ($4::uuid IS NULL OR e.trace=$4 OR e.parent_trace=$4)
     AND CASE
@@ -17,7 +20,7 @@ FROM (
       WHEN $5='requests' THEN e.kind='response'
       WHEN $5='denied' THEN e.allowed=false OR (e.kind='response' AND e.details->>'status' IN ('401','403'))
       WHEN $4 IS NOT NULL THEN true
-      ELSE e.kind IN ('write','deployment','identity','import','rbac') OR e.allowed=false
+      ELSE e.kind IN ('write','deployment','identity','import','rbac','account') OR e.allowed=false
         OR (e.kind='response' AND (e.action='web' OR e.details->>'status' ~ '^[45]'))
         OR (e.kind='installation' AND e.action='app_installations.INSERT')
     END

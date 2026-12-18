@@ -113,6 +113,15 @@ async fn identity_from_claims(state: &SharedRuntime, claims: jwt::Claims) -> Res
     if !principal_enabled(state.pool(), user_id).await {
         return Err(ApiError::Unauthorized("principal disabled".into()));
     }
+    if crate::routes::accounts::enabled() {
+        let valid = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM rootcx_system.users u WHERE u.id=$1 AND u.disabled_at IS NULL
+              AND (u.kind <> 'human' OR EXISTS (SELECT FROM rootcx_system.sessions s
+                JOIN rootcx_system.native_accounts a ON a.user_id=s.user_id
+                WHERE s.user_id=u.id AND s.id=$2 AND s.expires_at>now())))"
+        ).bind(user_id).bind(claims.session_id).fetch_one(state.pool()).await?;
+        if !valid { return Err(ApiError::Unauthorized("session revoked or expired".into())); }
+    }
     Ok(Identity { user_id, email: claims.email })
 }
 

@@ -36,13 +36,17 @@ fn decode_with_validation(
 }
 
 pub fn encode_access(config: &AuthConfig, user_id: Uuid, email: &str) -> Result<String, RuntimeError> {
+    encode_session(config, user_id, email, None)
+}
+
+pub(crate) fn encode_session(config: &AuthConfig, user_id: Uuid, email: &str, session_id: Option<Uuid>) -> Result<String, RuntimeError> {
     let now = chrono::Utc::now().timestamp();
     encode(
         config,
         &Claims {
             sub: user_id.to_string(),
             email: email.to_string(),
-            session_id: None,
+            session_id,
             aud: None,
             scope: None,
             exp: now + config.access_ttl.as_secs() as i64,

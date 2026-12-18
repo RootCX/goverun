@@ -4,7 +4,7 @@
 
 Goverun is a self-hosted application server that enables organizations to enforce access policies, control data access, and audit changes across internal apps and AI agents, regardless of how they’re built.
 
-[Governance model](./GOVERNANCE-MODEL.md) · [Deploy your app](#deploy-your-app) · [Connect your ORM](#connect-your-orm) · [Try the Playground](#try-the-playground) · [Watch the demo](https://www.youtube.com/watch?v=5-3QN7xrM_k)
+[Governance model](./GOVERNANCE-MODEL.md) · [Deploy your app](#deploy-your-app) · [Connect your ORM](#connect-your-orm)
 
 ## Getting started
 
@@ -19,6 +19,14 @@ npm install -g ./goverun-cli.tgz
 npx skills add "$(npm root -g)/goverun" --skill goverun
 ```
 
+Start Goverun once per installation.
+
+```sh
+goverun up
+```
+
+Name your organization and create your administrator account. Set a password, add the setup key to your authenticator and enter the six-digit code. Save the recovery code separately. You’re now signed in. Existing installations with test identities need a [fresh profile](#self-hosting).
+
 Open your existing project in Codex and send this prompt.
 
 > $goverun connect my existing app to Goverun
@@ -29,7 +37,7 @@ The agent prepares your HTTP server, connects your ORM to PostgreSQL if needed, 
 goverun deploy
 ```
 
-Goverun starts locally and prints a private sign-in link. Open it within 90 seconds. Local deployments use test identities. To deploy for your team, follow the [Kubernetes deployment guide](./deploy/onprem/README.md#deploy-an-app).
+Run `goverun login APP` with the deployed app ID to open it as yourself. Keep the one-time link private. To give a colleague access, [invite them](#permissions-and-audit-logs). For a shared installation, follow the [Kubernetes guide](./deploy/onprem/README.md).
 
 ### See what’s running
 
@@ -106,26 +114,9 @@ with Session(engine) as db, db.begin():
     titles = db.scalars(select(Expense.title)).all()
 ```
 
-4. Deploy and open the sign-in link. For a first local visit, the skill can include a small synthetic catalog and test identity with `goverun inspect --link --sample FILE`. [Sample format](./skills/goverun/SKILL.md#make-the-first-local-visit-useful). Existing apps skip this setup on redeployment. The company deployment path never uses local samples.
+4. Run `goverun deploy`. The app starts with empty tables. For a policy that maps private data to a customer ID, verify the employee and the existing customer record, then run `goverun link-user --app shop "$EMAIL" "$CUSTOMER_ID"`. Linking an identity does not create a customer. Private rows stay inaccessible without a link.
 
-```sh
-goverun deploy
-```
-
-For a local shop without samples and with the [example schema](./skills/goverun/references/postgresql.md#scope-every-table), seed a synthetic customer and product once. Linking an identity does not create a customer. A missing link leaves private rows inaccessible.
-
-```sh
-fixtures=$(mktemp -d)
-echo '{"table":"users","rows":[{"id":42,"name":"Paul"}]}' > "$fixtures/users.json"
-echo '{"table":"products","rows":[{"id":7,"name":"Notebook","price":12}]}' > "$fixtures/products.json"
-goverun seed --app shop "$fixtures/users.json"
-goverun seed --app shop "$fixtures/products.json"
-goverun access shop editor paul
-goverun link-user --app shop paul 42
-goverun login shop paul
-```
-
-If you expand a policy later, reapply the local editor role with `goverun access shop editor paul` to grant the new permissions. Run `goverun audit <app-id>` with your app ID to see the schema revision and committed changes. For Kubernetes, [submit a revision for approval](./deploy/onprem/README.md#review-an-orm-deployment).
+If you expand a policy later, reapply the local editor role with `goverun access shop editor "$EMAIL"` to grant the new permissions. Run `goverun audit <app-id>` with your app ID to see the schema revision and committed changes. For Kubernetes, [submit a revision for approval](./deploy/onprem/README.md#review-an-orm-deployment).
 
 Every deployment reads the catalog again. The CLI sends selected table definitions and access rules to Core. Schema inspection sends no rows, credentials or migration scripts. Keep sensitive files out of the Docker build context. Keep `governance.json` in version control.
 
@@ -147,29 +138,9 @@ Use ordinary tables with lowercase names and a single `id` primary key (UUID or 
 goverun init tasks
 ```
 
-This creates a [Next.js task list](./next) in `tasks/` and deploys it locally. Open the sign-in link in the terminal to use the test account `dev@tasks.test`. Choose a different directory name to give your app a different ID.
+This creates a [Next.js task list](./next) in `tasks/` and deploys it locally. Run `goverun login tasks` to open it. Choose a different directory name to give your app a different ID.
 
 [Deploy to Kubernetes](./deploy/onprem/README.md#deploy-an-app) · [Browse examples](#examples)
-
-### Try the Playground
-
-Run the expense app locally with sample data.
-
-```sh
-goverun demo
-```
-
-The Playground opens in your browser. Switch between test accounts, change permissions, and inspect requests and database writes.
-
-1. Submit Léa’s train ticket. Switch to Paul and try to submit his taxi receipt.
-2. Give Paul the **Editor** role and retry. Compare the same SQL query under both accounts.
-3. Ask the Finance Agent to approve the taxi, first as Paul, then as his manager, Sarah. Change the agent’s permissions and check the audit trail.
-
-The [Playground](./playground) runs Next.js, Goverun, and PostgreSQL in a separate Docker project. The agent calls a real Core tool with a fixed instruction. You don’t need an AI provider or API key. Keep the local link private. Anyone with the link can control the test accounts.
-
-Add `--no-open` to print the link without opening a browser. Run `goverun demo stop` to pause the Playground. Repeat the first command to resume, or run `goverun demo reset` to erase its data.
-
-[![Watch the Goverun demo on YouTube](./assets/goverun-demo.png)](https://www.youtube.com/watch?v=5-3QN7xrM_k)
 
 ## How it works
 
@@ -177,27 +148,30 @@ Add `--no-open` to print the link without opening a browser. Run `goverun demo s
 
 ## Permissions and audit logs
 
-Use the [task list](#create-a-new-app) to change permissions without redeploying the app.
+Each employee has one account across the organization. On a shared installation, set `GOVERUN_SERVER` to the HTTPS address of Core. As an administrator, set `EMAIL` to your colleague’s address and `APP` to your deployed app ID.
 
-| Command | Result |
-| --- | --- |
-| `goverun access tasks viewer` | Switch to read-only access. Adding a task returns **Permission denied**. |
-| `goverun access tasks editor` | Restore access to add and complete tasks. |
-| `goverun audit tasks` | See who changed each task and which request triggered the change. |
-
-<details>
-<summary>Try the same app as a second user</summary>
-
-```bash
-goverun access tasks editor sam
-goverun login tasks sam
+```sh
+goverun users invite "$EMAIL"
 ```
 
-After adding a task as yourself, open Sam’s link in a private window. Sam sees an empty checklist. Both sessions use the [same query](./next/app/page.tsx) and [connection pool](./next/app/database.ts). PostgreSQL applies the row policy for each transaction.
+Send the one-time code privately. The invitation expires in 24 hours. Your colleague runs `goverun activate` on their own machine to set a password and enroll an authenticator. Activation alone grants no app access.
 
-Run `goverun access tasks none sam` and refresh the page. Goverun returns HTTP 403 before the request reaches the app.
+```sh
+goverun users
+goverun access "$APP" viewer "$EMAIL"
+goverun access "$APP" --user "$EMAIL"
+```
 
-</details>
+Your colleague can now run `goverun login "$APP"`. The CLI only opens apps as the signed-in user. Change access at any time, without redeploying.
+
+```sh
+goverun access "$APP" editor "$EMAIL"
+goverun audit "$APP" --user "$EMAIL"
+goverun access "$APP" none "$EMAIL"
+goverun audit "$APP" --denied
+```
+
+Use `goverun users disable "$EMAIL"` to suspend a member across apps. See the [CLI guide](./cli/README.md) for role assignments and account recovery.
 
 ## Examples
 
@@ -212,7 +186,7 @@ Run `goverun access tasks none sam` and refresh the page. Goverun returns HTTP 4
 
 ## Self-hosting
 
-**Docker Compose** runs locally with test identities on ports `9100` and `9101`. Docker builds your app and uses prebuilt Goverun images. To run a second isolated installation, set these variables in the same shell before running any CLI commands.
+**Docker Compose** runs locally with native accounts on ports `9100` and `9101`. Docker builds your app and uses prebuilt Goverun images. To run a second isolated installation, set these variables in the same shell before running any CLI commands.
 
 ```sh
 export GOVERUN_HOME="$HOME/.goverun-test" GOVERUN_PROJECT=goverun-test
@@ -240,7 +214,7 @@ export COMPOSE_PROJECT_NAME=gvrtest
 ./goverun stop
 ```
 
-Run `node --test tests/distribution/checks.mjs` for CLI checks. Run `bash tests/distribution/identity.sh /path/to/goverun-cli.tgz` with the matching Core image available locally to exercise tenant bootstrap and CLI sign-in against a disposable OIDC provider. With a matching package and `psql`, run `tests/orm/run.sh /path/to/goverun-cli.tgz` for 200 users each on [SQLAlchemy](tests/orm/claims), [Next.js and Prisma](tests/orm/procurement), [Hibernate](tests/orm/support), [GORM](tests/orm/inventory) and a [seven-table shop](tests/orm/shop). These fixtures deliberately attempt prohibited operations. Keep them out of deployments. The [replicated kind suite](./deploy/onprem/README.md#test-on-kind) runs the full developer, reviewer and operator flow against two tenants.
+Run `node --test tests/distribution/checks.mjs` for CLI checks and `bash tests/distribution/accounts.sh /path/to/goverun-cli.tgz` for account, MFA and access tests. Set `GOVERUN_TEST_SCALE=1` for 200 additional accounts with distinct authenticators. Run `bash tests/distribution/identity.sh /path/to/goverun-cli.tgz` with the matching Core image available locally to exercise tenant bootstrap and CLI sign-in against a disposable OIDC provider. With a matching package and `psql`, run `tests/orm/run.sh /path/to/goverun-cli.tgz` for 200 users each on [SQLAlchemy](tests/orm/claims), [Next.js and Prisma](tests/orm/procurement), [Hibernate](tests/orm/support), [GORM](tests/orm/inventory) and a [seven-table shop](tests/orm/shop). These fixtures deliberately attempt prohibited operations. Keep them out of deployments. The [replicated kind suite](./deploy/onprem/README.md#test-on-kind) runs the full developer, reviewer and operator flow against two tenants.
 
 ## License
 

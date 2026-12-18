@@ -120,6 +120,7 @@ pub async fn serve(runtime: SharedRuntime, port: u16) -> Result<(), std::io::Err
             || std::env::var("GOVERUN_LOCAL_IMPORT").as_deref() == Ok("1") {
             router = routes::governance::register(router);
         }
+        router = routes::accounts::register(router);
         router = routes::console::register(router).layer(axum::middleware::from_fn_with_state(
             runtime.clone(), crate::governance::request_audit::observe));
     }

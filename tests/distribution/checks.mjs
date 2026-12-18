@@ -14,7 +14,7 @@ const cli = fileURLToPath(new URL('../../cli/bin.mjs', import.meta.url))
 const image = 'sha256:' + 'a'.repeat(64)
 
 test('CLI validates names and remote targets before invoking Docker', () => {
-  assert.match(execFileSync(process.execPath,[cli,'--help'],{ encoding:'utf8' }), /goverun demo.*[\s\S]*goverun init[\s\S]*deploy/)
+  assert.match(execFileSync(process.execPath,[cli,'--help'],{ encoding:'utf8' }), /goverun init[\s\S]*deploy/)
   for (const args of [['demo','--server','https://example.org'],['demo','reset','tasks'],['login','postgres'],['create','../app','--app','pg_reserved'],['deploy','--image',image]]) {
     assert.equal(spawnSync(process.execPath,[cli,...args]).status, 1)
   }
@@ -139,6 +139,7 @@ function fixture(t) {
   t.after(() => rmSync(dir, {recursive:true, force:true}))
   const file = join(dir,'governance.json')
   const env = {
+    GOVERUN_TEST_FIXTURES:'1', COMPOSE_PROJECT_NAME:'gvrtest',
     PATH: dir + ':' + process.env.PATH,
     HOME: dir,
     GOVERUN_DEV_DATABASE_URL: 'postgresql://dev:secret%3Dtest@127.0.0.1:5533/app?sslmode=require',
@@ -449,9 +450,9 @@ test('the quickstart and all three source charts match the CLI release', () => {
   const { version } = JSON.parse(read('cli/package.json'))
   const quickstart = read('README.md')
   if (version.includes('-dev.')) {
-    assert.ok(quickstart.includes('goverun demo'))
+    assert.ok(quickstart.includes('goverun up'))
     assert.doesNotMatch(quickstart,/\b(?:npm|npx)\b[^\n]*\bgoverun@\d+\.\d+\.\d+-dev\./)
-  } else assert.ok(quickstart.includes('npx goverun@' + version + ' demo'))
+  } else assert.ok(quickstart.includes('npx goverun@' + version + ' up'))
   for (const [dir, name] of [['chart', 'goverun'], ['workload', 'goverun-workload'], ['database', 'goverun-database']]) {
     const lines = read('deploy/onprem/' + dir + '/Chart.yaml').split('\n')
     assert.ok(lines.includes('name: ' + name), dir)
@@ -472,11 +473,8 @@ test('private npm installs expose only public runtime files to non-root Compose 
     const mode = path => statSync(path).mode & 0o777
     assert.equal(mode(home), 0o700)
     assert.equal(mode(dir), 0o700)
-    assert.deepEqual(readdirSync(dir).sort(), ['docker', 'playground'])
-    assert.deepEqual(readdirSync(join(dir,'playground')).sort(), ['agent','core.ts','expenses','server.ts'])
-    for (const name of ['playground', 'playground/agent', 'playground/expenses'])
-      assert.equal(mode(join(dir,name)), 0o755)
-    for (const name of ['docker/operator.ts', 'docker/web.ts', 'playground/agent/index.ts', 'playground/agent/agent.json', 'playground/expenses/manifest.json', 'playground/core.ts', 'playground/server.ts']) {
+    assert.deepEqual(readdirSync(dir), ['docker'])
+    for (const name of ['docker/operator.ts', 'docker/web.ts']) {
       assert.equal(mode(join(dir,name)), 0o444)
       assert.deepEqual(readFileSync(join(dir,name)), readFileSync(join(source,name)))
     }
@@ -703,7 +701,7 @@ const [cmd,...args]=process.argv.slice(2)
 if (process.env.GOVERUN_TOKEN || process.env.GOVERUN_DEV_DATABASE_URL) process.exit(1)
 if (cmd==='context') console.log('unix:///test.sock')
 else if (cmd==='ps') {
-  if (!args.includes('label=com.docker.compose.project=goverun')) process.exit(1)
+  if (!args.includes('label=com.docker.compose.project=gvrtest')) process.exit(1)
   const service=(n,name,state='running',port='',label='')=>
     console.log([String(n).repeat(64),name,state,'Up',port,label].join('\t'))
   service(1,'core','running','127.0.0.1:9292->9101/tcp')
@@ -755,7 +753,7 @@ test('console rejects invalid filters, remote Docker and ambiguous access comman
     ['ps','shop'],['ps','--server','https://invalid.invalid'],['describe','../shop'],
     ['logs','shop','--tail','-1'],['access','shop','--user','paul','editor'],['access','shop','editor','--json']])
     assert.notEqual(f.run(...args).status,0,args.join(' '))
-  const r=spawnSync(process.execPath,[cli,'ps'],{env:{PATH:f.dir+':'+process.env.PATH,DOCKER_HOST:'tcp://remote.invalid'},encoding:'utf8'})
+  const r=spawnSync(process.execPath,[cli,'ps'],{env:{PATH:f.dir+':'+process.env.PATH,GOVERUN_TEST_FIXTURES:'1',COMPOSE_PROJECT_NAME:'gvrtest',DOCKER_HOST:'tcp://remote.invalid'},encoding:'utf8'})
   assert.notEqual(r.status,0)
   assert.match(r.stderr,/local Docker socket/)
   assert.ok(!readdirSync(f.dir).includes('invoked'))

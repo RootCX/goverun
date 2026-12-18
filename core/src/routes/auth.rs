@@ -42,6 +42,7 @@ fn user_response(row: UserRow) -> AuthUserResponse {
 fn decode_refresh(config: &AuthConfig, token: &str) -> Result<(Uuid, Uuid), ApiError> {
     let claims = jwt::decode_unscoped(config, token)
         .map_err(|_| ApiError::Unauthorized("invalid refresh token".into()))?;
+    if !claims.email.is_empty() { return Err(ApiError::Unauthorized("not a refresh token".into())); }
     let session_id = claims.session_id.ok_or_else(|| ApiError::Unauthorized("not a refresh token".into()))?;
     let user_id: Uuid = claims.sub.parse().map_err(|_| ApiError::Unauthorized("invalid token subject".into()))?;
     Ok((user_id, session_id))
@@ -114,7 +115,8 @@ pub async fn auth_mode(State(rt): State<SharedRuntime>) -> Result<Json<JsonValue
 
     Ok(Json(json!({
         "authRequired": true,
-        "magicLinkEnabled": magic_link_enabled && !crate::extensions::oidc::managed_tenant(),
+        "native": crate::routes::accounts::enabled(),
+        "magicLinkEnabled": magic_link_enabled && !crate::extensions::oidc::managed_tenant() && !crate::routes::accounts::enabled(),
         "providers": providers.iter().map(|(id, name)| json!({ "id": id, "displayName": name })).collect::<Vec<_>>(),
     })))
 }
@@ -159,6 +161,9 @@ pub async fn delete_user(
     let pool = super::pool(&rt);
     require_admin(&pool, identity.user_id).await?;
 
+    if crate::routes::accounts::enabled() {
+        return Err(ApiError::BadRequest("Disable this account to preserve its history".into()));
+    }
     // Lock admin rows to prevent concurrent revoke/delete races on the last-admin guard
     let mut tx = pool.begin().await?;
     let admin_count: i64 = sqlx::query_scalar(

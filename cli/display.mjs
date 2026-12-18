@@ -165,6 +165,8 @@ function summary({kind,action='',allowed,details:d={},permission},requests) {
     return 'HTTP '+(d.status ?? '—')+' · '+(d.verb ?? 'Response')+
       (d.outcome && d.outcome !== 'complete' ? ' · '+d.outcome : '')
   }
+  if (kind === 'account' && action === 'access')
+    return (d.operation === 'none' ? 'Access revoked' : 'Access set to '+d.operation)+' · '+d.user
   if (kind === 'binding') return 'Database identity verified'
   if (kind === 'identity' && typeof action === 'string' && action.startsWith('orm_identities.'))
     return (action.endsWith('DELETE') ? 'Customer unlinked' : 'Customer linked')+(d.user ? ' · '+d.user : '')

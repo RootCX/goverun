@@ -8,6 +8,7 @@ import { homedir, tmpdir } from 'node:os'
 import { initPolicy, policy, snapshot } from './schema.mjs'
 import { linkCandidate, linkSource, localSource } from './source.mjs'
 import { checkStartup } from './check.mjs'
+import { accountCommand, accountFile, initialize, localAdministrator, localOrigin, prepareAccounts, localMapping } from './accounts.mjs'
 import { inspectApps, consoleHelp } from './console.mjs'
 import { withTrial } from './trial.mjs'
 import { composeSource } from './compose-source.mjs'
@@ -32,24 +33,35 @@ Apps and governance
   Run goverun audit --help for examples and filters.
 
 Build and deploy
-  goverun demo [stop|reset] [--no-open]  Explore permissions in an isolated local app
   goverun init [name]                   Create and run a local app
   goverun create [name]                 Create a project without starting Docker
   goverun inspect [directory] [--app ID] [--schema NAME] [--compose SERVICE]
                                         Draft or check governance.json. Use --catalog to see metadata without writing.
                                         --link remembers a local Compose service or loopback URL including its password.
-                                        --sample FILE with --link prepares synthetic data for a new local app.
   goverun check [directory]             Check policy and isolated container startup without deployment
   goverun check --trial [--probe PATH]  Test a fresh local deployment, sign in, check HTTP and clean up
   goverun deploy [directory]            Deploy a Dockerfile from this directory
-  goverun up | stop                     Start or pause local services
+  goverun stop                          Pause local services
 
-Local accounts
-  goverun login APP [USER]              Print a local sign-in link
-  goverun access APP ROLE [USER]        Grant viewer, editor, editor-delete or none
-  goverun seed --app APP FILE           Load a synthetic local catalog or identity fixture
-  goverun link-user|unlink-user --app APP USER CUSTOMER_ID
-                                        Map a local test user to a private integer owner
+Accounts and permissions
+  goverun up                            Create the organization and enroll the first administrator
+  goverun setup --server URL            Initialize a native tenant with its installation key
+  goverun users                         List accounts and pending invitations
+  goverun users audit                   Inspect the last 100 account events
+  goverun users invite|cancel EMAIL      Issue or cancel a private activation code
+  goverun users disable|enable EMAIL     Suspend or restore an account
+  goverun activate                      Accept an invitation and set up MFA
+  goverun login                         Sign in with your password and authenticator or company SSO
+  goverun login APP                     Get a private link to the app as the signed-in user
+  goverun whoami                        Show your signed-in account
+  goverun logout                        Revoke all your native sessions
+  goverun recover [--lost-authenticator] Reset credentials with your recovery code and remaining factor
+  goverun access APP ROLE EMAIL          Set viewer, editor, editor-delete or none
+  goverun roles                         List roles and permissions
+  goverun roles create ROLE PERM...     Create a custom role
+  goverun roles assign|revoke ROLE EMAIL
+  goverun link-user|unlink-user --app APP EMAIL CUSTOMER_ID
+  Use --server URL or GOVERUN_SERVER for a remote account.
 
 Company server
   goverun login --server URL [--provider ID]   Sign in with your company account
@@ -83,6 +95,9 @@ async function main([command, ...args]) {
   if (command === 'help' && args.length === 1) return main([args[0],'--help'])
   if (!command) return console.log(`Goverun ${version}
 
+  goverun up         Start Goverun and set up your organization
+  goverun login      Sign in to your account
+  goverun users      Manage employees and invitations
   goverun deploy     Deploy this app locally
   goverun ps         List running apps
   goverun describe   See how this app is governed
@@ -95,30 +110,48 @@ Run goverun --help for all commands.`)
   if (['--version', '-v'].includes(command)) return console.log(version)
   if (command === 'ls') command = 'ps'
   const reading = ['ps','describe','access','audit','logs'].includes(command)
-  if (!['demo','operator'].includes(command) && args.some(a => a === '-h' || a === '--help')) {
+  if (command !== 'operator' && args.some(a => a === '-h' || a === '--help')) {
     if (reading) return console.log(consoleHelp(command))
     const usage = help.split('\n').filter(line => line.startsWith('  goverun '+command+' '))
     return console.log(usage.length && !['check','inspect'].includes(command) ? usage.join('\n') : help)
   }
   const bundled = existsSync(join(root, 'runtime/images.json'))
   const projectName = bundled ? process.env.GOVERUN_PROJECT || 'goverun-local' : process.env.COMPOSE_PROJECT_NAME || 'goverun'
+  const runtime = join(root, bundled ? 'runtime' : '..')
+  const local = bundled ? resolve(process.env.GOVERUN_HOME || join(homedir(), '.goverun')) : resolve(runtime, '.goverun')
+  const state = bundled ? local : runtime
+  const fixtures = process.env.GOVERUN_TEST_FIXTURES === '1' && /^gvrtest[a-z0-9_-]*$/.test(projectName)
+    && !existsSync(accountFile(state))
   const explicit = args.some(a => a === '--server' || a.startsWith('--server='))
   const company = explicit || process.env.GOVERUN_SERVER !== undefined
   const auditServer = command === 'audit' && company && args.some(a => a === '--app' || a.startsWith('--app='))
   const raw = command === 'audit' && args.length === 2 && args[1] === '--raw' && !args[0].startsWith('-')
-  const change = command === 'access' && args.length >= 2 && !args[0].startsWith('-') && !args[1].startsWith('-')
-  if (company && (change || raw)) throw new Error('Local test roles and raw operator output are unavailable on a company server.')
-  if (reading && !auditServer && !raw && !change) return inspectApps(command,args,projectName,appId)
+  const accessArgs = command==='access' ? parseArgs({args,allowPositionals:true,strict:false,options:{
+    server:{type:'string'},'token-file':{type:'string'},user:{type:'string'},json:{type:'boolean'}
+  }}).positionals : []
+  const change = accessArgs.length>=2
+  if (['whoami','logout','setup','users','activate','recover','roles'].includes(command) ||
+      ((!fixtures || company) && (command==='login' || change)))
+    return accountCommand(command,args,appId)
+  if (raw && (!fixtures || company)) throw new Error('Use goverun audit APP --json.')
+  if (reading && !auditServer && !raw && !change) {
+    if (!company && !fixtures) {
+      if (command === 'logs') await localAdministrator()
+      else return inspectApps(command,args,projectName,appId,localOrigin())
+    }
+    return inspectApps(command,args,projectName,appId)
+  }
   if (company && !explicit && ['deploy','init','up','stop','link-user','unlink-user','seed'].includes(command))
     throw new Error('A company server is selected. Pass --server explicitly for company changes or unset GOVERUN_SERVER for local use.')
   if (change && (!['viewer','editor','editor-delete','none'].includes(args[1]) || args.length > 3))
     throw new Error('Use goverun access APP --user USER to inspect grants or goverun access APP viewer|editor|editor-delete|none [USER] to change them.')
   if (raw) args.pop()
-  if (command === 'demo') return (await import('./demo.mjs')).demo(args)
   if (command === 'operator') {
     const script = ['bootstrap', 'recover'].includes(args[0]) ? args.shift().replace(/^recover$/, 'recovery') : 'onprem'
     return run('python3', ['-B', join(root, 'operator', script + '.py'), ...args])
   }
+  const unattended = command==='up' && args.length===1 && args[0]==='--stdin'
+  if (unattended) args=[]
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
     ...(auditServer ? {json:{type:'boolean'}} : {}),
     trial: {type:'boolean'}, probe: {type:'string'}, compose: {type:'string'}, catalog: {type:'boolean'}, sample: {type:'string'},
@@ -181,6 +214,7 @@ Run goverun --help for all commands.`)
     return
   }
   if (['compose','catalog','sample'].some(k => k in values)) throw new Error('These options require goverun inspect.')
+  if (command === 'seed' && !fixtures) throw new Error('Use a reviewed import for existing rows.')
   const mapping = ['link-user','unlink-user'].includes(command)
   if (mapping || command === 'seed') {
     if (!values.app) throw new Error('Supply --app APP.')
@@ -188,6 +222,7 @@ Run goverun --help for all commands.`)
     if (mapping && values.server && Object.keys(values).every(k => ['app','server','token-file','plan'].includes(k)))
       return remote(command,id,values,positionals)
     if (Object.keys(values).some(k => k !== 'app')) throw new Error(help)
+    if (mapping && !fixtures) return localMapping(command,id,positionals)
     if (mapping) {
       if (positionals.length !== 2 || !/^[a-z][a-z0-9_]{0,30}$/.test(positionals[0]))
         throw new Error('Supply a local test user name and customer ID, e.g. --app shop paul 42.')
@@ -207,11 +242,11 @@ Run goverun --help for all commands.`)
     }
     return remote(command, id, values, positionals)
   }
-  const runtime = join(root, bundled ? 'runtime' : '..')
-  const local = bundled ? resolve(process.env.GOVERUN_HOME || join(homedir(), '.goverun')) : resolve(runtime, '.goverun')
   const env = {
     GOVERUN_STATE_DIR: local,
     GOVERUN_LEGACY_AUDIT: raw ? '1' : undefined,
+    GOVERUN_SESSION_FILE: undefined,
+    GOVERUN_CLI_INTERNAL: '1',
     GOVERUN_DEV_DATABASE_URL: undefined,
     GOVERUN_TOKEN: undefined,
     GOVERUN_IMPORT_FILE: undefined,
@@ -226,7 +261,9 @@ Run goverun --help for all commands.`)
   }
   const invoke = (...cmd) => executeLocal(env,run,...cmd)
   if (mapping) return invoke(command,appId(values.app),...positionals)
-  if (command === 'seed') return invoke(command,appId(values.app))
+  if (command === 'seed') {
+    return invoke(command,appId(values.app))
+  }
   if (['init', 'create', 'deploy', 'check'].includes(command)) {
     if (positionals.length > 1) throw new Error('Provide one directory.')
     const existing = command === 'deploy' || command === 'check'
@@ -257,10 +294,10 @@ Run goverun --help for all commands.`)
       const n = Object.keys(schema.tables).length
       console.log('Policy checked · '+n+(n === 1 ? ' table' : ' tables'))
     }
-    if (samples) {
+    if (samples && (trial || fixtures)) {
       validateSamples(samples, schema)
       schema.localSamples = samples
-      if (command !== 'deploy') console.log('Local samples for a new app only · ' + Object.keys(samples).join(', '))
+      if (command !== 'deploy') console.log('Temporary trial data · ' + Object.keys(samples).join(', '))
     }
     if (command === 'check' && !trial) {
       const core = bundled ? read(join(runtime,'images.json')).core : 'goverun-core:local'
@@ -277,6 +314,10 @@ Run goverun --help for all commands.`)
         return executeLocal(settings,execute,'deploy',id)
       }
       if (trial) return await withTrial(runtime,env,id,probe,deploy)
+      if (!fixtures) {
+        if (!existsSync(accountFile(state))) throw new Error('Run goverun up to create your organization first.')
+        env.GOVERUN_SESSION_FILE=await localAdministrator()
+      }
       return deploy(env,run)
     } finally {
       if (temp) rmSync(temp,{recursive:true,force:true})
@@ -285,6 +326,11 @@ Run goverun --help for all commands.`)
   if (values.app || !['up','stop','login','access','audit'].includes(command)) throw new Error(help)
   if (['up', 'stop'].includes(command)) {
     if (positionals.length) throw new Error(help)
+    if (command==='up' && !fixtures) {
+      prepareAccounts(state)
+      invoke(command)
+      return initialize(state,unattended)
+    }
     return invoke(command)
   }
   const [name, ...options] = positionals

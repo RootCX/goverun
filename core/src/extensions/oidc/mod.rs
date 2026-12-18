@@ -132,6 +132,7 @@ impl RuntimeExtension for OidcExtension {
     }
 
     fn routes(&self) -> Option<Router<SharedRuntime>> {
+        if crate::routes::accounts::enabled() { return None; }
         Some(Router::new()
             .route("/api/v1/auth/oidc/providers", get(routes::list_providers).post(routes::upsert_provider))
             .route("/api/v1/auth/oidc/providers/{id}", delete(routes::delete_provider))

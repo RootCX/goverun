@@ -185,6 +185,7 @@ impl Runtime {
         // have added the created_by columns to hooks/webhooks/crons tables).
         crate::governance::delegation::migrate_existing_triggers(&pool).await?;
 
+        routes::accounts::install(&pool).await?;
         extensions::oidc::seed_from_env(&pool, &secret_manager).await?;
 
         let apps_dir = self.data_dir.join("apps");

@@ -9,6 +9,20 @@ if [[ -f images.json ]]; then
   mkdir -p "${GOVERUN_STATE_DIR:?}"
   cd "$GOVERUN_STATE_DIR"
 fi
+if [[ "${COMPOSE_PROJECT_NAME:-}" != gvrtest* || -f .goverun/accounts.json ]]; then
+  unset GOVERUN_TEST_FIXTURES
+fi
+if ! $packaged && [[ "${GOVERUN_CLI_INTERNAL:-}" != 1 && "${GOVERUN_TEST_FIXTURES:-}" != 1 ]]; then
+  case "${1:-}" in
+    deploy|inspect)
+      if [[ "${2:-}" =~ ^[a-z][a-z0-9_]{0,30}$ && -d "apps/$2" ]]; then
+        exec node cli/bin.mjs "$1" "apps/$2" "${@:3}"
+      fi
+      exec node cli/bin.mjs "$@" ;;
+    create) ;;
+    *) exec node cli/bin.mjs "$@" ;;
+  esac
+fi
 if ! $packaged && [[ "${1:-}" == inspect || ( "${1:-}" == deploy && -z "${GOVERUN_IMPORT_FILE:-}" ) ]]; then
   # The source launcher uses the same inspector as the npm package.
   if [[ "${2:-}" =~ ^[a-z][a-z0-9_]{0,30}$ && ( "$1" == inspect || -f "apps/$2/governance.json" ) ]]; then
@@ -17,7 +31,7 @@ if ! $packaged && [[ "${1:-}" == inspect || ( "${1:-}" == deploy && -z "${GOVERU
 fi
 if ! $packaged; then
   case "${1:-}" in
-    ps|ls|describe|logs) exec node cli/bin.mjs "$@" ;;
+    ps|ls|describe|logs) if [[ "${GOVERUN_CLI_INTERNAL:-}" != 1 ]]; then exec node cli/bin.mjs "$@"; fi ;;
     audit) if [[ "${GOVERUN_LEGACY_AUDIT:-}" != 1 ]]; then exec node cli/bin.mjs "$@"; fi ;;
     access) if [[ $# -le 2 || "${3:-}" == -* ]]; then exec node cli/bin.mjs "$@"; fi ;;
   esac
@@ -53,6 +67,7 @@ compose() {
   for file in .goverun/*/app.yaml; do
     if [[ -f "$file" ]]; then files+=(-f "$file"); fi
   done
+  if [[ -f .goverun/accounts.json ]]; then files+=(-f .goverun/accounts.json); fi
   if $packaged && [[ -f .goverun/networks.json ]]; then files+=(-f .goverun/networks.json); fi
   docker compose "${files[@]}" "$@"
 }
@@ -92,7 +107,16 @@ state=".goverun/$app"
 host=${app//_/-}
 
 operator() {
-  compose run --rm --no-deps -T -e GOVERUN_WEB -e CONNECTOR_SECRET operator "$@"
+  if [[ -f .goverun/accounts.json ]]; then
+    [[ -s "${GOVERUN_SESSION_FILE:-}" ]] || { echo "Run goverun login." >&2; exit 1; }
+    { cat "$GOVERUN_SESSION_FILE"; printf '\n'; cat; } |
+      compose run --rm --no-deps -T -e GOVERUN_WEB -e CONNECTOR_SECRET -e GOVERUN_SIGNED=1 operator "$@"
+  elif [[ "${GOVERUN_TEST_FIXTURES:-}" == 1 || "${COMPOSE_PROJECT_NAME:-}" == gvrcheck* ]]; then
+    compose run --rm --no-deps -T -e GOVERUN_WEB -e CONNECTOR_SECRET operator "$@"
+  else
+    echo "Run goverun up to create your organization first." >&2
+    exit 1
+  fi
 }
 
 web_deploy() {

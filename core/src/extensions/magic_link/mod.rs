@@ -89,7 +89,7 @@ impl RuntimeExtension for MagicLinkExtension {
     }
 
     fn routes(&self) -> Option<Router<SharedRuntime>> {
-        if super::oidc::managed_tenant() {
+        if super::oidc::managed_tenant() || crate::routes::accounts::enabled() {
             return None;
         }
         Some(Router::new()

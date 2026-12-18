@@ -7,6 +7,8 @@ let entities = ["tasks"]
 const origin = "http://127.0.0.1:" + (process.env.GOVERUN_CORE_PORT || "9100")
 const [command, app, ...args] = process.argv.slice(2)
 const action = command === "import" ? "deploy" : command
+const signed = process.env.GOVERUN_SIGNED === "1"
+let body: Uint8Array | undefined
 const user = (action === "access" ? args[1] : args[0]) ?? "dev"
 const role = `local:${app}:${user}`
 const email = `${user}@${app}.test`
@@ -172,6 +174,15 @@ async function main() {
   }
   if (mapping && (!/^[1-9]\d{0,18}$/.test(args[1]) || BigInt(args[1]) > 9223372036854775807n))
     throw new Error("Supply a local user and a positive customer ID.")
+  if (signed) {
+    if (!["deploy","close"].includes(action)) throw new Error("Use the authenticated CLI.")
+    const payload = await Bun.stdin.bytes()
+    const cut = payload.indexOf(10)
+    if (cut < 1) throw new Error("Missing session.")
+    token = new TextDecoder().decode(payload.subarray(0,cut)).trim()
+    body = payload.subarray(cut+1)
+    await api("/accounts")
+  }
   if (action === "close" && web) {
     const db = new SQL(process.env.LOCAL_DATABASE_URL!)
     try {
@@ -190,6 +201,7 @@ async function main() {
     } finally { await db.close() }
     return
   }
+  if (signed) return execute()
   const session = await authenticate()
   token = session.accessToken
   try {
@@ -228,8 +240,9 @@ async function execute() {
     return
   }
   if (web && action === "deploy") {
-    const raw = await Bun.stdin.text()
+    const raw = body ? new TextDecoder().decode(body) : await Bun.stdin.text()
     const input = command === "import" ? JSON.parse(raw) : {}
+    if (signed && input.localSamples) throw new Error("Synthetic samples are disabled.")
     if (input.localSamples) {
       const db = new SQL(process.env.LOCAL_DATABASE_URL!)
       try {
@@ -249,7 +262,7 @@ async function execute() {
     let linked = false
     try {
       await provision(db, contract, process.env.CONNECTOR_SECRET ?? "")
-      if (mapped && !samples) {
+      if (!signed && mapped && !samples) {
         const [row] = await db`SELECT 1 FROM rootcx_system.orm_identities i
           JOIN rootcx_system.users u ON u.id=i.user_id WHERE i.app_id=${app} AND u.email=${email}`
         linked = Boolean(row)
@@ -259,12 +272,13 @@ async function execute() {
     }
     entities = contract.dataContract.map((t) => t.entityName)
     console.log(`Deployed ${app} · http://${app.replaceAll("_", "-")}.localhost:${process.env.GOVERUN_WEB_PORT || "9101"}`)
-    if (mapped && !samples)
+    if (signed && mapped) console.log("Private rows require a verified customer link.")
+    if (!signed && mapped && !samples)
       console.log(linked ? `Customer linked · ${email}` : `No customer linked to ${email}. Private customer rows are unavailable.`)
     console.log(`Inspect access    ./goverun access ${app}`)
     console.log(`View activity     ./goverun audit ${app}`)
   } else if (action === "deploy") {
-    const archive = await Bun.stdin.bytes()
+    const archive = body ?? await Bun.stdin.bytes()
     const form = new FormData()
     form.set("archive", new Blob([archive]), "release.tar")
     const release = await api<{ digest: string }>(`/apps/${app}/releases`, form)
@@ -272,6 +286,10 @@ async function execute() {
   } else {
     const installed = await api<{ dataContract: Entity[] }>(`/apps/${app}`)
     if (web) entities = installed.dataContract.map((t) => t.entityName)
+  }
+  if (signed) {
+    console.log(`Open this app     ./goverun login ${app}`)
+    return
   }
   if (action === "audit") {
     if (web) {

@@ -10,6 +10,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 package=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 project="gvrtest$(openssl rand -hex 6)"
 root=$(mktemp -d)
+export GOVERUN_TEST_FIXTURES=1
 export GOVERUN_HOME="$root/home" GOVERUN_PROJECT="$project" COMPOSE_PROJECT_NAME="$project"
 export npm_config_cache="$root/cache" npm_config_audit=false npm_config_fund=false
 unset GOVERUN_DEV_DATABASE_URL COMPOSE_FILE GOVERUN_TOKEN

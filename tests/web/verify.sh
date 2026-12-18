@@ -5,6 +5,7 @@ cd "$(dirname "$0")/../.."
   echo "Use a fresh checkout with COMPOSE_PROJECT_NAME=gvrtest and free ports 9100 and 9101." >&2
   exit 1
 }
+export GOVERUN_TEST_FIXTURES=1
 ./goverun up
 ./goverun create tasks
 ./goverun deploy tasks | sed 's/#.*/#redacted/'

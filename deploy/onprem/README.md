@@ -70,7 +70,7 @@ Users need `app:claims:invoke` and row permissions such as `app:claims:expenses.
 
 ### Grant access
 
-Use the tenant API with an administrator token. `goverun access shop` lists company grants when a server is selected. The role assignment shortcut is local only. After an employee signs in, verify their ID through the administrator directory (`GET /api/v1/users`). Employees can check their own ID at `GET /api/v1/auth/me`.
+Sign in as an administrator and select the Core origin with `GOVERUN_SERVER`. Use `goverun access shop viewer "$EMAIL"` to grant access, `goverun access shop --user "$EMAIL"` to inspect it and `goverun access shop none "$EMAIL"` to revoke it. For custom roles, use the [CLI](../../cli/README.md#manage-employees) or the tenant API with an administrator token.
 
 | Request | JSON body |
 | --- | --- |
@@ -174,6 +174,18 @@ goverun operator bootstrap "${tenant[@]}" --pki /secure/tenant-a --app portal
 ```
 
 This creates a restricted namespace, database credentials and certificates for Core, PostgreSQL and `portal`. Back up the private CA directory outside the cluster. Use a different directory for each tenant.
+
+### Use native accounts
+
+Choose one authentication method per fresh tenant. To use native accounts, generate an installation key privately and provide its SHA-256 digest in the namespace created above.
+
+```bash
+key=$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')
+printf %s "$key" | openssl dgst -sha256 -binary | xxd -p -c 32 | tr -d '\n' |
+  kubectl "${tenant[@]}" create secret generic goverun-enrollment --from-file=sha256=/dev/stdin
+```
+
+Keep the original key in a password manager until enrollment. Set `nativeAuthSecret: goverun-enrollment` in your tenant values. Omit `identitySecret` and the provider settings. Configure the HTTPS ingress and install Core as described below. Once Core is reachable, run `goverun setup --server https://core.example.com` and enter the original installation key privately. Complete MFA enrollment and save the recovery code. Clear the shell variable with `unset key`. Core accepts one bootstrap per database. Keep the digest Secret available for restarts. See [Manage employees](../../cli/README.md#manage-employees).
 
 ### Connect your identity provider
 
