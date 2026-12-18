@@ -1,4 +1,5 @@
 pub mod auth;
+pub(crate) mod console;
 mod crons;
 pub(crate) mod crud;
 pub(crate) mod deploy;

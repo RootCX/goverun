@@ -34,7 +34,7 @@ function copyFiles(source, target, files) {
 const save = (path, data) => writeFileSync(join(dist, path), data)
 try {
   mkdirSync(join(dist,'runtime/docker'), { recursive: true })
-  for (const file of ['package.json','bin.mjs','remote.mjs','schema.mjs','source.mjs','compose-source.mjs','samples.mjs','check.mjs','trial.mjs','console.mjs','local.mjs','display.mjs','demo.mjs','mounts.mjs']) copy('cli/'+file, join(dist,file))
+  for (const file of ['package.json','bin.mjs','remote.mjs','schema.mjs','source.mjs','compose-source.mjs','samples.mjs','check.mjs','trial.mjs','console.mjs','company.mjs','local.mjs','display.mjs','demo.mjs','mounts.mjs']) copy('cli/'+file, join(dist,file))
   copyFiles('skills/goverun', join(dist,'skills/goverun'), ['SKILL.md', 'scripts/ready.mjs', 'agents/openai.yaml', 'references/postgresql.md', 'references/operations.md'])
   copy('NOTICE',join(dist,'NOTICE'))
   copy('LICENSE.md',join(dist,'LICENSE.md'))
@@ -66,7 +66,7 @@ try {
     throw new Error('The local distribution must only use prebuilt server images.')
   save('runtime/compose.yaml', compose)
   const charts = {
-    chart: ['_helpers.tpl', 'bootstrap.yaml', 'budget.yaml', 'core.yaml', 'network.yaml',
+    chart: ['_helpers.tpl', 'bootstrap.yaml', 'budget.yaml', 'console.yaml', 'core.yaml', 'network.yaml',
       'postgres.yaml', 'services.yaml', 'storage.yaml', 'web.yaml'],
     workload: ['_helpers.tpl', 'app.yaml'],
     database: ['cluster.yaml', 'network.yaml']

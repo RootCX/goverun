@@ -8,7 +8,7 @@ import { homedir, tmpdir } from 'node:os'
 import { initPolicy, policy, snapshot } from './schema.mjs'
 import { linkCandidate, linkSource, localSource } from './source.mjs'
 import { checkStartup } from './check.mjs'
-import { inspectLocal, consoleHelp } from './console.mjs'
+import { inspectApps, consoleHelp } from './console.mjs'
 import { withTrial } from './trial.mjs'
 import { composeSource } from './compose-source.mjs'
 import { loadSamples, validateSamples } from './samples.mjs'
@@ -20,7 +20,7 @@ const read = file => JSON.parse(readFileSync(file, 'utf8'))
 const { version } = read(join(root, 'package.json'))
 const help = `Goverun ${version}
 
-Local apps
+Apps and governance
   goverun ps [-a]                       List apps, status and URLs
   goverun describe [APP]                Show services, data scopes and row security
   goverun access [APP] [--user USER]    See who can use an app and what they can do
@@ -28,6 +28,7 @@ Local apps
   goverun logs [APP] [-f]               Read or follow application logs
 
   Omit [APP] inside the app directory. Use --json with ps, describe, access or audit.
+  Use --server URL or set GOVERUN_SERVER to inspect a company server.
   Run goverun audit --help for examples and filters.
 
 Build and deploy
@@ -71,9 +72,9 @@ function run(cmd, args, extra = {}, input) {
   if (result.status !== 0) throw new Error(cmd + ' failed with status ' + result.status)
 }
 
-function appId(name) {
+function appId(name, company = false) {
   const id = name.replaceAll('-', '_')
-  if (!/^[a-z][a-z0-9_]{0,30}$/.test(id) || /^(core|postgres|rootcx|pooled|public|information_schema|rootcx_system|rootcx_ext|pgmq|cron|control|operator)$|^pg_/.test(id))
+  if (id.length > (company ? 41 : 31) || !/^[a-z][a-z0-9_]*$/.test(id) || /^(core|postgres|rootcx|pooled|public|information_schema|rootcx_system|rootcx_ext|pgmq|cron|control|operator)$|^pg_/.test(id))
     throw new Error('Use a lowercase app name starting with a letter, or pass --app <name>.')
   return id
 }
@@ -101,10 +102,15 @@ Run goverun --help for all commands.`)
   }
   const bundled = existsSync(join(root, 'runtime/images.json'))
   const projectName = bundled ? process.env.GOVERUN_PROJECT || 'goverun-local' : process.env.COMPOSE_PROJECT_NAME || 'goverun'
-  const auditServer = command === 'audit' && args.some(a => a === '--server' || a.startsWith('--server='))
+  const explicit = args.some(a => a === '--server' || a.startsWith('--server='))
+  const company = explicit || process.env.GOVERUN_SERVER !== undefined
+  const auditServer = command === 'audit' && company && args.some(a => a === '--app' || a.startsWith('--app='))
   const raw = command === 'audit' && args.length === 2 && args[1] === '--raw' && !args[0].startsWith('-')
   const change = command === 'access' && args.length >= 2 && !args[0].startsWith('-') && !args[1].startsWith('-')
-  if (reading && !auditServer && !raw && !change) return inspectLocal(command,args,projectName,appId)
+  if (company && (change || raw)) throw new Error('Local test roles and raw operator output are unavailable on a company server.')
+  if (reading && !auditServer && !raw && !change) return inspectApps(command,args,projectName,appId)
+  if (company && !explicit && ['deploy','init','up','stop','link-user','unlink-user','seed'].includes(command))
+    throw new Error('A company server is selected. Pass --server explicitly for company changes or unset GOVERUN_SERVER for local use.')
   if (change && (!['viewer','editor','editor-delete','none'].includes(args[1]) || args.length > 3))
     throw new Error('Use goverun access APP --user USER to inspect grants or goverun access APP viewer|editor|editor-delete|none [USER] to change them.')
   if (raw) args.pop()
@@ -121,6 +127,8 @@ Run goverun --help for all commands.`)
     provider: { type: 'string' }, app: { type: 'string' }, server: { type: 'string' }, image: { type: 'string' },
     'token-file': { type: 'string' }, 'request-id': { type: 'string' }, record: { type: 'string' }, wait: { type: 'boolean' }
   } })
+  if (company && (command === 'login' || auditServer)) values.server ??= process.env.GOVERUN_SERVER
+  if (company && values.server !== undefined && !values.server.trim()) throw new Error('Specify your Goverun server URL.')
   const { trial, probe = '/' } = values
   if (trial || values.probe !== undefined) {
     if (command !== 'check' || !trial || positionals.length || Object.keys(values).some(k => !['trial','probe'].includes(k)))
@@ -140,14 +148,14 @@ Run goverun --help for all commands.`)
     if (!positionals.length && Object.keys(values).every(k => ['server','provider'].includes(k)))
       return remote(command, null, values, [])
     if (positionals.length === 1 && Object.keys(values).every(k => ['server','token-file'].includes(k)))
-      return remote(command, appId(positionals[0]), values, [])
+      return remote(command, appId(positionals[0],true), values, [])
     throw new Error('Use goverun login --server URL for company sign-in or goverun login APP --server URL to open an app.')
   }
   if (command === 'audit' && Object.keys(values).length) {
     if (!values.server || !values.app || positionals.length ||
         Object.keys(values).some(k => !['server','app','trace','after','token-file','json'].includes(k)))
       throw new Error('Use goverun audit --server URL --app APP [--trace UUID] [--after ID].')
-    return remote(command, appId(values.app), values, [])
+    return remote(command, appId(values.app,true), values, [])
   }
   if (values.trace !== undefined || values.after !== undefined) throw new Error('Only goverun audit accepts --trace and --after.')
   if (command === 'inspect') {

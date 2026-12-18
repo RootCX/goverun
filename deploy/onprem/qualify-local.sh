@@ -64,4 +64,5 @@ fi
 for step in load framework direct fourth rotation recovery upgrade; do
   python3 -B deploy/onprem/tests/qualify.py "$step" "$state"
 done
+python3 -B deploy/onprem/tests/console.py "$state"
 python3 -B deploy/onprem/tests/report.py "$state" "$out"

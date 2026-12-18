@@ -1,7 +1,7 @@
 import { styleText } from 'node:util'
 
 // Escape terminal control characters even when a value comes from Core.
-const safe = value => String(value ?? '—').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,'')
+export const safe = value => String(value ?? '—').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,'')
 const paint = (style,value) => process.stdout.isTTY && !('NO_COLOR' in process.env) && process.env.TERM !== 'dumb'
   ? styleText(style,safe(value)) : safe(value)
 const dim = s => paint('dim',s)
@@ -33,7 +33,7 @@ function table(headers, rows, compact) {
     color(i === row.length-1 ? s : s.padEnd(widths[i]))).join('  '))
 }
 
-const title = value => value[0].toUpperCase()+value.slice(1)
+const title = value => safe(value.charAt(0).toUpperCase()+value.slice(1))
 function hint(...commands) {
   const full = commands.join('   ·   ')
   const lines = full.length+6 <= columns() ? [full] : commands
@@ -41,26 +41,31 @@ function hint(...commands) {
   for (const command of lines) console.log((command.length+6 <= columns() ? dim('Next  ') : '')+safe(command))
 }
 
-export function listApps(apps,all) {
+export function listApps(apps,all,target) {
+  const remote = target !== undefined
+  if (remote && !apps.length) return console.log(all ? 'No registered apps.' : 'No apps to show. Use goverun ps -a to include stopped apps.')
   if (!apps.length) return console.log(all ? 'No local apps. Run goverun deploy from an app directory.'
     : 'No running apps. Use goverun ps -a to include stopped apps.')
-  table(['APP','STATUS','DATABASE','URL'],apps.map(a => [a.app,title(a.status),
+  table(['APP','STATUS','DATABASE','URL'],apps.map(a => [a.app,title(a.status)+(a.replicas ? ' '+a.replicas.ready+'/'+a.replicas.desired : ''),
     a.components.connector ? 'PostgreSQL' : '—',a.url]), rows => {
       for (const [app,status,db,url] of rows) {
         console.log(bold(app)+'  '+status+(db === '—' ? '' : ' · '+db))
         if (url !== '—') console.log(url)
       }
     })
-  hint('goverun describe '+apps[0].app)
+  if (remote && apps.some(a => a.status === 'registered'))
+    console.log(dim('Core registration only. Enable console.live in Helm to see replica status.'))
+  hint('goverun describe '+apps[0].app+(target ?? ''))
 }
 
-export function describe(data) {
-  const {app,status,components,url,generation,registered,policyEnabled,tables,installedAt,lastRequest,lastWrite} = data
+export function describe(data,target) {
+  const {app,status,components,url,generation,registered,policyEnabled,tables,installedAt,lastRequest,lastWrite,replicas} = data
   const divider = app.length+status.length+(url?.length ?? 0)+4 > columns() ? '\n' : '  '
   console.log(bold(app)+'  '+title(status)+(url ? divider+safe(url) : ''))
   if (!data.metadataAvailable) return console.log('Deployment details unavailable. Run goverun up to start the local database.')
-  console.log('Deployment    '+(generation ? '#'+generation+' · '+clock(installedAt) : 'No active installation'))
-  const services = Object.entries(components).map(([name,state]) => name+' '+state)
+  console.log('Deployment    '+(generation ? '#'+safe(generation)+' · '+clock(installedAt) : 'No active installation'))
+  if (replicas) console.log('Replicas      '+safe(replicas.ready)+' of '+safe(replicas.desired)+' ready · '+safe(replicas.updated)+' updated')
+  const services = Object.entries(components).map(([name,state]) => safe(name)+' '+safe(state))
   const statuses = services.join(' · ')
   console.log('Services      '+(statuses.length+14 <= columns() ? statuses
     : status === 'running' ? 'All '+services.length+' running' : services.join('\n              ')))
@@ -75,8 +80,8 @@ export function describe(data) {
       ({shared:'Shared',mapped:'Linked customer',user:'Own rows',parent:'Via parent'})[t.scope] ?? 'See policy',
       t.owner,t.enforced ? 'Enforced' : 'Check policy']),rows =>
         table(['TABLE','SCOPE'],rows.map(([name,scope,,rls]) => [name,rls === 'Enforced' ? scope : 'Check policy'])))
-  } else console.log(components.connector ? 'No app tables found.' : 'HTTP only · no managed database')
-  hint('goverun access '+app,'goverun audit '+app)
+  } else console.log(components.connector ? 'No app tables found.' : target !== undefined ? 'No managed tables found.' : 'HTTP only · no managed database')
+  hint('goverun access '+app+(target ?? ''),'goverun audit '+app+(target ?? ''))
 }
 
 const operations = ['read','create','update','delete']
@@ -88,10 +93,13 @@ function grants(user) {
   return ops.length ? ops.map(title).join(', ') : 'Open app'
 }
 
-export function accessList({app,users,needsLink},who) {
-  console.log(bold(app)+'  '+dim('Local test accounts'))
+export function accessList({app,users,needsLink,truncated},who,target) {
+  const remote = target !== undefined
+  console.log(bold(app)+'  '+dim(remote ? 'Company accounts' : 'Local test accounts'))
+  if (truncated) console.log('Showing the first 1000 accounts. Use --user with an email or UUID.')
+  if (remote && !users.length) return console.log('No matching app grants or customer links.')
   if (!users.length) return console.log('No local roles for this app.')
-  const header = ['USER','ACCESS','DATA GRANTS']
+  const header = ['USER',remote ? 'OPEN APP' : 'ACCESS','DATA GRANTS']
   if (needsLink) header.push('CUSTOMER')
   table(header,users.map(u => {
     const row = [u.user,u.pending ? 'Pending' : u.invoke ? 'Enabled' : 'Disabled',grants(u)]
@@ -100,7 +108,10 @@ export function accessList({app,users,needsLink},who) {
   }))
   if (needsLink && users.some(u => u.invoke && !u.linked))
     console.log('\nA customer link is required for customer rows.')
-  if (!who) return hint('goverun access '+app+' --user '+users[0].user)
+  if (!who) {
+    const example = remote && !/^[a-zA-Z0-9._+@-]+$/.test(users[0].user) ? 'EMAIL' : users[0].user
+    return hint('goverun access '+app+' --user '+example+(target ?? ''))
+  }
   const [user] = users
   if (!user.invoke || user.wildcard) return
   const rules = new Map()
@@ -121,11 +132,12 @@ export function accessList({app,users,needsLink},who) {
         }
       })
   }
-  hint('goverun audit '+app+' --user '+who)
+  if (/^[a-zA-Z0-9._+@-]+$/.test(who)) hint('goverun audit '+app+' --user '+who+(target ?? ''))
 }
 
-function actor(event,app) {
+function actor(event,app,remote) {
   const {email,actor} = event
+  if (remote && email) return email
   if (email === 'operator@example.invalid') return 'Local operator'
   if (email?.endsWith('@'+app+'.test')) return email.split('@')[0]
   if (email) return email
@@ -166,7 +178,7 @@ function summary({kind,action='',allowed,details:d={},permission},requests) {
 export function auditList(app,events,options={}) {
   console.log(bold(app)+'  '+dim(options.changes ? 'Committed changes' : options.denied ? 'Denials and HTTP 401/403' : options.requests ? 'HTTP responses' : 'Activity'))
   if (!events.length) return console.log('No matching events.')
-  table(['LOCAL TIME','WHO','WHAT HAPPENED'],events.map(e => [clock(e.at),actor(e,app),summary(e,options.requests)]),
+  table(['LOCAL TIME','WHO','WHAT HAPPENED'],events.map(e => [clock(e.at),actor(e,app,options.remote),summary(e,options.requests)]),
     rows => {
       for (const [time,who,message] of rows) {
         console.log(dim(time)+'  '+bold(who))

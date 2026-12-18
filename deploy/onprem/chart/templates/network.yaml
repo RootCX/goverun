@@ -1,3 +1,4 @@
+{{- $console := merge (dict "live" false "logs" false) (.Values.console | default dict) -}}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata: {name: deny-by-default}
@@ -71,6 +72,15 @@ spec:
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
           podSelector: {matchLabels: {k8s-app: kube-dns}}
       ports: [{port: 53, protocol: TCP}, {port: 53, protocol: UDP}]
+    {{- if $console.live }}
+    {{- if empty $console.apiServer }}{{ fail "console.live needs explicit console.apiServer destinations" }}{{ end }}
+    {{- range $console.apiServer }}
+    {{- if not (regexMatch "^([0-9.]+/32|[0-9a-fA-F:]+/128)$" .cidr) }}{{ fail "use one API server IP per destination (/32 or /128)" }}{{ end }}
+    {{- if or (lt (int .port) 1) (gt (int .port) 65535) }}{{ fail "set an API server port" }}{{ end }}
+    - to: [{ipBlock: {cidr: {{ .cidr | quote }} }}]
+      ports: [{port: {{ int .port }}, protocol: TCP}]
+    {{- end }}
+    {{- end }}
     {{- range .Values.coreHttpsCidrs }}
     {{- if or (eq . "0.0.0.0/0") (eq . "::/0") }}{{ fail "use explicit destinations for Core HTTPS egress" }}{{ end }}
     - to: [{ipBlock: {cidr: {{ . | quote }} }}]

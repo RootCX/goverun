@@ -1,6 +1,6 @@
 # Goverun CLI
 
-Install the CLI package that matches your server. Use Node.js 22+ and Docker Compose 2.33.1+. Verify the installed version with `goverun --version`.
+Install the CLI package that matches your server. Use Node.js 22+. Local deployments also require Docker Compose 2.33.1+. Verify the installed version with `goverun --version`.
 
 ```sh
 goverun demo
@@ -52,6 +52,27 @@ The local timeline shows recent events first. A committed change replaces its su
 
 Use `--json` with `ps`, `describe`, `access` or `audit` for scripts. These views use local Docker access and read-only queries against the selected local project. The legacy `goverun audit shop --raw` output can include record titles. Keep it private.
 
+## Inspect a company server
+
+Use your Core HTTPS address. The CLI connects to Core with your company identity. You don’t need a Kubernetes account or a database password.
+
+```sh
+export GOVERUN_SERVER=https://core.example.com
+goverun login
+goverun ps
+goverun describe shop
+goverun access shop --user lea@example.com
+goverun audit shop --denied --since 1h
+goverun audit shop --changes --json
+goverun logs shop --tail 50 --follow
+```
+
+Use `--server URL` to select a server for one command. With a company server selected, omitting the app ID requires a local `governance.json` or `manifest.json`. Use a company email or user UUID for `--user`. The timeline filters work the same way as they do locally. Company events are scoped to one app and the user filter matches the actor. Tenant-wide role changes have a separate audit history.
+
+`GOVERUN_SERVER` selects the target for sign-in and inspection. Company deployments and identity changes still require an explicit `--server`. Local role changes are unavailable while a company server is selected. Run `unset GOVERUN_SERVER` to return to local apps.
+
+For automation, use `--token-file PATH` or `GOVERUN_TOKEN` with the intended server. See [company CLI permissions](https://github.com/RootCX/goverun/tree/main/deploy/onprem#company-cli) for live status and log access.
+
 ## Open a company app
 
 With your company's matching CLI installed, use the Core address supplied by your platform team and the ID of an app you have permission to open.
@@ -61,7 +82,7 @@ goverun login --server https://core.example.com
 goverun login shop --server https://core.example.com
 ```
 
-The first command signs you in through your company provider and saves a private session for that Core. The second prints a one-time app link. Open it within 90 seconds and keep it out of chat and shared logs. To open another app, repeat the second command with its ID. Without `--server`, `goverun login shop` uses the local test environment.
+The first command signs you in through your company provider and saves a private session for that Core. The second prints a one-time app link. Open it within 90 seconds and keep it out of chat and shared logs. To open another app, repeat the second command with its ID. Without `--server` or `GOVERUN_SERVER`, `goverun login shop` uses the local test environment.
 
 ## Check an audit trace
 

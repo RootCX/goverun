@@ -155,15 +155,30 @@ async function audit(send, app, {trace, after, json}) {
   if (events.length > page.length) console.error('More events available. Repeat with --after ' + page.at(-1).id)
 }
 
-export async function remote(command, app, options, args) {
-  const server = new URL(options.server)
+export function coreOrigin(value) {
+  if (!URL.canParse(value)) throw new Error('Specify your Goverun server URL.')
+  const server = new URL(value)
   const loopback = ['127.0.0.1', '[::1]'].includes(server.hostname)
   if ((server.protocol !== 'https:' && !(loopback && server.protocol === 'http:')) ||
       server.username || server.password || server.pathname !== '/' || server.search || server.hash)
     throw new Error('Use an HTTPS Core origin. HTTP is allowed only on loopback.')
-  if (command === 'login' && !app) return login(server, options)
-  const token = credentials(server, options['token-file']).trim()
+  return server
+}
+
+export function accessToken(server, file) {
+  if (!file && process.env.GOVERUN_TOKEN && process.env.GOVERUN_SERVER !== undefined &&
+      coreOrigin(process.env.GOVERUN_SERVER).origin !== server.origin)
+    throw new Error('GOVERUN_TOKEN belongs to another server. Use a token file for this server.')
+  const token = credentials(server, file).trim()
   if (!/^[!-~]+$/.test(token)) throw new Error('Provide a Goverun access token via GOVERUN_TOKEN or --token-file.')
+  return token
+}
+
+export async function remote(command, app, options, args) {
+  const server = coreOrigin(options.server)
+  const loopback = ['127.0.0.1', '[::1]'].includes(server.hostname)
+  if (command === 'login' && !app) return login(server, options)
+  const token = accessToken(server, options['token-file'])
   const privateReply = command === 'login' || command === 'audit'
   const suffix = {login:'/web-session', action:'/actions'}[command] ?? '/deployments'
   const endpoint = server.origin + '/api/v1/' + (command === 'audit' ? 'audit/evidence' : 'apps/' + app + suffix)

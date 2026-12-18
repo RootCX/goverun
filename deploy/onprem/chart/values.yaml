@@ -37,3 +37,10 @@ delivery: false
 identitySecret: ""
 # Optional Secret containing actions.json. Only Core can read this policy.
 actionsSecret: ""
+
+# Core always serves registration, policy, access and audit from the tenant DB.
+# Enable live replica counts or log tails only in a dedicated tenant namespace.
+console:
+  live: false
+  logs: false
+  apiServer: [] # One {cidr: IP/32 or IPv6/128, port: 443} per API destination

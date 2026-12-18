@@ -1,3 +1,4 @@
+{{- $console := merge (dict "live" false "logs" false) (.Values.console | default dict) -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: core}
@@ -14,6 +15,9 @@ spec:
     metadata: {labels: {component: core}}
     spec:
       automountServiceAccountToken: false
+      {{- if $console.live }}
+      serviceAccountName: goverun-console
+      {{- end }}
       {{- if .Values.replicatedCore }}
       affinity:
         podAntiAffinity:
@@ -28,6 +32,13 @@ spec:
           resources: {{ toJson .Values.resources.core }}
           securityContext: {{ include "rx.security" . }}
           env:
+            {{- if $console.live }}
+            - name: GOVERUN_CLUSTER_NAMESPACE
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+            {{- if $console.logs }}
+            - {name: GOVERUN_CLUSTER_LOGS, value: "1"}
+            {{- end }}
+            {{- end }}
             {{- if .Values.actionsSecret }}
             {{- if not .Values.delivery }}{{ fail "actionsSecret requires delivery" }}{{ end }}
             - {name: GOVERUN_ACTIONS_FILE, value: /actions/actions.json}
@@ -69,6 +80,9 @@ spec:
           startupProbe: {httpGet: {path: /ready, port: 9100}, periodSeconds: 3, failureThreshold: 80}
           volumeMounts:
             - {name: db-ca, mountPath: /db-ca, readOnly: true}
+            {{- if $console.live }}
+            - {name: cluster, mountPath: /var/run/goverun-cluster, readOnly: true}
+            {{- end }}
             {{- if .Values.directApi }}
             - {name: direct, mountPath: /direct, readOnly: true}
             {{- end }}
@@ -94,6 +108,16 @@ spec:
             - {name: gateway, mountPath: /identity, readOnly: true}
             - {name: users, mountPath: /pool-users, readOnly: true}
       volumes:
+        {{- if $console.live }}
+        - name: cluster
+          projected:
+            defaultMode: 0440
+            sources:
+              - serviceAccountToken: {path: token, expirationSeconds: 900}
+              - configMap:
+                  name: kube-root-ca.crt
+                  items: [{key: ca.crt, path: ca.crt}]
+        {{- end }}
         {{- with .Values.actionsSecret }}
         - {name: actions, secret: {secretName: {{ . | quote }}, defaultMode: 0440}}
         {{- end }}

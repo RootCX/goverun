@@ -1,0 +1,35 @@
+{{- $console := merge (dict "live" false "logs" false) (.Values.console | default dict) -}}
+{{- if not (and (kindIs "bool" $console.live) (kindIs "bool" $console.logs)) }}{{ fail "console.live and console.logs must be booleans" }}{{ end }}
+{{- if and $console.logs (not $console.live) }}{{ fail "console.logs requires console.live" }}{{ end }}
+{{- if $console.live }}
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: goverun-console}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: goverun-console}
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["list"]
+  {{- if $console.logs }}
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["list"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: goverun-console}
+subjects:
+  - {kind: ServiceAccount, name: goverun-console, namespace: {{ .Release.Namespace }} }
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: goverun-console}
+{{- end }}

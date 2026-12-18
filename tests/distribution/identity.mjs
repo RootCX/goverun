@@ -1,7 +1,7 @@
 // Follow the real CLI callback against a fresh tenant. Map the two private
 // Compose hostnames to their loopback test ports only after checking origin.
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { readFileSync, statSync } from 'node:fs'
 import { createInterface } from 'node:readline'
@@ -16,7 +16,9 @@ const hop = (response,expected,local) => {
   return new URL(next.pathname + next.search,local)
 }
 async function signIn(subject,denial) {
-  const cmd = spawn('goverun',['login','--server',core],{stdio:['ignore','pipe','pipe'],timeout:30000})
+  const cmd = spawn('goverun',subject==='director' ? ['login'] : ['login','--server',core],{
+    stdio:['ignore','pipe','pipe'],timeout:30000,env:{...process.env,GOVERUN_SERVER:core}
+  })
   const done = once(cmd,'exit')
   let file = ''
   cmd.stdout.on('data', chunk=>{ file+=chunk })
@@ -62,12 +64,25 @@ async function signIn(subject,denial) {
   }
 }
 
+function inventory() {
+  const {GOVERUN_HOME,PATH} = process.env
+  return spawnSync('goverun',['ps','--json'],{encoding:'utf8',timeout:20000,
+    env:{GOVERUN_HOME,PATH,GOVERUN_SERVER:core}})
+}
+
 await signIn('paul',403)
 const director = await signIn('director')
 assert.equal((await director('users')).status,200)
+const apps = inventory()
+assert.equal(apps.status,0,apps.stderr)
+assert.deepEqual(JSON.parse(apps.stdout),[])
 assert.equal((await director('auth/magic-link/generate',{method:'POST',body:'{"email":"paul@trial.invalid"}'})).status,404)
 const paul = await signIn('paul')
 assert.equal((await paul('users')).status,403)
+const denied = inventory()
+assert.equal(denied.status,1)
+assert.equal(denied.stdout,'')
+assert.match(denied.stderr,/403.*admin:workloads.read/)
 await signIn('replacement',400)
 assert.equal((await (await director('users')).json()).length,2)
 console.log('OIDC verified: designated administrator, PKCE, signed callback, single-use nonce, private CLI session, employee directory, invitation and email boundaries')

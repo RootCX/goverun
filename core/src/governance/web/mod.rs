@@ -24,7 +24,7 @@ pub(crate) struct Config {
 }
 
 impl Config {
-    fn origin(&self, app: &str) -> String {
+    pub(crate) fn origin(&self, app: &str) -> String {
         let scheme = if self.secure { "https" } else { "http" };
         format!("{scheme}://{}.{}", app.replace('_', "-"), self.domain)
     }

@@ -58,9 +58,11 @@ async function company(t) {
   const home = fixture(t).dir
   mkdirSync(join(home,'sessions'))
   writeFileSync(join(home,'sessions',createHash('sha256').update(origin).digest('hex')), 'private-token',{mode:0o600})
-  const run = (args,reply) => {
+  const run = (args,reply,withEnv=false) => {
     respond = typeof reply === 'function' ? reply : res => res.end(JSON.stringify(reply))
-    return promisify(execFile)(process.execPath,[cli,...args,'--server',origin],{env:{GOVERUN_HOME:home}})
+    const env = {GOVERUN_HOME:home}
+    if (withEnv) env.GOVERUN_SERVER = origin
+    return promisify(execFile)(process.execPath,[cli,...args,...(withEnv ? [] : ['--server',origin])],{env})
   }
   return {calls,run}
 }
@@ -756,5 +758,68 @@ test('console rejects invalid filters, remote Docker and ambiguous access comman
   const r=spawnSync(process.execPath,[cli,'ps'],{env:{PATH:f.dir+':'+process.env.PATH,DOCKER_HOST:'tcp://remote.invalid'},encoding:'utf8'})
   assert.notEqual(r.status,0)
   assert.match(r.stderr,/local Docker socket/)
+  assert.ok(!readdirSync(f.dir).includes('invoked'))
+})
+
+test('the company console shares local views and scopes requests to the signed-in origin', async t => {
+  const {run,calls} = await company(t)
+  const app = {app:'sales_app',status:'running',components:{connector:'configured'},replicas:{ready:1,desired:1,updated:1}}
+  const reply = data => ({data,namespace:'tenant-a'})
+  const result = await run(['ps'],reply([app,{...app,app:'paused',status:'stopped'}]),true)
+  assert.match(result.stdout,/sales_app\s+Running 1\/1/)
+  assert.doesNotMatch(result.stdout,/paused/)
+  assert.match(result.stderr,/127.0.0.1.*tenant-a/)
+  const all = await run(['ls','-a','--json'],reply([app]),true)
+  assert.deepEqual(JSON.parse(all.stdout),[app])
+  assert.equal(all.stderr,'')
+  const description = await run(['describe','sales-app'],reply({...app,registered:true,metadataAvailable:true,
+    tables:[{name:'orders',scope:'mapped',owner:'customer_id',enforced:true}]}))
+  assert.match(description.stdout,/1 of 1 tables with forced RLS/)
+  assert.match(description.stdout,/goverun access sales_app --server http:\/\/127[.]0[.]0[.]1:/)
+  const account = 'lea+finance@example.org'
+  const access = await run(['access',app.app,'--user',account],reply({app:app.app,users:[
+    {user:account,invoke:true,grants:['orders.read.own']}]}))
+  assert.match(access.stdout,/Company accounts[\s\S]*Own rows/)
+  const event = {app_id:app.app,kind:'decision',email:account,allowed:false,permission:'app:sales_app:invoke'}
+  const denied = await run(['audit',app.app,'--user',account,'--denied','--since','1h','-n','3'],reply([event]),true)
+  assert.match(denied.stdout,/Denied by Goverun/)
+  const logs = await run(['logs',app.app,'-n','2'],reply([['stamp','pod','\u001b[31mhello\r\u202e']]))
+  assert.match(logs.stdout,/hello/)
+  assert.doesNotMatch(logs.stdout,/[\u001b\r\u202e]/)
+  const path = '/api/v1/console/apps'
+  assert.deepEqual(calls.map(c=>c[1]),[path,path,path+'/sales_app/describe',
+    path+'/sales_app/access?who=lea%2Bfinance%40example.org',
+    path+'/sales_app/audit?count=3&seconds=3600&who=lea%2Bfinance%40example.org&mode=denied',
+    path+'/sales_app/logs?count=2'])
+  assert.ok(calls.every(([method,,token,body])=>method==='GET' && token==='Bearer private-token' && !body))
+})
+
+test('the company console fails closed on redirection, errors and scope mismatches', async t => {
+  const {run,calls} = await company(t)
+  const hidden = err => !err.stdout && !/private-|docker/i.test(err.stderr)
+  await assert.rejects(run(['ps'],res=>res.writeHead(307,{location:'/other'}).end()),hidden)
+  for (const status of [401,403,404,409,503]) {
+    await assert.rejects(run(['logs','shop'],res=>res.writeHead(status).end('private-error')),
+      err=>hidden(err) && err.stderr.includes('HTTP '+status))
+  }
+  await assert.rejects(run(['audit','shop','--json'],{data:[{app_id:'other',details:'private-row'}]}),hidden)
+  await assert.rejects(run(['describe','shop'],{data:{app:'other',url:'private-url'}}),hidden)
+  await assert.rejects(run(['access','shop'],res=>res.end('private-token')),hidden)
+  assert.equal(calls.length,9)
+})
+
+test('a company target never turns a local operation into a company grant or falls back to Docker', t => {
+  const f = fixture(t)
+  const marker = join(f.dir,'invoked')
+  writeFileSync(join(f.dir,'docker'),'#!/bin/sh\ntouch "'+marker+'"\nexit 1\n',{mode:0o700})
+  const env = {GOVERUN_SERVER:'https://tenant.invalid',GOVERUN_TOKEN:'private-token',PATH:f.dir+':'+process.env.PATH}
+  for (const args of [['deploy'],['stop'],['access','shop','editor','paul'],['audit','shop','--raw'],
+    ['ps','--server','https://other.invalid'],['logs','shop','--tail','1001'],['access','shop','--user','dev'],
+    ['ps','--server='],['ps','--server','http://remote.invalid']]) {
+    const reply = spawnSync(process.execPath,[cli,...args],{env,encoding:'utf8'})
+    assert.equal(reply.status,1)
+    assert.equal(reply.stdout,'')
+    assert.doesNotMatch(reply.stderr,/private-token|Docker|Cannot reach/)
+  }
   assert.ok(!readdirSync(f.dir).includes('invoked'))
 })

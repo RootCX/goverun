@@ -70,7 +70,7 @@ Users need `app:claims:invoke` and row permissions such as `app:claims:expenses.
 
 ### Grant access
 
-Use the tenant API with an administrator token. `goverun access` controls local test accounts only. After an employee signs in, verify their ID through the administrator directory (`GET /api/v1/users`). Employees can check their own ID at `GET /api/v1/auth/me`.
+Use the tenant API with an administrator token. `goverun access shop` lists company grants when a server is selected. The role assignment shortcut is local only. After an employee signs in, verify their ID through the administrator directory (`GET /api/v1/users`). Employees can check their own ID at `GET /api/v1/auth/me`.
 
 | Request | JSON body |
 | --- | --- |
@@ -250,6 +250,49 @@ Run the watcher under operator control. It checks every ten seconds and reads th
 The employee can now [deploy the app](#deploy-an-app). Core queues a request for up to 15 minutes or until the employee’s token expires. The operator checks current permissions and the approved digest before applying it. A request can’t grant SQL access or change the pod spec. For browser access, run `goverun login portal --server https://core.example.com` after signing in. Open the private link within 90 seconds.
 
 ## Operations
+
+### Company CLI
+
+Use a CLI and Core built from the same version. Expose Core through the [authenticated tenant setup](#connect-your-identity-provider). The CLI needs the HTTPS origin of Core, separate from the app domain.
+
+```sh
+export GOVERUN_SERVER=https://core.example.com
+goverun login
+goverun ps
+goverun describe shop
+goverun access shop --user lea@example.com
+goverun audit shop --changes --since 24h
+goverun logs shop -f
+```
+
+Assign only the permissions the role needs using the [tenant API](#grant-access). App users don’t receive console access through `app:shop:invoke`. Core checks the caller on every request.
+
+| Command | Tenant permission | Single-app alternative |
+| --- | --- | --- |
+| `ps` | `admin:workloads.read` | Use `describe` for one app |
+| `describe shop` | `admin:workloads.read` | `admin:workloads.read:shop` |
+| `access shop` | `admin:workloads.access.read` | `admin:workloads.access.read:shop` |
+| `audit shop` | `admin:audit.read` | Requires a tenant auditor |
+| `logs shop` | `admin:workloads.logs` | `admin:workloads.logs:shop` |
+
+`access` shows grants from assigned and inherited roles, including disabled accounts and customer links. App policies and the caller’s identity can further restrict each action. The list shows up to 1,000 accounts and flags truncation. Use `--user EMAIL` or `--user UUID` to find an individual account.
+
+By default, the chart gives Core no Kubernetes credentials. `Registered` means that Core has an active workload registration. Row security, access and audit come from the tenant database. To add observed replica counts and application logs, set these values in `tenant.yaml` before installing or upgrading the chart.
+
+```yaml
+console:
+  live: true
+  logs: true
+  apiServer:
+    - {cidr: 10.96.0.1/32, port: 443}
+    - {cidr: 192.0.2.10/32, port: 6443}
+```
+
+Replace the example IPs and ports with your Kubernetes API Service and the endpoints required by your network plugin. Inspect them with `kubectl -n default get svc kubernetes` and `kubectl -n default get endpointslices -l kubernetes.io/service-name=kubernetes` using your cluster context. Allow only individual IPv4 or IPv6 addresses. [NetworkPolicy handling of address translation](https://kubernetes.io/docs/concepts/services-networking/network-policies/) varies by cluster. Test connectivity after endpoint changes.
+
+Core uses a [projected token](https://kubernetes.io/docs/concepts/storage/projected-volumes/) and a [namespace Role](https://kubernetes.io/docs/reference/access-authn-authz/rbac/) to list Deployments on demand. Only the Core container mounts the token. `Running` requires registration, a current Deployment observation and all desired replicas ready and updated. This checks replica status only. Use `ps -a` to include workloads scaled to zero. A Kubernetes API failure returns an error.
+
+Keep `logs: false` unless operators need application output. Enabling logs gives Core permission to list Pods and ReplicaSets and read pod logs throughout the tenant namespace. Use a dedicated namespace. The CLI endpoint checks ownership and reads only the current rollout’s `app` container. Logs can contain sensitive data. The CLI requests up to 1,000 lines with a 256 KiB tail per pod. Follow polls every two seconds and can miss lines during bursts or restarts. Use `audit` for recorded decisions and committed writes.
 
 ### Inspect a tenant
 
