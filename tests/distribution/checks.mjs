@@ -482,3 +482,153 @@ test('private npm installs expose only public runtime files to non-root Compose 
     process.umask(previous)
   }
 })
+
+test('Compose inspection uses one project-bound local service and can recheck an incomplete draft', t => {
+  const f = fixture(t)
+  const home = mkdtempSync(join(tmpdir(),'goverun-source-'))
+  t.after(() => rmSync(home,{recursive:true,force:true}))
+  const run = (args,extra={}) => spawnSync(process.execPath,[cli,...args],{
+    cwd:f.dir, encoding:'utf8', env:{HOME:home,PATH:f.dir+':'+process.env.PATH,GOVERUN_TOKEN:'secret',...extra}
+  })
+  const docker = join(f.dir,'docker')
+  writeFileSync(docker,`#!/usr/bin/env node
+const fs=require('node:fs')
+const [verb,...args]=process.argv.slice(2)
+if (process.env.GOVERUN_TOKEN || process.env.GOVERUN_DEV_DATABASE_URL) process.exit(1)
+if (verb==='context') console.log('unix:///test.sock')
+else if (verb==='ps' && args.includes('label=com.docker.compose.service=storage')) {
+  if (process.env.DOCKER_HOST!=='unix:///test.sock') process.exit(1)
+  process.stdout.write(fs.readFileSync('running'))
+} else if (verb==='exec') {
+  if (!args.includes('a'.repeat(64)) || args.at(-1)!=='dev' || !fs.readFileSync(0,'utf8').startsWith('\\nBEGIN READ ONLY;')) process.exit(1)
+  process.stdout.write(fs.readFileSync('catalog.json'))
+} else process.exit(1)
+`,{mode:0o700})
+  const running = entries => writeFileSync(join(f.dir,'running'),entries.join('\n'))
+  const match = 'a'.repeat(64)+'\tlocalshop\t'+f.dir
+  const other = 'b'.repeat(64)+'\tother\t'+home
+  running([other,match])
+  f.catalog({expenses:{columns}})
+  const draft = {appId:'claims',schema:'dev',tables:{expenses:{owner:'',select:[]}}}
+  f.policy(draft)
+  const args = ['inspect','--compose','storage']
+  const scan = run([...args,'--catalog'])
+  assert.equal(scan.status,0,scan.stderr)
+  assert.match(scan.stdout,/employee_id/)
+  assert.deepEqual(f.read(),draft)
+  assert.equal(readdirSync(home).length,0)
+  assert.notEqual(run([...args,'--link']).status,0)
+  assert.deepEqual(f.read(),draft)
+  f.policy({...draft,version:2,tables:{expenses:{scope:'user',owner:'employee_id',select:['title']}}})
+  assert.equal(run([...args,'--link']).status,0)
+  assert.equal(run(['inspect']).status,0)
+  const links=join(home,'.goverun','sources')
+  const link=join(links,readdirSync(links)[0])
+  assert.deepEqual(JSON.parse(readFileSync(link)),{service:'storage',project:'localshop'})
+  assert.equal(statSync(link).mode & 0o777,0o600)
+  running([other,match,match])
+  assert.match(run(['deploy']).stderr,/exactly one/)
+  running([match.replace('localshop','different')])
+  assert.match(run(['deploy']).stderr,/exactly one/)
+  running([other])
+  assert.match(run(['inspect']).stderr,/exactly one/)
+  assert.match(run(args,{DOCKER_HOST:'tcp://remote.invalid'}).stderr,/local Docker socket/)
+  for (const flags of [['inspect','--compose','--bad'],['deploy','--compose','storage'],
+    ['inspect','--link','--catalog'],['inspect','--compose','storage','--server','https://invalid.invalid']])
+    assert.notEqual(run(flags).status,0)
+})
+
+test('local samples are opt-in, private and limited to selected read-only rows', t => {
+  const f=fixture(t)
+  const home=mkdtempSync(join(tmpdir(),'goverun-samples-'))
+  t.after(() => rmSync(home,{recursive:true,force:true}))
+  const file=join(home,'synthetic.json')
+  const run = args => spawnSync(process.execPath,[cli,...args],{cwd:f.dir, encoding:'utf8',
+    env:{HOME:home,PATH:f.dir+':'+process.env.PATH,GOVERUN_DEV_DATABASE_URL:'postgresql://dev:secret%3Dtest@127.0.0.1:5533/app?sslmode=require'}})
+  const identity={...column('id','integer'),default:'identity'}
+  const customers = {columns:[identity,column('name','text'),column('password','text',false)]}
+  f.catalog({customers,expenses:{columns}})
+  const policy={version:2,appId:'claims',schema:'dev',tables:{
+    customers:{scope:'mapped',owner:'id',select:['name']},
+    expenses:{scope:'user',owner:'employee_id',select:['title']}
+  }}
+  f.policy(policy)
+  const data={customers:[{id:1,name:'Synthetic'}]}
+  const args=['inspect','--link','--sample',file]
+  for (const invalid of [{}, {customers:[{id:1}]}, {customers:[{id:1,name:'x',password:'secret'}]},
+    {customers:[{id:1,name:'x'},{id:2,name:'y'}]}, {expenses:[{id:1,title:'x'}]}]) {
+    writeFileSync(file,JSON.stringify(invalid))
+    assert.notEqual(run(args).status,0)
+  }
+  writeFileSync(file,JSON.stringify(data))
+  assert.notEqual(run(['inspect','--sample',file]).status,0)
+  assert.notEqual(run(['deploy','--sample',file]).status,0)
+  copyFileSync(file,join(f.dir,'in-app'))
+  assert.match(run(['inspect','--link','--sample','in-app']).stderr,/outside/)
+  const result=run(args)
+  assert.equal(result.status,0,result.stderr)
+  assert.doesNotMatch(result.stdout+result.stderr,/Synthetic|secret/)
+  assert.deepEqual(f.read(),policy)
+  const links=join(home,'.goverun','sources')
+  assert.deepEqual(JSON.parse(readFileSync(join(links,readdirSync(links)[0]))).samples,data)
+  f.policy({...policy,tables:{...policy.tables, customers:{...policy.tables.customers,protectedRead:true}}})
+  assert.match(run(args).stderr,/read-only/)
+})
+
+test('local subnet allocation is stable across deploy order and rejects incompatible prefixes', async t => {
+  const { localNetworks } = await import('../../cli/mounts.mjs')
+  const home = mkdtempSync(join(tmpdir(),'goverun-pool-'))
+  const prev = process.env.GOVERUN_SUBNET_PREFIX
+  t.after(() => {
+    rmSync(home,{recursive:true,force:true})
+    if (prev === undefined) delete process.env.GOVERUN_SUBNET_PREFIX
+    else process.env.GOVERUN_SUBNET_PREFIX = prev
+  })
+  const file = join(home,'.goverun','networks.json')
+  const read = () => JSON.parse(readFileSync(file, 'utf8')).networks
+  delete process.env.GOVERUN_SUBNET_PREFIX
+  localNetworks(home,'catalog')
+  assert.deepEqual(readdirSync(home),[])
+  process.env.GOVERUN_SUBNET_PREFIX = '10.211'
+  localNetworks(home)
+  localNetworks(home,'my_store')
+  const before = read()
+  localNetworks(home,'accounting')
+  localNetworks(home,'my_store')
+  const after = read()
+  assert.equal(Object.keys(after).length,4)
+  assert.deepEqual(before['net-my-store'], after['net-my-store'])
+  assert.equal(new Set(Object.values(after).map(net=>net.ipam.config[0].subnet)).size,4)
+  for (const prefix of ['10.212','10.256','127.0','10.01','junk']) {
+    process.env.GOVERUN_SUBNET_PREFIX = prefix
+    assert.throws(() => localNetworks(home))
+    assert.deepEqual(read(),after)
+  }
+})
+
+test('startup checks use an offline probe and discard the app container after a failure', t => {
+  const f = fixture(t)
+  const fake = join(f.dir,'docker')
+  const lines = join(f.dir,'checks')
+  writeFileSync(fake,`#!/usr/bin/env node
+const fs=require('node:fs')
+const [verb,...args]=process.argv.slice(2)
+fs.appendFileSync('checks',JSON.stringify([verb,...args])+'\\n')
+if (verb==='context') console.log('unix:///test.sock')
+if (verb==='build') console.log('sha256:'+'1'.repeat(64))
+if (verb==='create') console.log('c'.repeat(64))
+if (verb==='run') process.exit(1)
+`, {mode:0o700})
+  f.catalog({expenses:{columns}})
+  assert.equal(f.inspect().status,0)
+  const r=f.run('check')
+  assert.equal(r.status,1)
+  assert.match(r.stderr,/Start HTTP/)
+  const calls=readFileSync(lines,'utf8').trim().split('\n').map(s=>JSON.parse(s))
+  const id='c'.repeat(64)
+  assert.deepEqual(calls.map(c=>c[0]),['context','build','image','create','start','run','rm'])
+  assert.ok(calls[3].includes('--network=none'))
+  assert.ok(calls[5].includes('--network=container:'+id))
+  assert.deepEqual(calls.at(-1),['rm','-fv',id])
+  assert.doesNotMatch(JSON.stringify(calls),/secret|never-forward|5533/)
+})

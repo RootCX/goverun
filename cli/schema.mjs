@@ -76,8 +76,9 @@ WHERE n.nspname=:'source' AND c.relkind IN ('r','p','v','m','f');
 COMMIT;`
 
 function inspect(schema, url = process.env.GOVERUN_DEV_DATABASE_URL) {
-  if (!url || !/^postgres(ql)?:\/\//.test(url)) throw new Error('Set GOVERUN_DEV_DATABASE_URL to your migrated development or CI database.')
   if (!/^[a-z][a-z0-9_]{0,62}$/.test(schema)) throw new Error('Invalid source schema.')
+  if (typeof url?.inspect === 'function') return url.inspect(schema, catalog)
+  if (!url || !/^postgres(ql)?:\/\//.test(url)) throw new Error('Set GOVERUN_DEV_DATABASE_URL to your migrated development or CI database, or use inspect --compose SERVICE --link.')
   // PGDATABASE on its own does not parse a connection URI. Use the
   // individual libpq settings so passwords never appear in argv.
   let pg
@@ -208,10 +209,10 @@ function validateKeys(name, table, tables) {
   }
 }
 
-export function initPolicy(project, app, schema = 'public') {
+export function initPolicy(project, app, schema = 'public', sourceDB, catalogOnly = false) {
   if (existsSync(join(project, 'manifest.json'))) throw new Error('Use either manifest.json or governance.json for the same project.')
   const tables = Object.create(null)
-  for (const [name, source] of Object.entries(inspect(schema))) {
+  for (const [name, source] of Object.entries(inspect(schema, sourceDB))) {
     if (history.has(name)) continue
     const reason = safe(name) ? unsupported(source,2) : 'Table names require lowercase letters, digits and underscores.'
     if (reason) {
@@ -221,10 +222,15 @@ export function initPolicy(project, app, schema = 'public') {
     const owners = source.columns.filter(c => ['uuid','text'].includes(c.type) && c.required && /^(user|employee|owner)_id$/.test(c.name))
     const owner = owners.length === 1 ? owners[0].name : ''
     tables[name] = {scope: owner ? 'user' : '', owner, select: [], insert: [], update: [], delete: false}
+    if (catalogOnly) {
+      console.log(name, JSON.stringify(source))
+      continue
+    }
     console.log(name + '   ' + source.columns.map(c => c.name).join('  '))
     for (const ref of source.references ?? []) console.log('  ' + ref.column + ' → ' + JSON.stringify(ref.table) + '.id')
   }
   if (!Object.keys(tables).length) throw new Error('No supported tables. Use an ordinary table with a UUID or generated integer id primary key.')
+  if (catalogOnly) return
   writeFileSync(join(project, file), JSON.stringify({version: 2, appId: app, schema, tables}, null, 2) + '\n', {flag: 'wx',mode:0o600})
   console.log('Review governance.json. Confirm each scope and owner, then list permitted columns. Only id and owner are implicit.')
   if (Object.values(tables).some(t => !t.scope))

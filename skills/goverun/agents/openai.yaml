@@ -1,4 +1,4 @@
 interface:
   display_name: "Goverun"
   short_description: "Prepare an existing app for Goverun deployment"
-  default_prompt: "Use $goverun to integrate this app with Goverun and verify it locally."
+  default_prompt: "$goverun connect my existing app to Goverun"

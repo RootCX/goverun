@@ -12,47 +12,44 @@ You’ll need Node.js 22+ and Docker with Compose 2.33.1+.
 
 ### Deploy your app
 
-Install the CLI from the same build as your server. This development branch uses a local package. You’ll need Bash, OpenSSL and two free ports. To run it beside another installation, choose separate [local settings](#self-hosting) first.
+Install the CLI and the [Goverun skill](./skills/goverun/SKILL.md) from the same build. This development branch uses a local package. For the published CLI, see the [stable guide](https://github.com/RootCX/goverun/blob/v0.2.0/README.md).
 
 ```sh
 npm install -g ./goverun-cli.tgz
-goverun --version
-goverun up
+npx skills add "$(npm root -g)/goverun" --skill goverun
 ```
 
-> For the published CLI, use the [stable guide](https://github.com/RootCX/goverun/blob/v0.2.0/README.md). The version 2 policies, identity links and protected actions below require the development build.
+Open your existing project in Codex and send this prompt.
 
-Your Dockerfile should start an HTTP server on `0.0.0.0:8080`. Keep credentials out of the build context with a `.dockerignore`. Local app containers run on an internal network. Check external API and database dependencies before deploying.
+> $goverun connect my existing app to Goverun
 
-**Using PostgreSQL?** [Connect your ORM](#connect-your-orm) first. For an HTTP-only app, run the following command from your project directory.
+The agent prepares your HTTP server, connects your ORM to PostgreSQL if needed, and checks startup in an isolated container. Review the changes, especially what users can read and write. Then run one command from your app directory.
 
 ```sh
 goverun deploy
 ```
 
-Open the sign-in link printed by the CLI. Goverun checks access, forwards the verified identity in `X-Goverun-User` and `X-Goverun-Email`, and logs the request. An app without a data contract receives no database credentials.
+Goverun starts locally and prints a private sign-in link. Open it within 90 seconds. Local deployments use test identities. To deploy for your team, follow the [Kubernetes deployment guide](./deploy/onprem/README.md#deploy-an-app).
 
-Local deployments use test identities. To deploy for your team, follow the [Kubernetes deployment guide](./deploy/onprem/README.md#deploy-an-app).
+### Connect manually
 
-### Use a coding agent
+Use Bash, OpenSSL and [two free ports](#self-hosting). Your Dockerfile should start an HTTP server on `0.0.0.0:8080` before connecting to SQL. Exclude credentials from the build context with a `.dockerignore`. Local app containers run on an internal network. Check external dependencies before deploying.
 
-The [Goverun skill](./skills/goverun/SKILL.md) helps your agent connect an existing app. Install it from the CLI package with `npx skills add "$(npm root -g)/goverun" --skill goverun`. Open the app in your coding agent and ask it to prepare the integration.
-
-> Use $goverun to prepare this app for local deployment. Keep my framework and ORM. Each employee should only see their own records.
-
-Review the changes, then run `goverun deploy` in your app directory. The CLI starts local Docker Compose. Team deployments still require the [tenant review flow](./deploy/onprem/README.md#review-an-orm-deployment).
+For an HTTP-only app, use the verified identity in `X-Goverun-User` and `X-Goverun-Email`. An app without a data contract receives no database credentials. Run `goverun check` to test startup without deployment credentials or a network connection, then `goverun deploy`.
 
 ### Connect your ORM
 
 Keep your models and migrations. Apply them to development PostgreSQL first. Goverun reads the resulting tables and creates a separate, governed schema. There’s no second copy of your models to maintain.
 
-1. Install `psql`. Set `GOVERUN_DEV_DATABASE_URL` to your migrated development database outside the project. For a database on `127.0.0.1` or `[::1]`, link it once.
+1. For a running local PostgreSQL Compose service named `db` in the project directory, use its default database without exposing a port.
 
 ```sh
-goverun inspect --link
+goverun inspect --compose db --link
 ```
 
-Use `--schema NAME` for a source schema other than `public` and `--app ID` to override the directory name. Linking saves the URL, including its password, in a private file under `~/.goverun/sources`. Use `goverun inspect` without `--link` to supply the URL on each deployment. Remote deployments always require an explicit source.
+For a direct connection, install `psql`, set `GOVERUN_DEV_DATABASE_URL` outside the project, and run `goverun inspect --link`. Add `--catalog` in place of `--link` to review metadata without changing a policy or saving a connection.
+
+Use `--schema NAME` for a source schema other than `public` and `--app ID` to override the directory name. Linking saves the Compose project and service names or the loopback URL, including its password, in a private file under `~/.goverun/sources`. If you skip linking, supply the URL on every deployment. Remote deployments always require an explicit source.
 
 2. Review `governance.json`. It lists permissions. Your ORM still defines the schema. Choose a scope for each table and grant only the fields your app needs. For the [SQLAlchemy example](./examples/orm-expenses/app.py), edit `tables.expenses`.
 
@@ -76,7 +73,7 @@ For a shop, grant everyone access to the product catalog and limit each customer
 | `parent` | The owner of a referenced private row, such as the order behind a line item. |
 | `shared` | Everyone with table read access. Apps cannot change these rows. |
 
-An empty scope blocks deployment. See the [shop policies](./skills/goverun/SKILL.md#scope-every-table) and [how a tenant links customer accounts](./deploy/onprem/README.md#link-an-existing-customer).
+An empty scope blocks deployment. See the [shop policies](./skills/goverun/references/postgresql.md#scope-every-table) and [how a tenant links customer accounts](./deploy/onprem/README.md#link-an-existing-customer).
 
 3. Connect your ORM to the injected `DATABASE_URL`. Use the app ID as the schema. Begin a `READ COMMITTED` transaction and bind the server-side request ticket before your first query.
 
@@ -86,13 +83,13 @@ with Session(engine) as db, db.begin():
     titles = db.scalars(select(Expense.title)).all()
 ```
 
-4. Deploy and open the sign-in link.
+4. Deploy and open the sign-in link. For a first local visit, the skill can include a small synthetic catalog and test identity with `goverun inspect --link --sample FILE`. [Sample format](./skills/goverun/SKILL.md#make-the-first-local-visit-useful). Existing apps skip this setup on redeployment. The company deployment path never uses local samples.
 
 ```sh
 goverun deploy
 ```
 
-For a local shop with the [example schema](./skills/goverun/SKILL.md#scope-every-table), seed a synthetic customer and product once. Linking an identity does not create a customer. A missing link leaves private rows inaccessible.
+For a local shop without samples and with the [example schema](./skills/goverun/references/postgresql.md#scope-every-table), seed a synthetic customer and product once. Linking an identity does not create a customer. A missing link leaves private rows inaccessible.
 
 ```sh
 fixtures=$(mktemp -d)
@@ -199,6 +196,7 @@ export GOVERUN_HOME="$HOME/.goverun-test" GOVERUN_PROJECT=goverun-test
 export GOVERUN_CORE_PORT=19100 GOVERUN_WEB_PORT=19101
 ```
 
+- If Docker has exhausted its default address pools, set `GOVERUN_SUBNET_PREFIX` to the first two octets of an unused private /16 such as `10.245` before starting a fresh local project. The CLI allocates a separate /24 per network.
 - Sign-in links expire after 90 seconds. Run `goverun login tasks` to get a new one.
 - Use `goverun stop` to pause the project and `goverun up` to resume it.
 - Keep `~/.goverun/` private. It contains session and connector credentials.

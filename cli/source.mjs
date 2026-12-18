@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
+import { composeSource } from './compose-source.mjs'
 import { homedir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 
@@ -24,20 +25,28 @@ export function linkCandidate(value = process.env.GOVERUN_DEV_DATABASE_URL) {
   return value
 }
 
-export function linkSource(project, app, url) {
+export function linkSource(project, app, source, samples) {
   const file = location(project, app, true)
   const temporary = file + '.' + randomUUID()
-  writeFileSync(temporary, linkCandidate(url), {flag:'wx', mode:0o600})
+  const connection = source.service ? {service:source.service, project:source.project} : {url:linkCandidate(source)}
+  writeFileSync(temporary, JSON.stringify({...connection, samples}), {flag:'wx', mode:0o600})
   renameSync(temporary, file)
-  console.log('Linked local development database. Run goverun deploy from this directory.')
+  console.log('Linked local development database. Local deploys will inspect its schema again.')
 }
 
 export function localSource(project, app) {
-  if (process.env.GOVERUN_DEV_DATABASE_URL !== undefined) return process.env.GOVERUN_DEV_DATABASE_URL
+  if (process.env.GOVERUN_DEV_DATABASE_URL !== undefined) return {source:process.env.GOVERUN_DEV_DATABASE_URL}
   const file = location(project, app, false)
-  if (!file || !existsSync(file)) return undefined
+  if (!file || !existsSync(file)) return {}
   const stat = lstatSync(file)
   if (!stat.isFile() || (stat.mode & 0o077) || (process.getuid && stat.uid !== process.getuid()))
     throw new Error('Unsafe development link. Run goverun inspect --link to replace it.')
-  return linkCandidate(readFileSync(file, 'utf8'))
+  const raw = readFileSync(file, 'utf8')
+  if (!raw.startsWith('{')) return {source:linkCandidate(raw)} // Existing loopback links
+  const {service, project:expected, url, samples} = JSON.parse(raw)
+  if (service) {
+    if (!expected) throw new Error('Missing Compose project. Link the development service again.')
+    return {source:composeSource(project, service, expected), samples}
+  }
+  return {source:linkCandidate(url), samples}
 }

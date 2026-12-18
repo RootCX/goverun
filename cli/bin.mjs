@@ -7,7 +7,10 @@ import { spawnSync } from 'node:child_process'
 import { homedir, tmpdir } from 'node:os'
 import { initPolicy, policy, snapshot } from './schema.mjs'
 import { linkCandidate, linkSource, localSource } from './source.mjs'
-import { mounts } from './mounts.mjs'
+import { checkStartup } from './check.mjs'
+import { composeSource } from './compose-source.mjs'
+import { loadSamples, validateSamples } from './samples.mjs'
+import { localNetworks, mounts } from './mounts.mjs'
 import { batch, customerId, remote } from './remote.mjs'
 
 const root = dirname(fileURLToPath(import.meta.url))
@@ -18,8 +21,11 @@ const help = `Goverun ${version}
   goverun demo [stop|reset] [--no-open]  Explore permissions in an isolated local app
   goverun init [name]                   Create and run a local app
   goverun create [name]                 Create a project without starting Docker
-  goverun inspect [directory] [--app ID] [--schema NAME] [--link]
-                                        Draft or check governance.json. --link saves the loopback dev URL and password locally.
+  goverun inspect [directory] [--app ID] [--schema NAME] [--compose SERVICE]
+                                        Draft or check governance.json. Use --catalog to see metadata without writing.
+                                        --link remembers a local Compose service or loopback URL including its password.
+                                        --sample FILE with --link prepares synthetic data for a new local app.
+  goverun check [directory]             Check policy and isolated container startup without deployment
   goverun deploy [directory]            Deploy a Dockerfile from this directory
   goverun up | stop                     Start or pause local services
   goverun login APP [USER]              Print a local sign-in link
@@ -57,7 +63,7 @@ function appId(name) {
 }
 
 async function main([command, ...args]) {
-  if (!command || ['-h', '--help', 'help'].includes(command)) return console.log(help)
+  if (!command || ['-h', '--help', 'help'].includes(command) || (['inspect','check'].includes(command) && args.length === 1 && ['--help','-h'].includes(args[0]))) return console.log(help)
   if (['--version', '-v'].includes(command)) return console.log(version)
   if (command === 'demo') return (await import('./demo.mjs')).demo(args)
   if (command === 'operator') {
@@ -65,6 +71,7 @@ async function main([command, ...args]) {
     return run('python3', ['-B', join(root, 'operator', script + '.py'), ...args])
   }
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
+    compose: {type:'string'}, catalog: {type:'boolean'}, sample: {type:'string'},
     adoption: {type:'string'}, link: {type:'boolean'}, schema: {type:'string'}, plan: {type:'string'},
     trace: {type:'string'}, after: {type:'string'},
     provider: { type: 'string' }, app: { type: 'string' }, server: { type: 'string' }, image: { type: 'string' },
@@ -90,20 +97,29 @@ async function main([command, ...args]) {
     return remote(command, appId(values.app), values, [])
   }
   if (values.trace !== undefined || values.after !== undefined) throw new Error('Only goverun audit accepts --trace and --after.')
-  if (command === 'inspect' && positionals.length <= 1 && Object.keys(values).every(k => ['app','schema','link'].includes(k))) {
+  if (command === 'inspect') {
+    if (positionals.length > 1 || Object.keys(values).some(k => !['app','schema','link','compose','catalog','sample'].includes(k)))
+      throw new Error('Use goverun --help for local inspection options.')
     const dir = resolve(positionals[0] ?? '.')
     const config = policy(dir)
     const id = appId(values.app ?? config?.appId ?? basename(dir))
-    const url = values.link ? linkCandidate() : config && localSource(dir,id)
-    if (config) {
-      if (config.appId !== id || (values.schema && values.schema !== (config.schema ?? 'public')))
-        throw new Error('Inspect the same app and schema as governance.json.')
-      snapshot(config, url)
+    if (config && (config.appId !== id || (values.schema && values.schema !== (config.schema ?? 'public'))))
+      throw new Error('Inspect the same app and schema as governance.json.')
+    if (values.catalog && values.link) throw new Error('--catalog only reads metadata. Link after checking the policy.')
+    if (values.sample !== undefined && (!values.link || !config || !values.sample))
+      throw new Error('Use --sample FILE with --link after preparing governance.json.')
+    const source = values.compose !== undefined ? composeSource(dir, values.compose)
+      : values.link ? linkCandidate() : localSource(dir,id).source
+    let samples
+    if (config && !values.catalog) {
+      const checked = snapshot(config, source)
+      if (values.sample) samples = loadSamples(dir, values.sample, checked)
       console.log('Checked the existing governance.json without changing it.')
-    } else initPolicy(dir, id, values.schema)
-    if (values.link) linkSource(dir, id, url)
+    } else initPolicy(dir, id, values.schema ?? config?.schema, source, values.catalog)
+    if (values.link) linkSource(dir, id, source, samples)
     return
   }
+  if (['compose','catalog','sample'].some(k => k in values)) throw new Error('These options require goverun inspect.')
   const mapping = ['link-user','unlink-user'].includes(command)
   if (mapping || command === 'seed') {
     if (!values.app) throw new Error('Supply --app APP.')
@@ -143,20 +159,22 @@ async function main([command, ...args]) {
   }
   const invoke = (...cmd) => {
     if (bundled && cmd[0] !== 'create') env.GOVERUN_MOUNTS ??= mounts(runtime, local)
+    if (bundled && ['up','deploy'].includes(cmd[0])) localNetworks(local, cmd[1])
     run('bash', [join(runtime, 'goverun'), ...cmd], env, command === 'seed' ? batch(positionals[0]).bytes : undefined)
   }
   if (mapping) return invoke(command,appId(values.app),...positionals)
   if (command === 'seed') return invoke(command,appId(values.app))
-  if (['init', 'create', 'deploy'].includes(command)) {
+  if (['init', 'create', 'deploy', 'check'].includes(command)) {
     if (positionals.length > 1) throw new Error('Provide one directory.')
-    const project = resolve(positionals[0] ?? (command === 'deploy' ? '.' : 'tasks'))
+    const existing = command === 'deploy' || command === 'check'
+    const project = resolve(positionals[0] ?? (existing ? '.' : 'tasks'))
     const manifest = join(project, 'manifest.json')
-    const config = command === 'deploy' ? policy(project) : null
-    const declared = config?.appId ?? (command === 'deploy' && existsSync(manifest) ? read(manifest).appId : null)
+    const config = existing ? policy(project) : null
+    const declared = config?.appId ?? (existing && existsSync(manifest) ? read(manifest).appId : null)
     const id = appId(values.app ?? declared ?? basename(project))
     if (declared != null && id !== declared) throw new Error('App ID must match the project configuration.')
     env.GOVERUN_PROJECT_DIR = project
-    if (command !== 'deploy') {
+    if (!existing) {
       if (existsSync(project)) throw new Error('Choose a new directory. Use goverun deploy for an existing app.')
       invoke('create', id)
       if (command === 'create') return
@@ -165,7 +183,17 @@ async function main([command, ...args]) {
     env.GOVERUN_PROJECT_DIR = realpathSync(project)
     if (local === env.GOVERUN_PROJECT_DIR || local.startsWith(env.GOVERUN_PROJECT_DIR + '/'))
       throw new Error('Keep Goverun state outside the build context.')
-    const schema = config && snapshot(config, localSource(project, id))
+    const {source, samples} = config ? localSource(project, id) : {}
+    const schema = config && snapshot(config, source)
+    if (samples) {
+      validateSamples(samples, schema)
+      schema.localSamples = samples
+      console.log('Local samples for a new app only · ' + Object.keys(samples).join(', '))
+    }
+    if (command === 'check') {
+      const core = bundled ? read(join(runtime,'images.json')).core : 'goverun-core:local'
+      return checkStartup(project, id, !!schema || existsSync(manifest), core)
+    }
     const temp = schema && mkdtempSync(join(tmpdir(), 'goverun-deploy-'))
     try {
       if (schema) {

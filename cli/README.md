@@ -12,12 +12,16 @@ The playground runs locally with test accounts and sample data. Keep the link pr
 
 ## Use your own app
 
-You’ll also need Bash, OpenSSL and free ports 9100 and 9101.
+With the matching [skill](https://github.com/RootCX/goverun/tree/main/skills/goverun) installed, open the project in Codex.
+
+> $goverun connect my existing app to Goverun
+
+Review the changes and run `goverun deploy`. The CLI starts the local server. You’ll need Bash, OpenSSL and free ports 9100 and 9101. For manual integration, use `goverun check` to test container startup before deploying.
 
 - `goverun init tasks` creates a Next.js task list. Open the terminal link to sign in as `dev@tasks.test`.
 - `goverun deploy` deploys an existing app. Run it from a directory with a Dockerfile for an HTTP server listening on `0.0.0.0:8080`.
 
-For a PostgreSQL app, install `psql` and set `GOVERUN_DEV_DATABASE_URL` to your migrated development database.
+For PostgreSQL running in a local Compose service named `db`, run `goverun inspect --compose db --link` from the project directory. This uses the default database through its local socket. For a direct connection, install `psql` and set `GOVERUN_DEV_DATABASE_URL` to your migrated development database.
 
 1. Run `goverun inspect` to draft or check `governance.json`. On numeric loopback addresses, `--link` saves the development URL including its password in a private user file outside the project. Remote deployments never read this link.
 2. Review every table's scope and allowed fields. New policies distinguish UUID/text owners (`user`), linked integer owners (`mapped`), read-only catalogs (`shared`) and private children (`parent`). Existing version 1 policies still work.

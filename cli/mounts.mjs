@@ -31,3 +31,30 @@ export function mounts(runtime, home) {
   }
   return target
 }
+
+// Docker Desktop may have exhausted its default address pools. Reserve small,
+// stable subnets in a user-selected private range for a fresh Compose project.
+export function localNetworks(home, app) {
+  const prefix = process.env.GOVERUN_SUBNET_PREFIX
+  if (!prefix) return
+  if (!/^10\.(0|[1-9]\d{0,2})$/.test(prefix) || Number(prefix.split('.')[1]) > 255)
+    throw new Error('Use an unallocated private subnet prefix such as 10.245.')
+  const dir = join(home, '.goverun')
+  mkdirSync(dir, {recursive:true, mode:0o700})
+  const file = join(dir,'networks.json')
+  const networks = existsSync(file) ? JSON.parse(readFileSync(file,'utf8')).networks : {}
+  const names = ['default','database']
+  if (app) names.push('net-' + app.replaceAll('_','-'))
+  let index = Object.keys(networks).length
+  if (index && networks.default.ipam.config[0].subnet !== prefix+'.0.0/24')
+    throw new Error('Use the original subnet prefix for this local project.')
+  for (const name of names) {
+    if (Object.hasOwn(networks,name)) continue
+    if (index >= 256) throw new Error('Local subnet range exhausted.')
+    networks[name] = {ipam:{config:[{subnet:prefix+'.'+index+'.0/24'}]}}
+    index++
+  }
+  const temp = file + '.' + process.pid
+  writeFileSync(temp, JSON.stringify({networks}), {flag:'wx',mode:0o600})
+  renameSync(temp,file)
+}

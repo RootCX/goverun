@@ -43,6 +43,7 @@ compose() {
   for file in .goverun/*/app.yaml; do
     if [[ -f "$file" ]]; then files+=(-f "$file"); fi
   done
+  if $packaged && [[ -f .goverun/networks.json ]]; then files+=(-f .goverun/networks.json); fi
   docker compose "${files[@]}" "$@"
 }
 
@@ -52,7 +53,10 @@ case "${1:-}" in
     echo "Starting Goverun…"
     build=--build
     if $packaged; then build=--no-build; fi
-    if ! compose up --wait "$build" --quiet-pull >.goverun/start.log 2>&1; then
+    # A previous app image may have failed to boot. Start the server first
+    # so a corrected image can replace it without waiting for the broken one.
+    if $packaged && [[ -n "${GOVERUN_PROJECT_DIR:-}" ]]; then set -- core; else set --; fi
+    if ! compose up --wait "$build" --quiet-pull "$@" >.goverun/start.log 2>&1; then
       tail -30 .goverun/start.log >&2
       echo "Full build log in $PWD/.goverun/start.log" >&2
       exit 1

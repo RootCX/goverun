@@ -84,12 +84,12 @@ async function testSession() {
   })
 }
 
-async function changeIdentity(enabled: boolean) {
+async function changeIdentity(enabled: boolean, customerId = args[1], operation = action === "link-user" ? "link" : "unlink") {
   const policy = await localPolicy()
   if (!policy || !Object.values(policy.tables).some(t => t.scope === "mapped"))
     throw new Error("Deploy a local policy with a mapped table first.")
   let id
-  if (action === "link-user") {
+  if (operation === "link") {
     if (!enabled) throw new Error(`First run goverun access ${app} viewer ${user}`)
     // As with local login, create the fictional account through Core. The
     // operator uses its own credentials for the mapping and prints no token.
@@ -101,11 +101,10 @@ async function changeIdentity(enabled: boolean) {
     id = users.find(u => u.email === email)?.id
     if (!id) throw new Error("Unknown local test user.")
   }
-  const operation = action === "link-user" ? "link" : "unlink"
   await api(`/apps/${app}/deployments/identities`, {
-    user:id, customerId:args[1], action:operation, plan:policy.plan,
+    user:id, customerId, action:operation, plan:policy.plan,
   })
-  console.log(`${email} · ${operation}ed customer ${args[1]}`)
+  console.log(`${email} · ${operation}ed customer ${customerId}`)
 }
 
 async function login() {
@@ -200,7 +199,29 @@ async function main() {
   }
 }
 
+type Samples = Record<string, Array<{id: number | string}>>
+
+// Only a new local app can get samples. A redeploy must never re-link a
+// revoked identity or widen the developer's access. Core checks every batch.
+async function installSamples(samples: Samples) {
+  const policy = await localPolicy()
+  if (!policy) throw new Error("An active local policy is required for synthetic data.")
+  let customerId: string | undefined
+  for (const [table, rows] of Object.entries(samples)) {
+    const rule = policy.tables[table]
+    if (rule?.scope === "mapped" && rule.owner === "id") {
+      if (customerId || rows.length !== 1 || !Number.isSafeInteger(rows[0].id) || Number(rows[0].id) <= 0)
+        throw new Error("Expected one synthetic customer for the local developer.")
+      customerId = String(rows[0].id)
+    } else if (rule?.scope !== "shared") throw new Error("Expected a shared catalog.")
+    await api(`/apps/${app}/development-seed`, {table, rows})
+    console.log(`Local sample · ${table} · ${rows.length} synthetic rows`)
+  }
+  if (customerId) await changeIdentity(true, customerId, "link")
+}
+
 async function execute() {
+  let samples: Samples | undefined
   if (action === "seed") {
     const result = await api<{ imported: number }>(`/apps/${app}/development-seed`, await Bun.stdin.bytes())
     console.log(`Seeded ${app} · ${result.imported} synthetic rows`)
@@ -208,8 +229,19 @@ async function execute() {
   }
   if (web && action === "deploy") {
     const raw = await Bun.stdin.text()
+    const input = command === "import" ? JSON.parse(raw) : {}
+    if (input.localSamples) {
+      const db = new SQL(process.env.LOCAL_DATABASE_URL!)
+      try {
+        const [prior] = await db`SELECT 1 FROM rootcx_system.orm_revisions WHERE app_id=${app}
+          UNION ALL SELECT 1 FROM rootcx_system.app_installations WHERE app_id=${app} LIMIT 1`
+        if (!prior) samples = input.localSamples
+        else console.log("Existing app · skipping local samples and identity setup")
+      } finally { await db.close() }
+      delete input.localSamples
+    }
     const contract = command === "import"
-      ? await api<Contract>(`/apps/${app}/development-schema`,JSON.parse(raw))
+      ? await api<Contract>(`/apps/${app}/development-schema`,input)
       : parseContract(app,raw)
     if (command !== "import") await api("/apps", contract)
     const db = new SQL(process.env.LOCAL_DATABASE_URL!)
@@ -220,7 +252,7 @@ async function execute() {
     }
     entities = contract.dataContract.map((t) => t.entityName)
     console.log(`Deployed ${app} · http://${app.replaceAll("_", "-")}.localhost:${process.env.GOVERUN_WEB_PORT || "9101"}`)
-    if (contract.collections?.some(t => t.scope === "mapped"))
+    if (!samples && contract.collections?.some(t => t.scope === "mapped"))
       console.log(`Private rows require a linked customer. Run goverun link-user --app ${app} USER CUSTOMER_ID after granting local access.`)
   } else if (action === "deploy") {
     const archive = await Bun.stdin.bytes()
@@ -253,7 +285,10 @@ async function execute() {
     if (action === "deploy") return console.log(message)
     throw new Error(message)
   }
-  if (action === "deploy" && !exists) await changeAccess("editor", false)
+  if (action === "deploy" && !exists) {
+    await changeAccess("editor", false)
+    if (samples && user === "dev") await installSamples(samples)
+  }
   if (action === "login" && !exists) throw new Error(`First run ./goverun access ${app} viewer ${user}`)
   await login()
 }
