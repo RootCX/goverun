@@ -16,7 +16,9 @@ With the matching [skill](https://github.com/RootCX/goverun/tree/main/skills/gov
 
 > $goverun connect my existing app to Goverun
 
-Review the changes and run `goverun deploy`. The CLI starts the local server. You’ll need Bash, OpenSSL and free ports 9100 and 9101. For manual integration, use `goverun check` to test container startup before deploying.
+Review the changes and run `goverun deploy`. The CLI starts the local server. You’ll need Bash, OpenSSL and free ports 9100 and 9101. The skill checks a fresh deployment in a temporary Docker project and removes it after the test.
+
+For manual integration, `goverun check` tests startup. Run `goverun check --trial` from the app root to check the saved development link, deploy a temporary copy and verify access before and after sign-in. Use `--probe /books` if the app opens on a different GET route. Keep Docker and your development database running. The trial covers the first local deployment. Upgrades and company approvals require separate checks.
 
 - `goverun init tasks` creates a Next.js task list. Open the terminal link to sign in as `dev@tasks.test`.
 - `goverun deploy` deploys an existing app. Run it from a directory with a Dockerfile for an HTTP server listening on `0.0.0.0:8080`.

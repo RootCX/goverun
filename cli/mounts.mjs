@@ -34,8 +34,7 @@ export function mounts(runtime, home) {
 
 // Docker Desktop may have exhausted its default address pools. Reserve small,
 // stable subnets in a user-selected private range for a fresh Compose project.
-export function localNetworks(home, app) {
-  const prefix = process.env.GOVERUN_SUBNET_PREFIX
+export function localNetworks(home, app, prefix = process.env.GOVERUN_SUBNET_PREFIX) {
   if (!prefix) return
   if (!/^10\.(0|[1-9]\d{0,2})$/.test(prefix) || Number(prefix.split('.')[1]) > 255)
     throw new Error('Use an unallocated private subnet prefix such as 10.245.')

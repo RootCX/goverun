@@ -31,6 +31,8 @@ npx -y --offline --package="$archive" goverun init tasks | sed 's/#.*/#redacted/
 test -s tasks/package-lock.json
 test -s tasks/.dockerignore
 cp -R "$repo/tests/distribution/portal" .
+(cd portal && goverun check --trial)
+test ! -e "$GOVERUN_HOME/.goverun/portal"
 (cd portal && goverun deploy) | sed 's/#.*/#redacted/'
 test ! -e "$GOVERUN_HOME/.goverun/portal/password"
 if grep -q DATABASE_URL "$GOVERUN_HOME/.goverun/portal/app.yaml"; then exit 1;fi

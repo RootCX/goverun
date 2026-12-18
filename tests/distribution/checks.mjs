@@ -379,7 +379,7 @@ test('links stay private, project-specific, and opt-in for local deployments', t
   const other=join(home,'other')
   mkdirSync(other)
   for(const name of ['Dockerfile','governance.json']) copyFileSync(join(f.dir,name),join(other,name))
-  assert.match(run(['deploy'],{},other).stderr,/Set GOVERUN_DEV_DATABASE_URL/)
+  assert.match(run(['deploy'],{},other).stderr,/No saved development link/)
   chmodSync(source,0o644)
   assert.match(run(['deploy']).stderr,/Unsafe development link/)
 })
@@ -631,4 +631,64 @@ if (verb==='run') process.exit(1)
   assert.ok(calls[5].includes('--network=container:'+id))
   assert.deepEqual(calls.at(-1),['rm','-fv',id])
   assert.doesNotMatch(JSON.stringify(calls),/secret|never-forward|5533/)
+})
+
+const ready = fileURLToPath(new URL('../../skills/goverun/scripts/ready.mjs',import.meta.url))
+
+test('a session URL or a link in another profile cannot qualify a default deployment', t => {
+  const f = fixture(t)
+  const home = fixture(t).dir
+  f.catalog({expenses:{columns}})
+  f.policy({appId:'claims',schema:'dev',version:2,tables:{expenses:{scope:'user',owner:'employee_id',select:['title']}}})
+  const env = {HOME:home, PATH:f.dir+':'+process.env.PATH}
+  const run = (args,extra={}) => spawnSync(process.execPath,[cli,...args],{cwd:f.dir,env:{...env,...extra},encoding:'utf8'})
+  const agent = {
+    GOVERUN_HOME:join(home,'agent'),
+    GOVERUN_DEV_DATABASE_URL:'postgresql://dev:secret%3Dtest@127.0.0.1:5533/app?sslmode=require'
+  }
+  assert.equal(run(['inspect','--link'],agent).status,0)
+  assert.match(run(['check','--trial'],agent).stderr,/without GOVERUN_DEV_DATABASE_URL/)
+  const fresh = run(['check','--trial'])
+  assert.notEqual(fresh.status,0)
+  assert.match(fresh.stderr,/No saved development link/)
+  assert.doesNotMatch(fresh.stdout,/verified/)
+  for (const flags of [['deploy','--trial'],['check','--trial','--app','claims'],
+    ['check','--trial','--server','https://invalid.invalid'],['check','--probe','/'],
+    ...['//remote','https://remote','/.goverun/login','/../admin','/a?secret'].map(path => ['check','--trial','--probe',path])])
+    assert.notEqual(run(flags).status,0)
+})
+
+test('the skill links in the default profile and verifies it in a second clean process', t => {
+  const f=fixture(t)
+  const home=fixture(t).dir
+  f.catalog({expenses:{columns}})
+  f.policy({appId:'claims',schema:'dev',version:2,tables:{expenses:{scope:'user',owner:'employee_id',select:['title']}}})
+  const env={HOME:home,PATH:home+':'+f.dir+':'+process.env.PATH,GOVERUN_HOME:join(home,'agent'),
+    GOVERUN_PROJECT:'agent',COMPOSE_PROJECT_NAME:'agent',GOVERUN_TOKEN:'temporary',
+    GOVERUN_DEV_DATABASE_URL:'postgresql://dev:secret%3Dtest@127.0.0.1:5533/app?sslmode=require'}
+  const run=(...args)=>spawnSync(process.execPath,[ready,...args],{cwd:f.dir,env,encoding:'utf8'})
+  const launcher=join(home,'goverun')
+  writeFileSync(launcher,'#!/bin/sh\necho "old CLI"\n',{mode:0o700})
+  assert.match(run('--link').stderr,/Update the installed/)
+  // Use real CLI inspection in each process. The package test exercises Docker.
+  writeFileSync(launcher,[
+    '#!/bin/sh','set -e',
+    'test -z "$GOVERUN_HOME$GOVERUN_PROJECT$COMPOSE_PROJECT_NAME$GOVERUN_TOKEN"',
+    'if [ "$1" = check ]; then',
+    '  test "$*" = "check --trial --probe /expenses"',
+    '  test -z "$GOVERUN_DEV_DATABASE_URL"',
+    '  node "'+cli+'" inspect',
+    '  exit 13',
+    'fi',
+    'exec node "'+cli+'" "$@"'
+  ].join('\n'))
+  const result=run('--link','--probe','/expenses')
+  assert.notEqual(result.status,0)
+  assert.match(result.stderr,/has not been verified/)
+  assert.equal(result.stdout.match(/Checked the existing/g)?.length,2,result.stderr)
+  assert.doesNotMatch(result.stdout+result.stderr,/secret|temporary|Local deployment verified/)
+  assert.equal(readdirSync(join(home,'.goverun','sources')).length,1)
+  assert.ok(!readdirSync(home).includes('agent'))
+  assert.notEqual(run('--server','https://invalid.invalid').status,0)
+  assert.notEqual(run('--link','--compose','db').status,0)
 })

@@ -23,7 +23,7 @@ Open your existing project in Codex and send this prompt.
 
 > $goverun connect my existing app to Goverun
 
-The agent prepares your HTTP server, connects your ORM to PostgreSQL if needed, and checks startup in an isolated container. Review the changes, especially what users can read and write. Then run one command from your app directory.
+The agent prepares your HTTP server, connects your ORM to PostgreSQL if needed, and verifies sign-in and an app request in a temporary local deployment. Review the changes, especially what users can read and write. Then run one command from your app directory.
 
 ```sh
 goverun deploy

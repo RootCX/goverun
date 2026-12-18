@@ -8,6 +8,7 @@ import { homedir, tmpdir } from 'node:os'
 import { initPolicy, policy, snapshot } from './schema.mjs'
 import { linkCandidate, linkSource, localSource } from './source.mjs'
 import { checkStartup } from './check.mjs'
+import { withTrial } from './trial.mjs'
 import { composeSource } from './compose-source.mjs'
 import { loadSamples, validateSamples } from './samples.mjs'
 import { localNetworks, mounts } from './mounts.mjs'
@@ -26,6 +27,7 @@ const help = `Goverun ${version}
                                         --link remembers a local Compose service or loopback URL including its password.
                                         --sample FILE with --link prepares synthetic data for a new local app.
   goverun check [directory]             Check policy and isolated container startup without deployment
+  goverun check --trial [--probe PATH]  Test a fresh local deployment, sign in, check HTTP and clean up
   goverun deploy [directory]            Deploy a Dockerfile from this directory
   goverun up | stop                     Start or pause local services
   goverun login APP [USER]              Print a local sign-in link
@@ -71,12 +73,21 @@ async function main([command, ...args]) {
     return run('python3', ['-B', join(root, 'operator', script + '.py'), ...args])
   }
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
-    compose: {type:'string'}, catalog: {type:'boolean'}, sample: {type:'string'},
+    trial: {type:'boolean'}, probe: {type:'string'}, compose: {type:'string'}, catalog: {type:'boolean'}, sample: {type:'string'},
     adoption: {type:'string'}, link: {type:'boolean'}, schema: {type:'string'}, plan: {type:'string'},
     trace: {type:'string'}, after: {type:'string'},
     provider: { type: 'string' }, app: { type: 'string' }, server: { type: 'string' }, image: { type: 'string' },
     'token-file': { type: 'string' }, 'request-id': { type: 'string' }, record: { type: 'string' }, wait: { type: 'boolean' }
   } })
+  const { trial, probe = '/' } = values
+  if (trial || values.probe !== undefined) {
+    if (command !== 'check' || !trial || positionals.length || Object.keys(values).some(k => !['trial','probe'].includes(k)))
+      throw new Error('Run goverun check --trial [--probe PATH] from the app directory.')
+    if (!/^\/(?!\/)[A-Za-z0-9._~/-]*$/.test(probe) || probe.split('/').some(s => s === '.' || s === '..' || s === '.goverun'))
+      throw new Error('Use an application GET path such as / or /books.')
+    delete values.trial
+    delete values.probe
+  }
   if (command === 'action') {
     if (!values.app || !values.server || Object.keys(values).some(k => !['app','server','record','request-id','token-file'].includes(k)))
       throw new Error('Use goverun action NAME --app APP --server URL --record ID --request-id UUID.')
@@ -157,11 +168,13 @@ async function main([command, ...args]) {
     COMPOSE_PROJECT_NAME: bundled ? process.env.GOVERUN_PROJECT || 'goverun-local' : process.env.COMPOSE_PROJECT_NAME,
     GOVERUN_SQL_IMAGE: bundled ? read(join(runtime, 'images.json')).sql : undefined,
   }
-  const invoke = (...cmd) => {
-    if (bundled && cmd[0] !== 'create') env.GOVERUN_MOUNTS ??= mounts(runtime, local)
-    if (bundled && ['up','deploy'].includes(cmd[0])) localNetworks(local, cmd[1])
-    run('bash', [join(runtime, 'goverun'), ...cmd], env, command === 'seed' ? batch(positionals[0]).bytes : undefined)
+  const executeLocal = (settings, execute, ...cmd) => {
+    const home = settings.GOVERUN_STATE_DIR
+    if (bundled && cmd[0] !== 'create') settings.GOVERUN_MOUNTS ??= mounts(runtime,home)
+    if (bundled && ['up','deploy'].includes(cmd[0])) localNetworks(home,cmd[1],settings.GOVERUN_SUBNET_PREFIX)
+    return execute('bash',[join(runtime,'goverun'), ...cmd],settings,command === 'seed' ? batch(positionals[0]).bytes : undefined)
   }
+  const invoke = (...cmd) => executeLocal(env,run,...cmd)
   if (mapping) return invoke(command,appId(values.app),...positionals)
   if (command === 'seed') return invoke(command,appId(values.app))
   if (['init', 'create', 'deploy', 'check'].includes(command)) {
@@ -183,14 +196,19 @@ async function main([command, ...args]) {
     env.GOVERUN_PROJECT_DIR = realpathSync(project)
     if (local === env.GOVERUN_PROJECT_DIR || local.startsWith(env.GOVERUN_PROJECT_DIR + '/'))
       throw new Error('Keep Goverun state outside the build context.')
+    if (trial && process.env.GOVERUN_DEV_DATABASE_URL !== undefined)
+      throw new Error('Run the trial without GOVERUN_DEV_DATABASE_URL. It needs the saved development link.')
     const {source, samples} = config ? localSource(project, id) : {}
+    if (config && source === undefined)
+      throw new Error('No saved development link for this app in the current profile. Ask the Goverun skill to reconnect this app, or run goverun inspect --compose SERVICE --link for local PostgreSQL.')
+    if (trial && !bundled) throw new Error('Use the installed Goverun CLI to run a trial.')
     const schema = config && snapshot(config, source)
     if (samples) {
       validateSamples(samples, schema)
       schema.localSamples = samples
       console.log('Local samples for a new app only · ' + Object.keys(samples).join(', '))
     }
-    if (command === 'check') {
+    if (command === 'check' && !trial) {
       const core = bundled ? read(join(runtime,'images.json')).core : 'goverun-core:local'
       return checkStartup(project, id, !!schema || existsSync(manifest), core)
     }
@@ -200,8 +218,12 @@ async function main([command, ...args]) {
         env.GOVERUN_IMPORT_FILE = join(temp,'contract.json')
         writeFileSync(env.GOVERUN_IMPORT_FILE, JSON.stringify(schema), {mode:0o600})
       }
-      invoke('up')
-      return invoke('deploy', id)
+      const deploy = (settings, execute) => {
+        executeLocal(settings,execute,'up')
+        return executeLocal(settings,execute,'deploy',id)
+      }
+      if (trial) return await withTrial(runtime,env,id,probe,deploy)
+      return deploy(env,run)
     } finally {
       if (temp) rmSync(temp,{recursive:true,force:true})
     }
