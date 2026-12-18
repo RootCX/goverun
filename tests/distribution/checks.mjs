@@ -1,11 +1,13 @@
 import { test } from 'node:test'
 import { strict as assert } from 'node:assert'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFile, execFileSync, spawnSync } from 'node:child_process'
+import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { chmodSync, copyFileSync, mkdirSync, readdirSync, statSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
+import { createHash } from 'node:crypto'
 import { remote } from '../../cli/remote.mjs'
 
 const cli = fileURLToPath(new URL('../../cli/bin.mjs', import.meta.url))
@@ -39,6 +41,92 @@ test('remote requests stay on the selected Core and only contain a digest and id
     res.writeHead(202).end(JSON.stringify({id:'job',state:'pending'}))
   })
   await remote('deploy','portal',{ ...options,'request-id':'fixture' },[])
+})
+
+async function company(t) {
+  const calls = []
+  let respond
+  const server = createServer(async (req,res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    calls.push([req.method,req.url,req.headers.authorization,body])
+    respond(res)
+  })
+  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve))
+  t.after(() => server.close())
+  const origin = 'http://127.0.0.1:' + server.address().port
+  const home = fixture(t).dir
+  mkdirSync(join(home,'sessions'))
+  writeFileSync(join(home,'sessions',createHash('sha256').update(origin).digest('hex')), 'private-token',{mode:0o600})
+  const run = (args,reply) => {
+    respond = typeof reply === 'function' ? reply : res => res.end(JSON.stringify(reply))
+    return promisify(execFile)(process.execPath,[cli,...args,'--server',origin],{env:{GOVERUN_HOME:home}})
+  }
+  return {calls,run}
+}
+
+test('company app login uses the existing Core session and prints only one validated web link', async t => {
+  const {calls,run} = await company(t)
+  const login = ['login','sales-app']
+  const code = 'a'.repeat(43)
+  const path = '/.goverun/login#' + code
+  const hosts = ['https://sales-app.apps.example.org','http://sales-app.localhost:9101','http://sales-app.localhost:52345']
+  for (const host of hosts) {
+    const result = await run(login,{url:host + path,token:'private-token'})
+    assert.equal(result.stdout.trim(),host + path)
+    assert.match(result.stderr,/90 seconds/)
+    assert.doesNotMatch(result.stderr,/private-token|#a{43}/)
+  }
+  assert.deepEqual(calls,Array(hosts.length).fill(['POST','/api/v1/apps/sales_app/web-session','Bearer private-token','{}']))
+  for (const extra of [['other-user'],['--provider','test'],['--app','other'],['--after','1']])
+    await assert.rejects(run([...login,...extra]))
+  assert.equal(calls.length,hosts.length)
+  for (const url of ['http://sales-app.example.org'+path,'https://other.example.org'+path,
+    'https://private-token@sales-app.example.org'+path,'https://sales-app.example.org/path#private-token']) {
+    await assert.rejects(run(login,{url}), error => !error.stdout && /Invalid app/.test(error.stderr)
+      && !error.stderr.includes(code) && !error.stderr.includes('private-token'))
+  }
+  await assert.rejects(run(login,res => res.end('private-token')), /Invalid response from Core/)
+  await assert.rejects(run(login,res => res.writeHead(401).end('{"error":"private-token"}')),
+    error => !error.stdout && /goverun login --server/.test(error.stderr) && !error.stderr.includes('private-token'))
+  await assert.rejects(run(login,res => res.writeHead(307,{location:'/other'}).end()))
+  assert.ok(calls.every(([,url]) => url.endsWith('/web-session')))
+  const token = join(fixture(t).dir,'token')
+  writeFileSync(token,'fixture')
+  t.mock.method(globalThis,'fetch',async () => Response.json({url:hosts[2] + path}))
+  await assert.rejects(remote('login','sales_app',{server:'https://core.example.org','token-file':token},[]),/Invalid app/)
+})
+
+test('company audit scopes and pages evidence without printing raw records or credentials', async t => {
+  const {calls,run} = await company(t)
+  const audit = ['audit','--app','sales-app']
+  const trace = '00112233-4455-6677-8899-aabbccddeeff'
+  const after = '9007199254740993'
+  const event = {app_id:'sales_app',kind:'decision',action:'record.denied',allowed:false,
+    parent_trace:trace,authority:{roles:['private-role']},token:'private-token',
+    details:{status:403,record_id:'42',body:'private-record',before:{value:'private-record'}}}
+  const events = Array.from({length:101},(_,index) => ({...event,id:index+1}))
+  const first = await run(audit,res => res.end(JSON.stringify(events).replace('"id":100','"id":'+after)))
+  assert.doesNotMatch(first.stdout + first.stderr,/private-/)
+  assert.match(first.stderr,new RegExp('--after ' + after))
+  const rows = JSON.parse(first.stdout)
+  assert.equal(rows.length,100)
+  assert.equal(rows.at(-1).id,after)
+  assert.equal(rows[0].allowed,false)
+  assert.deepEqual(rows[0].details,{status:403,record_id:'42'})
+  const scoped = [...audit,'--trace',trace,'--after',after]
+  const next = await run(scoped,[{...event,id:'9007199254740994'}])
+  assert.equal(next.stderr,'')
+  assert.equal(JSON.parse(next.stdout)[0].parent_trace,trace)
+  const path = '/api/v1/audit/evidence?app_id=sales_app&limit=101'
+  assert.deepEqual(calls,[path,path+'&trace='+trace+'&after='+after].map(url => ['GET',url,'Bearer private-token','']))
+  for (const args of [['audit'],[...audit,'--trace','bad'],[...audit,'--after','-1'],[...audit,'--wait']])
+    await assert.rejects(run(args))
+  assert.equal(calls.length,2)
+  for (const row of [{...event,id:1,app_id:'other'},{...event,id:2,parent_trace:null}])
+    await assert.rejects(run(scoped,[row]),/Invalid audit response/)
+  await assert.rejects(run(audit,res => res.writeHead(403).end('{"error":"private-token"}')),
+    error => !error.stdout && /HTTP 403.*admin:audit.read/.test(error.stderr) && !error.stderr.includes('private-token'))
 })
 
 const column = (name, type, required = true) => ({ name, type, required, default: null })
@@ -79,13 +167,13 @@ test('inspection reads catalog facts locally and never overwrites an existing po
   const r = f.inspect()
   assert.equal(r.status,0,r.stderr)
   assert(!/secret|never-forward/.test(r.stdout+r.stderr))
-  const expected = {appId:'claims',schema:'dev',tables:{
-    expenses:{owner:'employee_id',select:[],insert:[],update:[],delete:false}
+  const expected = {version:2,appId:'claims',schema:'dev',tables:{
+    expenses:{scope:'user',owner:'employee_id',select:[],insert:[],update:[],delete:false}
   }}
   assert.deepEqual(f.read(),expected)
   expected.tables.expenses.select = ['title']
   f.policy(expected)
-  assert.match(f.inspect().stderr,/already exists/)
+  assert.match(f.inspect().stdout,/without changing it/)
   assert.deepEqual(f.read(),expected)
   writeFileSync(join(f.dir,'manifest.json'),'{}')
   assert.match(f.run('deploy').stderr,/either manifest.json or governance.json/)
@@ -120,6 +208,144 @@ test('unsafe uniqueness and ungoverned parents fail before deployment', t => {
   assert.match(f.run('deploy').stderr,/unique keys must include the row owner/)
   f.catalog({expenses:{columns,references:[{column:'title',table:'other'}]}})
   assert.match(f.run('deploy').stderr,/parent table must also be governed/)
+})
+
+test('legacy policies stay v1 until every v2 scope is explicit', t => {
+  const f = fixture(t)
+  f.catalog({expenses:{columns}})
+  const v1 = {appId:'claims',schema:'dev',tables:{expenses:{owner:'employee_id',select:['title']}}}
+  f.policy(v1)
+  assert.equal(f.inspect().status,0)
+  assert.deepEqual(f.read(),v1)
+  f.policy({...v1,version:2})
+  assert.match(f.inspect().stderr,/choose scope/)
+  f.policy({...v1,tables:{expenses:{...v1.tables.expenses,scope:'user'}}})
+  assert.match(f.inspect().stderr,/version to 2/)
+})
+
+test('shop schemas keep explicit private ownership and read-only catalogs', t => {
+  const f = fixture(t)
+  const id = {...column('id','integer'),default:'identity'}
+  const status = {...column('status','enum'),enumName:'orderstatus',enumValues:['PLACED','DELIVERED']}
+  const schema = {
+    products:{columns:[id,column('name','text')]},
+    users:{columns:[column('Email','text'),id],indexes:[{unique:true,columns:['Email']}]},
+    orders:{columns:[column('customer_id','integer'),id,status],references:[{column:'customer_id',table:'users'}]},
+    items:{columns:[id,column('order_id','integer'),column('product_id','integer')],
+      references:[{column:'order_id',table:'orders'},{column:'product_id',table:'products'}]}
+  }
+  f.catalog(schema)
+  assert.equal(f.inspect().status,0)
+  const policy = f.read()
+  assert.deepEqual(Object.keys(policy.tables),Object.keys(schema))
+  for (const table of Object.values(policy.tables)) assert.equal(table.scope,'')
+  assert.match(f.run('deploy').stderr,/choose scope/)
+  const tables = {
+    products:{scope:'shared', select:['name']},
+    users:{scope:'mapped',owner:'id',select:['Email']},
+    orders:{scope:'mapped',owner:'customer_id',select:['status'],insert:['customer_id','status']},
+    items:{scope:'parent',owner:'order_id',select:['product_id'],insert:['order_id','product_id']}
+  }
+  f.policy({...policy,tables})
+  const result = f.inspect()
+  assert.equal(result.status,0,result.stderr)
+  for(const [table,patch,error] of [
+    ['products',{owner:''},/omit owner/],['products',{update:['name']},/read-only/],
+    ['users',{delete:true},/read-only/],['users',{protectedRead:true},/incompatible protectedRead/],
+    ['orders',{scope:'user'},/UUID/],['orders',{update:['customer_id']},/immutable/],
+    ['orders',{protectedRead:true},/read-only/],['orders',{protectedRead:'true'},/boolean/],
+    ['orders',{customerId:42},/governance.json/], ['items',{owner:'product_id',insert:[]},/incompatible foreign key/],
+  ]) {
+    f.policy({...policy,tables:{...tables,[table]:{...tables[table],...patch}}})
+    assert.match(f.inspect().stderr,error,JSON.stringify(patch))
+  }
+  f.policy({...policy,tables})
+  for(const bad of [{enumName:'not.sql'}, {enumValues:[]}, {enumValues:['DUP','DUP']}, {default:'unknown'}]) {
+    f.catalog({...schema,orders:{...schema.orders,columns:[...schema.orders.columns.slice(0,-1),{...status,...bad}]}})
+    assert.match(f.inspect().stderr,/requires review.*status/,JSON.stringify(bad))
+  }
+})
+
+test('local identity links and fixtures stay inside the local operator', t => {
+  const f = fixture(t)
+  writeFileSync(join(f.dir,'docker'),`#!/usr/bin/env node
+if (process.env.GOVERUN_TOKEN || process.env.GOVERUN_DEV_DATABASE_URL) process.exit(1)
+console.log(JSON.stringify({args:process.argv.slice(process.argv.indexOf('operator')+1),data:require('node:fs').readFileSync(0,'utf8')}))
+`, {mode:0o700})
+  const seed = '{"table":"users","rows":[{"id":9223372036854775807}]}'
+  writeFileSync(join(f.dir,'users.json'),seed)
+  const local = (...args) => {
+    const r=f.run(...args)
+    assert.equal(r.status,0,r.stderr)
+    return JSON.parse(r.stdout)
+  }
+  assert.deepEqual(local('seed','--app','shop','users.json'),{args:['seed','shop'],data:seed})
+  assert.deepEqual(local('login','shop','paul'),{args:['login','shop','paul'],data:''})
+  assert.deepEqual(local('audit','shop'),{args:['audit','shop'],data:''})
+  assert.deepEqual(local('link-user','--app','shop','paul','42'),{args:['link-user','shop','paul','42'],data:''})
+  for(const value of ['0','+1','01','42.5','9223372036854775808'])
+    assert.match(f.run('unlink-user','--app','shop','paul',value).stderr,/positive integer/,value)
+  assert.equal(f.run('seed','--app','shop','--server','https://invalid.invalid','users.json').status,1)
+})
+
+test('remote links require a specific approved plan and preserve bigint customer IDs', async t => {
+  const user = '00112233-4455-6677-8899-aabbccddeeff'
+  const customerId = '9223372036854775807'
+  const plan = 'a'.repeat(64)
+  const calls = []
+  const server = createServer(async (req,res)=>{
+    let data=''
+    for await(const part of req) data+=part
+    calls.push({path:req.url,method:req.method,body:JSON.parse(data)})
+    res.end('{}')
+  })
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
+  t.after(()=>server.close())
+  const token = join(fixture(t).dir,'token')
+  writeFileSync(token,'test')
+  const options = {server:'http://127.0.0.1:'+server.address().port, plan, 'token-file':token}
+  await assert.rejects(remote('link-user','shop',{...options,plan:''},[user,'42']),/plan/)
+  await assert.rejects(remote('link-user','shop',options,['paul','42']),/UUID/)
+  for(const action of ['link','unlink']) await remote(action+'-user','shop',options,[user,customerId])
+  assert.deepEqual(calls,['link','unlink'].map(action=>({
+    path:'/api/v1/apps/shop/deployments/identities',method:'POST',body:{user,action,customerId,plan}
+  })))
+})
+
+test('approved actions send only record and request IDs once to the authenticated Core', async t => {
+  const requestId = '00112233-4455-6677-8899-aabbccddeeff'
+  const calls = []
+  const server = createServer(async (req,res)=>{
+    let data=''
+    for await(const part of req) data+=part
+    calls.push({path:req.url,method:req.method,auth:req.headers.authorization,body:JSON.parse(data)})
+    res.setHeader('x-rootcx-trace','aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee')
+    if (calls.length > 1) return res.writeHead(503).end('{"error":"unavailable"}')
+    res.end('{"id":9223372036854775807}')
+  })
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
+  t.after(()=>server.close())
+  const origin='http://127.0.0.1:'+server.address().port
+  const token=join(fixture(t).dir,'token')
+  writeFileSync(token,'fixture')
+  const options={server:origin,record:'42','request-id':requestId,'token-file':token}
+  const invoke = (...flags) => promisify(execFile)(process.execPath,[cli,'action','send_order','--app','shop',...flags],
+    {env:{GOVERUN_TOKEN:'fixture',GOVERUN_DEV_DATABASE_URL:'forbidden'}})
+  await assert.rejects(invoke('--record','42','--request-id',requestId),/--server/)
+  await assert.rejects(invoke('--server',origin,'--wait'),/goverun action/)
+  for (const record of ['','01','9223372036854775808','-1','abc'])
+    await assert.rejects(remote('action','shop',{...options,record},['send_order']),/--record/,record)
+  for (const id of ['','not-a-uuid','00000000-0000-0000-0000-000000000000'])
+    await assert.rejects(remote('action','shop',{...options,'request-id':id},['send_order']),/--request-id/,id)
+  await assert.rejects(remote('action','shop',options,['../admin']),/action name/)
+  const run = id => invoke('--server',origin,'--record',id,'--request-id',requestId)
+  const first = await run('42')
+  assert.equal(first.stdout.trim(),'{"id":9223372036854775807}')
+  assert.match(first.stderr,/Core trace aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/)
+  await assert.rejects(run(requestId),e=>/HTTP 503.*audit trail/.test(e.stderr) && /Core trace aaaaaaaa/.test(e.stderr))
+  assert.deepEqual(calls,['42',requestId].map(recordId=>({
+    path:'/api/v1/apps/shop/actions/send_order',method:'POST',auth:'Bearer fixture',body:{recordId,requestId}
+  })))
 })
 
 test('links stay private, project-specific, and opt-in for local deployments', t => {
@@ -194,12 +420,36 @@ test('only the batch commitment enters a proposal, and a mismatched release rece
   writeFileSync(file,JSON.stringify(rows)+'\n')
   await assert.rejects(remote('import','claims',options,[id,file]),/does not match/)
   assert.deepEqual(uploads,[JSON.stringify(rows)])
+
+  const mapped = {scope:'mapped',owner:'customer_id',insert:['customer_id','status']}
+  const propose = orders => remote('deploy','claims',{...options, image, adoption:file,
+    contract:{version:2,tables:{orders}}},[])
+  const orders = '{"table":"orders","rows":[{"customer_id":42,"status":"private order"},{"customer_id":9223372036854775807}]}'
+  writeFileSync(file,orders)
+  await propose(mapped)
+  assert.doesNotMatch(JSON.stringify(body),/private order|9223372036854775807/)
+  assert.deepEqual(Object.keys(approval).sort(),['rows','sha256','table'])
+  assert.equal(approval.rows,2)
+  await remote('import','claims',options,[id,file])
+  assert.deepEqual(uploads,[JSON.stringify(rows),orders])
+  await assert.rejects(propose({...mapped,scope:'parent'}),/Adopt only/)
+  await assert.rejects(propose({...mapped,insert:[]}),/Adopt only/)
+  for (const owner of ['0','-1','1.5','42.0','4.2e1','"42"','null','9223372036854775808']) {
+    writeFileSync(file,orders.replace('9223372036854775807',owner))
+    await assert.rejects(propose(mapped),/customer_id.*positive JSON integer/)
+  }
+  writeFileSync(file,orders.replace('"customer_id":42,',''))
+  await assert.rejects(propose(mapped),/customer_id.*positive JSON integer/)
 })
 
 test('the quickstart and all three source charts match the CLI release', () => {
   const read = path => readFileSync(new URL('../../' + path, import.meta.url), 'utf8')
   const { version } = JSON.parse(read('cli/package.json'))
-  assert.ok(read('README.md').includes('npx goverun@' + version + ' demo'))
+  const quickstart = read('README.md')
+  if (version.includes('-dev.')) {
+    assert.ok(quickstart.includes('goverun demo'))
+    assert.doesNotMatch(quickstart,/\b(?:npm|npx)\b[^\n]*\bgoverun@\d+\.\d+\.\d+-dev\./)
+  } else assert.ok(quickstart.includes('npx goverun@' + version + ' demo'))
   for (const [dir, name] of [['chart', 'goverun'], ['workload', 'goverun-workload'], ['database', 'goverun-database']]) {
     const lines = read('deploy/onprem/' + dir + '/Chart.yaml').split('\n')
     assert.ok(lines.includes('name: ' + name), dir)

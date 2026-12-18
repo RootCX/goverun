@@ -2,38 +2,27 @@
 
 **Run anything. Govern everything.**
 
-Goverun is a self-hosted application server for internal apps and AI agents. Manage permissions, delegate access to agents, and audit changes across your organization.
+Goverun is a self-hosted application server that enables organizations to enforce access policies, control data access, and audit changes across internal apps and AI agents, regardless of how they’re built.
 
-[![Watch the Goverun demo on YouTube (4:59) — access controls for internal apps and AI agents](./assets/goverun-demo.png)](https://www.youtube.com/watch?v=5-3QN7xrM_k)
+[Governance model](./GOVERNANCE-MODEL.md) · [Deploy your app](#deploy-your-app) · [Connect your ORM](#connect-your-orm) · [Try the Playground](#try-the-playground) · [Watch the demo](https://www.youtube.com/watch?v=5-3QN7xrM_k)
 
-## Getting Started
+## Getting started
 
-Try Goverun with a working expense app. You’ll need Node.js 22+ and Docker with Compose 2.33.1+.
-
-```sh
-npx goverun@0.2.0 demo
-```
-
-The **Playground** opens in your browser. You’re the demo operator. Switch between local test accounts, change permissions and inspect requests and database writes.
-
-1. Submit Léa’s train ticket. Switch to Paul and try to submit his taxi receipt.
-2. Give Paul the **Editor** role and retry. Compare the same SQL query under both accounts.
-3. Ask the Finance Agent to approve the taxi, first as Paul, then as his manager, Sarah. Change the agent’s permissions and check the audit trail.
-
-The [demo](./playground) runs Next.js, Goverun and PostgreSQL in a separate Docker project. The agent calls a real Core tool with a fixed instruction. No AI provider or API key is required. Use sample data only. Anyone with the private local link can control the demo accounts.
-
-Add `--no-open` to print the link without opening a browser. Run `npx goverun@0.2.0 demo stop` to pause the Playground. Repeat the first command to resume, or run `npx goverun@0.2.0 demo reset` to erase its data.
+You’ll need Node.js 22+ and Docker with Compose 2.33.1+.
 
 ### Deploy your app
 
-Install the CLI and start the local server. You’ll need Bash, OpenSSL and free ports `9100` and `9101`.
+Install the CLI from the same build as your server. This development branch uses a local package. You’ll need Bash, OpenSSL and two free ports. To run it beside another installation, choose separate [local settings](#self-hosting) first.
 
 ```sh
-npm install -g goverun@0.2.0
+npm install -g ./goverun-cli.tgz
+goverun --version
 goverun up
 ```
 
-Your Dockerfile should start an HTTP server on `0.0.0.0:8080`. Keep credentials out of the build context with a `.dockerignore`.
+> For the published CLI, use the [stable guide](https://github.com/RootCX/goverun/blob/v0.2.0/README.md). The version 2 policies, identity links and protected actions below require the development build.
+
+Your Dockerfile should start an HTTP server on `0.0.0.0:8080`. Keep credentials out of the build context with a `.dockerignore`. Local app containers run on an internal network. Check external API and database dependencies before deploying.
 
 **Using PostgreSQL?** [Connect your ORM](#connect-your-orm) first. For an HTTP-only app, run the following command from your project directory.
 
@@ -41,7 +30,9 @@ Your Dockerfile should start an HTTP server on `0.0.0.0:8080`. Keep credentials 
 goverun deploy
 ```
 
-Open the sign-in link printed by the CLI. Goverun checks access, forwards the verified identity in `X-Goverun-User` and `X-Goverun-Email`, and logs each request. An app without a data contract receives no database credentials.
+Open the sign-in link printed by the CLI. Goverun checks access, forwards the verified identity in `X-Goverun-User` and `X-Goverun-Email`, and logs the request. An app without a data contract receives no database credentials.
+
+Local deployments use test identities. To deploy for your team, follow the [Kubernetes deployment guide](./deploy/onprem/README.md#deploy-an-app).
 
 ### Use a coding agent
 
@@ -63,10 +54,11 @@ goverun inspect --link
 
 Use `--schema NAME` for a source schema other than `public` and `--app ID` to override the directory name. Linking saves the URL, including its password, in a private file under `~/.goverun/sources`. Use `goverun inspect` without `--link` to supply the URL on each deployment. Remote deployments always require an explicit source.
 
-2. Review `governance.json`. Choose the owner and grant the columns the app needs. For the [SQLAlchemy example](./examples/orm-expenses/app.py), edit `tables.expenses`.
+2. Review `governance.json`. It lists permissions. Your ORM still defines the schema. Choose a scope for each table and grant only the fields your app needs. For the [SQLAlchemy example](./examples/orm-expenses/app.py), edit `tables.expenses`.
 
 ```json
 {
+  "scope": "user",
   "owner": "employee_id",
   "select": ["title"],
   "insert": ["employee_id", "title"],
@@ -74,6 +66,17 @@ Use `--schema NAME` for a source schema other than `public` and `--app ID` to ov
   "delete": false
 }
 ```
+
+For a shop, grant everyone access to the product catalog and limit each customer to their own orders. The database applies the rule even when a query omits the customer filter.
+
+| Scope | Who can see a row with read permission? |
+| --- | --- |
+| `user` | The employee whose Goverun UUID matches the owner column. |
+| `mapped` | The employee linked to the integer owner ID by an identity administrator. |
+| `parent` | The owner of a referenced private row, such as the order behind a line item. |
+| `shared` | Everyone with table read access. Apps cannot change these rows. |
+
+An empty scope blocks deployment. See the [shop policies](./skills/goverun/SKILL.md#scope-every-table) and [how a tenant links customer accounts](./deploy/onprem/README.md#link-an-existing-customer).
 
 3. Connect your ORM to the injected `DATABASE_URL`. Use the app ID as the schema. Begin a `READ COMMITTED` transaction and bind the server-side request ticket before your first query.
 
@@ -89,17 +92,30 @@ with Session(engine) as db, db.begin():
 goverun deploy
 ```
 
-Run `goverun audit <app-id>` with your app ID to see the schema revision and committed changes. For Kubernetes, [submit a revision for approval](./deploy/onprem/README.md#review-an-orm-deployment).
+For a local shop with the [example schema](./skills/goverun/SKILL.md#scope-every-table), seed a synthetic customer and product once. Linking an identity does not create a customer. A missing link leaves private rows inaccessible.
+
+```sh
+fixtures=$(mktemp -d)
+echo '{"table":"users","rows":[{"id":42,"name":"Paul"}]}' > "$fixtures/users.json"
+echo '{"table":"products","rows":[{"id":7,"name":"Notebook","price":12}]}' > "$fixtures/products.json"
+goverun seed --app shop "$fixtures/users.json"
+goverun seed --app shop "$fixtures/products.json"
+goverun access shop editor paul
+goverun link-user --app shop paul 42
+goverun login shop paul
+```
+
+If you expand a policy later, reapply the local editor role with `goverun access shop editor paul` to grant the new permissions. Run `goverun audit <app-id>` with your app ID to see the schema revision and committed changes. For Kubernetes, [submit a revision for approval](./deploy/onprem/README.md#review-an-orm-deployment).
 
 Every deployment reads the catalog again. The CLI sends selected table definitions and access rules to Core. Schema inspection sends no rows, credentials or migration scripts. Keep sensitive files out of the Docker build context. Keep `governance.json` in version control.
 
 <details>
 <summary>Supported PostgreSQL schemas and changes</summary>
 
-Use ordinary tables with lowercase identifiers. Each needs a single `id` primary key (UUID or generated integer/bigint) and a required owner column (UUID or text containing the canonical user UUID). Goverun generates IDs in PostgreSQL, including for UUID keys without a source default. Keep IDs and owners immutable. On permitted rows, these two fields are readable. Other columns start private.
+Use ordinary tables with lowercase names and a single `id` primary key (UUID or generated integer/bigint). PostgreSQL generates new IDs. Version 2 also supports mixed-case columns and same-schema enums. Private tables need a required owner field. On permitted rows, IDs and owners are immutable and readable. Other fields start private. [Protected reads](./deploy/onprem/README.md#protect-a-read-or-transfer) remove direct SQL access to the whole table, including its keys.
 
 - Supported fields include text, varchar, integer types, UUID, boolean, date, timestamps, numeric, double precision, JSONB and text arrays. Goverun manages `created_at` and `updated_at` as required timestamptz fields with a server default. Select only approved columns. Avoid implicit `RETURNING *`.
-- Ordinary btree indexes can use up to eight keys. Unique indexes must include the owner. A single-column foreign key to another governed table’s `id` becomes a same-owner relationship. Both tables must use the same owner type. Cascades, triggers, generated expressions, check constraints and custom defaults are excluded.
+- Ordinary btree indexes can use up to eight keys. Unique indexes must include the owner except on read-only catalogs and mapped identity tables owned by `id`. Private records can reference a shared product. Related private records must share an owner or inherit it through one parent key. Cascades, triggers, generated expressions, check constraints and custom defaults are excluded.
 - Review every skipped table. Add new tables, compatible indexes, relationships or nullable columns without defaults. The Core checks the previous catalog, refuses destructive changes and never replays developer SQL. A migration that updates rows in development does not update tenant data. See [reviewed data imports](./deploy/onprem/README.md#transfer-existing-rows).
 - Start with a new app ID. Existing manifest apps retain their deployment path. An in-place conversion of a manifest app requires a separate transition.
 
@@ -114,6 +130,26 @@ goverun init tasks
 This creates a [Next.js task list](./next) in `tasks/` and deploys it locally. Open the sign-in link in the terminal to use the test account `dev@tasks.test`. Choose a different directory name to give your app a different ID.
 
 [Deploy to Kubernetes](./deploy/onprem/README.md#deploy-an-app) · [Browse examples](#examples)
+
+### Try the Playground
+
+Run the expense app locally with sample data.
+
+```sh
+goverun demo
+```
+
+The Playground opens in your browser. Switch between test accounts, change permissions, and inspect requests and database writes.
+
+1. Submit Léa’s train ticket. Switch to Paul and try to submit his taxi receipt.
+2. Give Paul the **Editor** role and retry. Compare the same SQL query under both accounts.
+3. Ask the Finance Agent to approve the taxi, first as Paul, then as his manager, Sarah. Change the agent’s permissions and check the audit trail.
+
+The [Playground](./playground) runs Next.js, Goverun, and PostgreSQL in a separate Docker project. The agent calls a real Core tool with a fixed instruction. You don’t need an AI provider or API key. Keep the local link private. Anyone with the link can control the test accounts.
+
+Add `--no-open` to print the link without opening a browser. Run `goverun demo stop` to pause the Playground. Repeat the first command to resume, or run `goverun demo reset` to erase its data.
+
+[![Watch the Goverun demo on YouTube](./assets/goverun-demo.png)](https://www.youtube.com/watch?v=5-3QN7xrM_k)
 
 ## How it works
 
@@ -156,7 +192,12 @@ Run `goverun access tasks none sam` and refresh the page. Goverun returns HTTP 4
 
 ## Self-hosting
 
-**Docker Compose** runs locally with test identities. Keep ports `9100` and `9101` free. Docker builds your app and pulls prebuilt Goverun images.
+**Docker Compose** runs locally with test identities on ports `9100` and `9101`. Docker builds your app and uses prebuilt Goverun images. To run a second isolated installation, set these variables in the same shell before running any CLI commands.
+
+```sh
+export GOVERUN_HOME="$HOME/.goverun-test" GOVERUN_PROJECT=goverun-test
+export GOVERUN_CORE_PORT=19100 GOVERUN_WEB_PORT=19101
+```
 
 - Sign-in links expire after 90 seconds. Run `goverun login tasks` to get a new one.
 - Use `goverun stop` to pause the project and `goverun up` to resume it.
@@ -164,7 +205,7 @@ Run `goverun access tasks none sam` and refresh the page. Goverun returns HTTP 4
 
 **Kubernetes** uses one namespace per tenant. The replicated profile runs two Core replicas and three PostgreSQL instances. Users share the app’s pods. See [Deploy on Kubernetes](./deploy/onprem/README.md).
 
-Deploy apps you trust to handle the data they receive. Users share the same application process. Row policies apply to governed PostgreSQL tables. External stores need their own access controls.
+Review the [governance model](./GOVERNANCE-MODEL.md) before granting an app access to company data.
 
 ## Contributing
 
@@ -178,7 +219,7 @@ export COMPOSE_PROJECT_NAME=gvrtest
 ./goverun stop
 ```
 
-Run `node --test tests/distribution/checks.mjs` for CLI checks. With a matching package and `psql`, run `tests/orm/run.sh /path/to/goverun-cli-0.2.0.tgz` for 200 users each on [SQLAlchemy](tests/orm/claims), [Next.js and Prisma](tests/orm/procurement), [Hibernate](tests/orm/support) and [GORM](tests/orm/inventory). These fixtures deliberately attempt prohibited operations. Keep them out of deployments. The [replicated kind suite](./deploy/onprem/README.md#test-on-kind) runs the full developer, reviewer and operator flow against two tenants.
+Run `node --test tests/distribution/checks.mjs` for CLI checks. Run `bash tests/distribution/identity.sh /path/to/goverun-cli.tgz` with the matching Core image available locally to exercise tenant bootstrap and CLI sign-in against a disposable OIDC provider. With a matching package and `psql`, run `tests/orm/run.sh /path/to/goverun-cli.tgz` for 200 users each on [SQLAlchemy](tests/orm/claims), [Next.js and Prisma](tests/orm/procurement), [Hibernate](tests/orm/support), [GORM](tests/orm/inventory) and a [seven-table shop](tests/orm/shop). These fixtures deliberately attempt prohibited operations. Keep them out of deployments. The [replicated kind suite](./deploy/onprem/README.md#test-on-kind) runs the full developer, reviewer and operator flow against two tenants.
 
 ## License
 

@@ -1,13 +1,18 @@
 """Offline contracts for the replicated tenant, its recovery and its monitoring."""
 
+import base64
+import io
+import json
 import runpy
 import subprocess
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
+from copy import deepcopy
 
 ONPREM = Path(__file__).resolve().parents[1]
 recovery = runpy.run_path(ONPREM / "managed_recovery.py")
+operator = runpy.run_path(ONPREM.parents[1] / "crates/rootcx-cli/assets/onprem.py")
 check_roles = recovery["check_roles"]
 metrics = recovery["metrics"]
 DIGEST = "@sha256:" + "a" * 64
@@ -44,7 +49,123 @@ class Recovery(unittest.TestCase):
                 self.assertEqual(metrics(None), {"sql_probe_success": 0})
 
 
+class Inventory(unittest.TestCase):
+    argv = ["operator","--kubeconfig","private","--context","test","--namespace","tenant","inventory"]
+
+    def test_inventory_separates_registrations_and_running_images(self):
+        app = {"appId":"shop","status":"installed","version":"1","active":True,"installation":"installed-id",
+               "workloadRegistered":False,"revision":"reviewed-id","digest":DIGEST[1:],"reviewed":True,"enabled":False}
+        pending = {"appId":"new","id":"pending-id","state":"pending","digest":DIGEST[1:],
+                   "reviewed":False,"expiresAt":"2026-01-01T00:00:00Z"}
+        agent = {"appId":"assistant","name":"Advisor"}
+        db = {"apps":[dict(app,manifest="sensitive")],"pending":[dict(pending,actor="sensitive")],
+              "agents":[dict(agent,config="sensitive")],"auth":"sensitive"}
+        deployment = {"metadata":{"name":"rx-old","uid":"d","labels":{"rootcx.io/workload":"old"}},
+                      "spec":{"replicas":2,"template":{"metadata":{"labels":{"goverun.io/rollout":"next"}},
+                         "spec":{"containers":[{"name":"app","image":"shop"+DIGEST,"env":["sensitive"]},
+                             {"name":"bad","image":"user:sensitive@registry.invalid/repo"+DIGEST}]}}},
+                      "status":{"readyReplicas":1,"updatedReplicas":1,"conditions":[{"message":"sensitive"}]}}
+        def owner(kind,uid):
+            return [{"kind":kind,"controller":True,"uid":uid}]
+        replica = {"metadata":{"name":"rs","uid":"rs-uid","ownerReferences":owner("Deployment","d")}}
+        pod = {"metadata":{"name":"rx-old-pod","ownerReferences":owner("ReplicaSet","rs-uid"),
+                           "labels":{"goverun.io/rollout":"old"},"annotations":{"token":"sensitive"}},
+               "spec":{"containers":[{"args":["sensitive"]}]},
+               "status":{"phase":"Running","containerStatuses":[
+                   {"name":"app","imageID":"docker-pullable://previous"+DIGEST,"ready":True,"state":{"running":{}}},
+                   {"name":"connector","imageID":"sensitive","state":{"waiting":{"message":"sensitive"}}}]}}
+        orphan = deepcopy(pod)
+        orphan["metadata"].update(name="rx-old-stale",ownerReferences=owner("ReplicaSet","missing"),deletionTimestamp="now")
+        failed = deepcopy(pod)
+        failed["status"]["phase"] = "Failed"
+        responses = [{"spec":{"selector":{}}},db,{"items":[deployment]},{"items":[replica]},{"items":[orphan,pod,failed]}]
+        with patch("sys.argv",self.argv), patch("sys.stdout",new_callable=io.StringIO) as stdout, \
+                patch("subprocess.check_output",side_effect=map(json.dumps,responses)) as read:
+            operator["main"]()
+        observed = {"pod":"rx-old-pod","deployment":"rx-old","container":"app","rolloutId":"old",
+                    "imageId":"docker-pullable://previous"+DIGEST,"ready":True,"terminating":False}
+        self.assertEqual(json.loads(stdout.getvalue()),{
+            "namespace":"tenant","apps":[app],"pending":[pending],"agents":[agent],
+            "deployments":[{"name":"rx-old","appId":"old","rolloutId":"next","desired":2,"ready":1,"updated":1,
+                            "images":[{"name":"app","image":"shop"+DIGEST},{"name":"bad","image":None}]}],
+            "running":[observed,dict(observed,pod="rx-old-stale",deployment=None,terminating=True)],
+        })
+        expected = [("get","svc"),("exec","-i"),("get","deployments.apps"),("get","replicasets.apps"),("get","pods")]
+        self.assertEqual([tuple(c.args[0][7:9]) for c in read.call_args_list],expected)
+        for call in read.call_args_list:
+            self.assertEqual(call.args[0][:7],["kubectl","--kubeconfig","private","--context","test","-n","tenant"])
+            self.assertEqual(call.kwargs["stderr"],subprocess.DEVNULL)
+        sql = read.call_args_list[1].kwargs["input"]
+        self.assertTrue(sql.strip().startswith("BEGIN READ ONLY;"))
+        self.assertIn("i.active",sql)
+        self.assertIn("r.id=c.revision",sql)
+        self.assertNotRegex(sql,r"\*|\b(?:config|manifest|actor|contract|users|agent_messages|password)\b")
+
+    def test_inventory_does_not_expose_queries_or_partial_results_on_failure(self):
+        failed = subprocess.CalledProcessError(1,["kubectl","sensitive"],stderr="SELECT sensitive")
+        for responses in ([failed],['{"spec":{"selector":{}}}',failed],
+                          ['{"spec":{"selector":{}}}','{"apps":[],"pending":[],"agents":[]}',failed]):
+            with patch("sys.argv",self.argv), patch("sys.stdout",new_callable=io.StringIO) as stdout, \
+                    patch("subprocess.check_output",side_effect=responses), self.assertRaises(SystemExit) as exc:
+                operator["main"]()
+            self.assertEqual(stdout.getvalue(),"")
+            self.assertNotIn("sensitive",str(exc.exception))
+            self.assertIn("Cannot read tenant inventory",str(exc.exception))
+
+
 class Deployment(unittest.TestCase):
+    def test_gateway_replaces_only_the_target_password_even_after_a_conflict(self):
+        tenant = Mock(k=["kubectl"])
+        current = '"pool_shop" "'+"1"*64+'"\n"pool_other" "'+"2"*64+'"\n'
+        registry = {"metadata":{"resourceVersion":"123"},"data":{"users":base64.b64encode(current.encode()).decode()}}
+        tenant.read.side_effect = [json.dumps(registry),json.dumps(registry),
+                                   '{"items":[{"metadata":{"name":"core"}}]}']
+        with patch("time.sleep"), patch("subprocess.run",side_effect=[
+                Mock(returncode=1),Mock(returncode=0),Mock(returncode=0)]) as run:
+            password = operator["Tenant"].credentials(tenant,"pool_shop")
+        self.assertRegex(password,r"^[a-f0-9]{64}$")
+        self.assertNotEqual(password,"1"*64)
+        for call in run.call_args_list[:2]:
+            changes = json.loads(call.kwargs["input"])
+            self.assertEqual(changes[0],{"op":"test","path":"/metadata/resourceVersion","value":"123"})
+            lines = base64.b64decode(changes[1]["value"]).decode().splitlines()
+            self.assertEqual(lines,['"pool_other" "'+"2"*64+'"','"pool_shop" "'+password+'"'])
+        for call in run.call_args_list:
+            self.assertNotIn(password,str(call.args))
+
+    def test_rollout_must_have_exact_pods_and_ready_endpoints(self):
+        config = {"appId":"shop","rolloutId":"a"*32,"replicas":2,"image":"shop"+DIGEST,"connectorImage":"sql"+DIGEST}
+        labels = {"component":"application","execution":"shop-pool","goverun.io/rollout":config["rolloutId"]}
+        service = {"spec":{"clusterIP":"10.1.1.1","selector":dict(labels)}}
+        deployment = {"metadata":{"generation":4},"spec":{"replicas":2,"template":{"metadata":{"labels":dict(labels)}}},
+                      "status":{"observedGeneration":4,"replicas":2,"updatedReplicas":2,"availableReplicas":2,"readyReplicas":2}}
+        pods, endpoints = [], []
+        for i in ("1","2"):
+            ip = "10.1.2."+i
+            pods.append({"metadata":{"uid":i,"labels":dict(labels)},
+                         "spec":{"containers":[{"name":"app","image":config["image"]},
+                                               {"name":"connector","image":config["connectorImage"]}]},
+                         "status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}],"podIPs":[{"ip":ip}]}})
+            endpoints.append({"targetRef":{"kind":"Pod","uid":i},"addresses":[ip],"conditions":{"ready":True}})
+        slices = [{"addressType":"IPv4","ports":[{"port":8443,"protocol":"TCP"}],"endpoints":endpoints}]
+        ready = operator["ready_address"]
+        self.assertEqual(ready(config,deployment,service,pods,slices),"10.1.1.1")
+        for target,change in [
+                (deployment["status"],{"observedGeneration":3}), (deployment["status"],{"updatedReplicas":1}),
+                (pods[1]["metadata"],{"deletionTimestamp":"now"}), (pods[1]["metadata"]["labels"],{"goverun.io/rollout":"old"}),
+                (pods[1]["status"],{"conditions":[]}), (endpoints[1]["conditions"],{"ready":False}),
+                (endpoints[1]["conditions"],{"terminating":True}), (endpoints[0],{"addresses":["10.1.2.2"]}),
+                (endpoints[0]["targetRef"],{"uid":"stale"}), (slices[0],{"endpoints":endpoints[:1]})]:
+            with self.subTest(change=change), patch.dict(target,change):
+                self.assertIsNone(ready(config,deployment,service,pods,slices))
+        stale = deepcopy(pods[0])
+        stale["metadata"].update(uid="old",deletionTimestamp="now")
+        self.assertIsNone(ready(config,deployment,service,pods+[stale],slices))
+        with patch.dict(service["spec"],selector={}), self.assertRaises(RuntimeError):
+            ready(config,deployment,service,pods,slices)
+        with patch.dict(pods[0]["spec"]["containers"][0],image="wrong"), self.assertRaises(RuntimeError):
+            ready(config,deployment,service,pods,slices)
+
     def test_replication_requires_managed_postgres(self):
         args = ["coreImage=core" + DIGEST, "connectorImage=connector" + DIGEST, "replicatedCore=true"]
         failed = render("chart", *args)
@@ -87,10 +208,13 @@ class Deployment(unittest.TestCase):
     def test_workload_replica_limits(self):
         args = ["gatewayIP=10.10.1.1", "appId=expenses", "image=app" + DIGEST, "connectorImage=c" + DIGEST]
         self.assertNotEqual(render("workload", *args, "replicas=3").returncode, 0)
-        active = render("workload", *args, "replicas=2")
+        rollout = "b"*32
+        active = render("workload", *args, "replicas=2", "rolloutId="+rollout)
         self.assertEqual(active.returncode, 0, active.stderr)
         self.assertIn("kind: PodDisruptionBudget", active.stdout)
         self.assertIn("podAntiAffinity", active.stdout)
+        self.assertEqual(active.stdout.count('goverun.io/rollout: "' + rollout + '"'),2)
+        self.assertNotEqual(render("workload", *args, "rolloutId=bad").returncode,0)
 
 
 if __name__ == "__main__":

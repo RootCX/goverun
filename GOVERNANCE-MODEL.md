@@ -1,0 +1,75 @@
+# Governance model
+
+Your organization decides who can use an app, which data they can access, and what agents can do on their behalf. Goverun enforces those decisions at deployment, on requests to the server, and in PostgreSQL.
+
+## 6 governance requirements
+
+| Requirement | What you can verify | Primary control layers |
+| --- | --- | --- |
+| **Visibility** | Which apps and agents are deployed, and where? | [Runtime](#runtime) |
+| **Identity** | Who made the request, and on whose behalf? | [Identity](#identity) · [Actions](#actions) |
+| **Permissions** | Who can use an app, read a record, or call a tool? | [Authorization](#authorization) · [Data](#data) · [Actions](#actions) |
+| **Data control** | Where does data live, and which services can an app reach? | [Runtime](#runtime) · [Data](#data) · [Actions](#actions) |
+| **Enforcement** | Which rules still apply if your app skips a check? | [Authorization](#authorization) · [Data](#data) · [Actions](#actions) |
+| **Accountability** | Who changed what, when, and on whose behalf? | [Identity](#identity) · [Data](#data) · [Actions](#actions) |
+
+## 5 control layers
+
+### Runtime
+
+On Kubernetes, each tenant has its own namespace. Each app runs in a separate deployment. [Network policies](./deploy/onprem/chart/templates/network.yaml) restrict the services each app can reach. Your cluster must enforce those policies.
+
+The deployment history identifies the app, image digest and rollout status. For [ORM deployments](./deploy/onprem/README.md#review-an-orm-deployment), the developer proposes a change. A second person verifies the image, schema, access rules and any import. A separate operator applies the approved plan. The operator checks the running revision before enabling SQL access.
+
+The reviewer decides whether a table can be shared. Goverun checks that the approved rule is enforced. It cannot infer confidentiality from a table name or a foreign key.
+
+### Identity
+
+Goverun verifies the caller before forwarding a request. Web apps receive the user’s identity and a short-lived request ticket. An identity administrator can [link an existing customer ID](./deploy/onprem/README.md#link-an-existing-customer) to a verified employee. The app cannot create that link by sending an ID or email address.
+
+Your app [binds the ticket](./deploy/onprem/README.md#bind-an-orm-transaction) to a database transaction. When the connection pool reuses a connection, the next transaction needs its own binding to access governed rows.
+
+### Authorization
+
+Roles determine who can open an app and which operations they can perform. [Revoke app access](./README.md#permissions-and-audit-logs) and Goverun blocks the user’s next request before it reaches your code. A SQL statement on a bound connection loses access while the current grants, customer link or ORM revision differ from the ticket snapshot. An already authorized statement may finish. Revoke independent API and service grants separately.
+
+### Data
+
+PostgreSQL enforces row policies and column grants on governed tables. Row policies apply even if an ORM query omits the owner filter. Column grants limit the fields the app can read or change.
+
+Version 2 ORM policies add a limit that an ordinary role grant cannot widen. A private row belongs to a verified user, a linked customer or the owner of its parent. A shared table allows reads by authorized users and rejects app writes. For legacy policies, review broad table grants separately. They can extend access beyond an employee’s own rows.
+
+When a table needs a record of every disclosure, enable [protected reads](./deploy/onprem/README.md#protect-a-read-or-transfer). The app loses direct SQL access to that table. An authorized employee requests one record from Core. Core applies row policies and records the selected fields before returning data.
+
+### Actions
+
+Your app defines its business rules. For [delegated tool calls](./deploy/onprem/README.md#agents-and-background-work), Goverun checks the person’s permissions and those of every agent in the chain. Each delegation can narrow access. An agent cannot use its own permissions to grant the caller more access.
+
+For a [controlled transfer](./deploy/onprem/README.md#protect-a-read-or-transfer), an administrator fixes the destination, table and fields for the approved revision. The employee supplies a record key and a request ID. Core reads the record under the employee’s permissions and sends the selected fields over HTTPS. An app session alone cannot authorize the transfer.
+
+## Audit trail
+
+Goverun records requests and their outcomes. PostgreSQL commits each tracked change and its audit entry in the same transaction. If the write rolls back, so does the audit entry.
+
+| To verify | Inspect |
+| --- | --- |
+| Who made a request and whether it succeeded | The HTTP request log, `pooled.http_audit` |
+| Which record changed, when, and under whose identity | The change log, `rootcx_system.audit_log` |
+| What authorized a decision | The decision, permission snapshot and revision in `rootcx_system.governance_evidence` |
+| Whether an agent acted for someone | The actor, subject and delegation chain on the binding or call |
+| What changed in a policy | Role assignments, identity links, approvals and activations in the governance log |
+| Which record Core released | The protected read or transfer, field names, content digest and delivery status |
+
+A request can change several records or none at all. Use the change log to verify what the database committed. A failed HTTP response can follow a successful write. An outbound authorization without a response leaves delivery uncertain.
+
+Run `goverun audit --server "$SERVER" --app "$APP" --trace "$TRACE"` with audit permission to correlate events. Core appends evidence in PostgreSQL. App roles cannot edit it. Protect database administration and keep independent [audit exports](./deploy/onprem/README.md#operations).
+
+## Trust boundaries
+
+- **Application code.** Users share the app process. PostgreSQL enforces the identity on the ticket it receives. A process handling concurrent requests can mix up their live tickets or redistribute data it has already received. Keep tickets in request-local state and use protected reads for records the app should never receive.
+- **Network access.** Network policies restrict pod connections. A named transfer records its approved fields. Browser traffic, separately authorized integrations and a recipient’s subsequent use of data require their own controls.
+- **Audit coverage.** Ordinary ORM queries leave request and binding evidence. They do not produce a list of every row read. Use protected reads for that requirement. A failed statement inside an app transaction may appear only as a request failure.
+- **Operations.** Tenant administrators, the identity provider, database operators and cluster controls are trusted. Code running inside Core inherits that trust. Keep third-party apps and agents in isolated workloads. Local Compose uses synthetic users and skips independent review.
+- **External services.** Databases and services outside Goverun need their own access controls and audit logs.
+
+[Deploy your app](./README.md#deploy-your-app) · [Connect your ORM](./README.md#connect-your-orm) · [Install a tenant](./deploy/onprem/README.md#install-a-tenant)

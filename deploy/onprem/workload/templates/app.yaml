@@ -2,11 +2,13 @@
 {{- if not (regexMatch "^[a-z][a-z0-9_]{0,40}$" $app) }}{{ fail "invalid appId" }}{{ end -}}
 {{- $name := printf "rx-%s" ($app | replace "_" "-") -}}
 {{- $ip := required "gatewayIP required" .Values.gatewayIP -}}
+{{- $rollout := .Values.rolloutId | default (printf "helm-%v" .Release.Revision) -}}
+{{- if not (regexMatch "^([0-9a-f]{32}|helm-[0-9]{1,16})$" $rollout) }}{{ fail "invalid rolloutId" }}{{ end -}}
 apiVersion: v1
 kind: Service
 metadata: {name: {{ $name }}}
 spec:
-  selector: {component: application, execution: {{ $app }}-pool}
+  selector: {component: application, execution: {{ $app }}-pool, goverun.io/rollout: {{ $rollout | quote }} }
   ports: [{name: ingress-tls, port: 8443}]
 ---
 apiVersion: v1
@@ -67,6 +69,7 @@ spec:
       labels:
         component: application
         execution: {{ $app }}-pool
+        goverun.io/rollout: {{ $rollout | quote }}
         goverun.io/sql: {{ .Values.sqlAccess | quote }}
         rootcx.io/direct: {{ .Values.directApi | quote }}
     spec:

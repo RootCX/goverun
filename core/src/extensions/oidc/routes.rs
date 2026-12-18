@@ -314,6 +314,9 @@ pub(crate) async fn authorize(
     let redirect_uri = params.redirect_uri.unwrap_or_default();
     validate_redirect_uri(&redirect_uri, &core_public_url())?;
     let token_delivery = params.token_delivery.unwrap_or_else(|| "query".to_string());
+    if crate::governance::pooled::ingress_enabled() {
+        validate_tenant_delivery(&redirect_uri, &token_delivery)?;
+    }
 
     let issuer = IssuerUrl::new(provider.issuer_url.clone())
         .map_err(|e| ApiError::Internal(format!("invalid issuer_url: {e}")))?;
@@ -388,6 +391,10 @@ pub(crate) async fn callback(
 
     if chrono::Utc::now() - created_at > chrono::Duration::minutes(10) {
         return Err(ApiError::Unauthorized("state expired".into()));
+    }
+    if crate::governance::pooled::ingress_enabled() {
+        // Also reject incompatible states saved before a rolling upgrade.
+        validate_tenant_delivery(&client_redirect_uri, &token_delivery)?;
     }
 
     let provider = load_provider(&pool, &secrets, &provider_id).await?;
@@ -540,6 +547,33 @@ fn core_public_url() -> String {
         .unwrap_or_else(|_| "http://localhost:9100".to_string())
 }
 
+// Shared tenants only redirect to the Goverun CLI's loopback listener.
+// Browser apps receive a web session from Core on their own origin.
+fn validate_tenant_delivery(redirect: &str, delivery: &str) -> Result<(), ApiError> {
+    if redirect.is_empty() {
+        return Ok(());
+    }
+    if delivery == "nonce"
+        && let Ok(url) = url::Url::parse(redirect)
+        && url.scheme() == "http"
+        && url.host_str() == Some("127.0.0.1")
+        && url.port().is_some_and(|p| p > 0)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && url
+            .path()
+            .strip_prefix("/callback/")
+            .is_some_and(|id| Uuid::parse_str(id).is_ok())
+    {
+        return Ok(());
+    }
+    Err(ApiError::BadRequest(
+        "use the Goverun CLI loopback callback with nonce delivery".into(),
+    ))
+}
+
 /// Validate the post-login `redirect_uri`. Default rule: it must be same-origin
 /// with the core's public URL, so tokens can never be redirected to an external
 /// origin (open-redirect exfiltration). One exception: loopback redirects, which
@@ -616,11 +650,57 @@ fn extract_role_claim(raw_token: &str, provider: &ProviderRow) -> Result<Option<
     Ok(claims.get(claim_name).and_then(|v| v.as_str()).map(|s| s.to_string()))
 }
 
-/// Initial RBAC role for a newly auto-registered OIDC user. The first
-/// non-system user of a tenant bootstraps as `admin` so the tenant is
-/// administrable; everyone else takes the token's role claim when it resolves
-/// to a real role, otherwise the provider default — never `admin`. This is what
-/// keeps invited members deny-by-default (governance-philosophy.md, Invariant #1).
+/// Only a verified subject of the operator-configured provider may initialize
+/// a shared tenant. Never infer the administrator from email or login order.
+fn designated_admin(
+    provider: &ProviderRow,
+    sub: &str,
+    issuer: Option<&str>,
+    subject: Option<&str>,
+) -> bool {
+    provider.id == "rootcx"
+        && !provider.issuer_url.is_empty()
+        && issuer == Some(provider.issuer_url.as_str())
+        && !sub.trim().is_empty()
+        && subject == Some(sub)
+}
+
+/// Claim the singleton in the same transaction that inserts the user and
+/// grants the role. A failed or unauthorized first sign-in consumes nothing.
+async fn claim_bootstrap(
+    conn: &mut sqlx::PgConnection,
+    designated: bool,
+) -> Result<bool, ApiError> {
+    let claimed = sqlx::query(
+        "INSERT INTO rootcx_system.oidc_bootstrap DEFAULT VALUES ON CONFLICT DO NOTHING",
+    )
+    .execute(&mut *conn)
+    .await?
+    .rows_affected()
+        == 1;
+    if !claimed {
+        return Ok(false);
+    }
+    // Operators can also provision a human between boot and the first login.
+    let initialized: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+        SELECT FROM rootcx_system.rbac_assignments a JOIN rootcx_system.users u ON a.user_id=u.id
+        WHERE u.kind='human' AND NOT u.is_system)",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    if initialized {
+        return Ok(false);
+    }
+    if !designated {
+        return Err(ApiError::Forbidden(
+            "waiting for the designated tenant administrator".into(),
+        ));
+    }
+    Ok(true)
+}
+
+/// After bootstrap, honor configured role mappings and the provider default.
 fn pick_initial_role(first_boot: bool, claim_role: Option<&str>, claim_role_exists: bool, default_role: &str) -> String {
     if first_boot {
         return "admin".to_string();
@@ -640,12 +720,17 @@ async fn find_or_create_user(
     display_name: Option<&str>,
     role: Option<&str>,
 ) -> Result<Uuid, ApiError> {
-    // 1. Try by oidc_provider + oidc_sub (stable identifier)
+    let pooled = crate::governance::pooled::ingress_enabled();
+    // In a tenant, configuring a different issuer under the same provider ID
+    // must not transfer access from the previous identity directory.
     let existing: Option<(Uuid,)> = sqlx::query_as(
-        "SELECT id FROM rootcx_system.users WHERE oidc_provider = $1 AND oidc_sub = $2",
+        "SELECT id FROM rootcx_system.users WHERE oidc_provider = $1 AND oidc_sub = $2
+         AND (NOT $3 OR (oidc_issuer=$4 AND kind='human' AND NOT is_system AND disabled_at IS NULL))",
     )
     .bind(&provider.id)
     .bind(sub)
+    .bind(pooled)
+    .bind(&provider.issuer_url)
     .fetch_optional(pool)
     .await?;
 
@@ -672,12 +757,20 @@ async fn find_or_create_user(
     .await?;
 
     if let Some((user_id,)) = by_email {
+        // A tenant identity carries grants and may already own business records.
+        // An email claim alone cannot attach a new provider identity to it.
+        if pooled {
+            return Err(ApiError::Forbidden(
+                "account exists; ask your administrator to link the identity provider and subject".into(),
+            ));
+        }
         sqlx::query(
-            "UPDATE rootcx_system.users SET oidc_provider = $1, oidc_sub = $2, updated_at = now() WHERE id = $3",
+            "UPDATE rootcx_system.users SET oidc_provider = $1, oidc_sub = $2, oidc_issuer=$4, updated_at = now() WHERE id = $3",
         )
         .bind(&provider.id)
         .bind(sub)
         .bind(user_id)
+        .bind(&provider.issuer_url)
         .execute(pool)
         .await?;
 
@@ -689,15 +782,31 @@ async fn find_or_create_user(
         return Err(ApiError::Forbidden("user not provisioned".into()));
     }
 
+    let claim_role_exists = match role {
+        Some(r) => crate::governance::authority::role_exists(pool, r).await?,
+        None => false,
+    };
+    let mut first_boot = crate::extensions::rbac::is_first_boot(pool).await?;
+    let mut tx = pool.begin().await?;
+    if pooled {
+        let designated = designated_admin(
+            provider,
+            sub,
+            std::env::var("ROOTCX_OIDC_ISSUER").ok().as_deref(),
+            std::env::var("ROOTCX_OIDC_BOOTSTRAP_SUB").ok().as_deref(),
+        );
+        first_boot = claim_bootstrap(&mut tx, designated).await?;
+    }
     let (user_id,): (Uuid,) = sqlx::query_as(
-        "INSERT INTO rootcx_system.users (email, display_name, oidc_provider, oidc_sub)
-         VALUES ($1, $2, $3, $4) RETURNING id",
+        "INSERT INTO rootcx_system.users (email, display_name, oidc_provider, oidc_sub, oidc_issuer)
+         VALUES ($1, $2, $3, $4, $5) RETURNING id",
     )
     .bind(email)
     .bind(display_name)
     .bind(&provider.id)
     .bind(sub)
-    .fetch_one(pool)
+    .bind(&provider.issuer_url)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
         if e.to_string().contains("unique") || e.to_string().contains("duplicate") {
@@ -707,12 +816,6 @@ async fn find_or_create_user(
         }
     })?;
 
-    // Role assignment (decision extracted to `pick_initial_role` for unit testing).
-    let first_boot = crate::extensions::rbac::is_first_boot(pool).await.unwrap_or(false);
-    let claim_role_exists = match role {
-        Some(r) => crate::governance::authority::role_exists(pool, r).await?,
-        None => false,
-    };
     let final_role = pick_initial_role(first_boot, role, claim_role_exists, &provider.default_role);
 
     sqlx::query(
@@ -720,8 +823,9 @@ async fn find_or_create_user(
     )
     .bind(user_id)
     .bind(&final_role)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
 
     tracing::info!(user_id = %user_id, email = %email, role = %final_role, provider = %provider.id, "OIDC user auto-registered");
 
@@ -755,6 +859,36 @@ mod tests {
     }
 
     // ── validate_redirect_uri (same-origin + RFC 8252 loopback exemption) ──
+
+    #[test]
+    fn tenant_admin_is_bound_to_the_managed_provider_issuer_and_subject() {
+        let mut p = provider(None);
+        let issuer = Some("https://example.com");
+        let sub = Some("subject-id");
+        assert!(!designated_admin(&p, "subject-id", issuer, sub));
+        p.id = "rootcx".into();
+        assert!(designated_admin(&p, "subject-id", issuer, sub));
+        assert!(!designated_admin(&p, "subject-id", None, sub));
+        assert!(!designated_admin(&p, "subject-id", issuer, None));
+        assert!(!designated_admin(&p, "different", issuer, sub));
+        assert!(!designated_admin(&p, "", issuer, Some("")));
+        assert!(!designated_admin(
+            &p,
+            "subject-id",
+            Some("https://other.invalid"),
+            sub
+        ));
+    }
+
+    #[test]
+    fn tenant_redirects_only_deliver_nonces_to_the_cli_listener() {
+        let callback = format!("http://127.0.0.1:4567/callback/{}", Uuid::new_v4());
+        assert!(validate_tenant_delivery(&callback, "nonce").is_ok());
+        assert!(validate_tenant_delivery(&callback, "query").is_err());
+        assert!(validate_tenant_delivery(&format!("{callback}?query"), "nonce").is_err());
+        assert!(validate_tenant_delivery("https://core.example.com/apps/sample", "nonce").is_err());
+        assert!(validate_tenant_delivery("http://127.0.0.1:1234/app", "nonce").is_err());
+    }
 
     #[test]
     fn redirect_uri_same_origin_allowed() {

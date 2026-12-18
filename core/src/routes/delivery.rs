@@ -64,6 +64,25 @@ async fn authorize(rt: &SharedRuntime, actor: Uuid, app: &str) -> Result<(), Api
     authority::require_app_perm(rt.pool(), actor, "admin:workloads.deploy", app).await
 }
 
+// CI can still request an HTTP-only release. An ORM decision commits a new
+// schema and grants, so each participant must be an active human principal.
+async fn require_human(rt: &SharedRuntime, actor: Uuid) -> Result<(), ApiError> {
+    let human: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM rootcx_system.users u
+         WHERE u.id=$1 AND u.kind='human' AND NOT u.is_system AND u.disabled_at IS NULL
+         AND NOT EXISTS (SELECT FROM rootcx_system.public_execution_principals WHERE user_id=u.id))",
+    )
+    .bind(actor)
+    .fetch_one(rt.pool())
+    .await?;
+    if !human {
+        return Err(ApiError::Forbidden(
+            "active human deployment identity required".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) async fn request(
     identity: ExpiringIdentity,
     State(rt): State<SharedRuntime>,
@@ -73,10 +92,14 @@ pub(crate) async fn request(
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let actor = identity.identity.user_id;
     authorize(&rt, actor, &app).await?;
+    if input.contract.is_some() {
+        require_human(&rt, actor).await?;
+    }
     if !valid_digest(&input.digest) {
         return Err(ApiError::BadRequest("expected sha256 image digest".into()));
     }
     let mut tx = rt.pool().begin().await?;
+    crate::governance::audit::set_context(&mut tx, Some(actor), None, "").await?;
     let previous = orm::revision(&mut tx, &app).await?;
     let parent = previous.as_ref().map(|(rev, _)| *rev);
     if let Some(contract) = &input.contract {
@@ -163,6 +186,7 @@ pub(crate) async fn review(
     State(rt): State<SharedRuntime>,
     Path((app, id)): Path<(String, Uuid)>,
 ) -> Result<Json<Value>, ApiError> {
+    require_human(&rt, identity.identity.user_id).await?;
     authority::require_app_perm(
         rt.pool(),
         identity.identity.user_id,
@@ -193,7 +217,10 @@ pub(crate) async fn decide(
     Json(input): Json<Decision>,
 ) -> Result<Json<Value>, ApiError> {
     let reviewer = identity.identity.user_id;
+    require_human(&rt, reviewer).await?;
     authority::require_app_perm(rt.pool(), reviewer, "admin:workloads.approve", &app).await?;
+    let mut tx = rt.pool().begin().await?;
+    crate::governance::audit::set_context(&mut tx, Some(reviewer), None, "").await?;
     let state:String=sqlx::query_scalar("UPDATE rootcx_system.oci_deployments SET
         reviewer=$3, reviewed_at=clock_timestamp(), state=CASE WHEN $5 THEN 'pending' ELSE 'denied' END,
         finished_at=CASE WHEN NOT $5 THEN clock_timestamp() END,
@@ -201,7 +228,8 @@ pub(crate) async fn decide(
         WHERE app_id=$1 AND id=$2 AND actor<>$3 AND plan=$4 AND state='pending' AND contract IS NOT NULL
         AND reviewer IS NULL AND expires_at>clock_timestamp() RETURNING state")
         .bind(app).bind(id).bind(reviewer).bind(input.plan).bind(input.approve).bind(identity.expires_at as f64)
-        .fetch_optional(rt.pool()).await?.ok_or_else(||ApiError::Conflict("expected an unexpired matching plan and independent reviewer".into()))?;
+        .fetch_optional(&mut *tx).await?.ok_or_else(||ApiError::Conflict("expected an unexpired matching plan and independent reviewer".into()))?;
+    tx.commit().await?;
     Ok(Json(
         json!({"id":id,"approved":input.approve,"state":state}),
     ))
@@ -221,6 +249,7 @@ pub(crate) async fn apply(
 ) -> Result<Json<Value>, ApiError> {
     let executor = identity.identity.user_id;
     authority::require_admin(rt.pool(), executor).await?;
+    require_human(&rt, executor).await?;
     let (actor, reviewer, parent, plan, contract): (
         Uuid,
         Uuid,
@@ -249,6 +278,7 @@ pub(crate) async fn apply(
                 actor,
                 reviewer: Some(reviewer),
                 executor,
+                executor_expires_at: identity.expires_at,
                 digest: input.digest,
                 plan,
             },
@@ -282,6 +312,7 @@ pub(crate) async fn development(
                 actor,
                 reviewer: None,
                 executor: actor,
+                executor_expires_at: identity.expires_at,
                 digest: "local".into(),
                 plan: c.hash(&app, "local", parent, id, actor),
             },

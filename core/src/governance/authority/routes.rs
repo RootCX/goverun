@@ -102,6 +102,15 @@ fn validate_role_permission(key: &str) -> Result<(), ApiError> {
     crate::manifest::validate_perm_key(key).map_err(ApiError::BadRequest)
 }
 
+async fn role_change(
+    pool: &sqlx::PgPool,
+    actor: Uuid,
+) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, ApiError> {
+    let mut tx = pool.begin().await?;
+    crate::governance::audit::set_context(&mut tx, Some(actor), None, "").await?;
+    Ok(tx)
+}
+
 pub(crate) async fn create_role(
     State(rt): State<SharedRuntime>,
     identity: Identity,
@@ -123,13 +132,15 @@ pub(crate) async fn create_role(
     let inherits: Vec<&str> = body.inherits.iter().map(|s| s.as_str()).collect();
     let permissions: Vec<&str> = body.permissions.iter().map(|s| s.as_str()).collect();
 
+    let mut tx = role_change(&pool, identity.user_id).await?;
     sqlx::query("INSERT INTO rootcx_system.rbac_roles (name, description, inherits, permissions) VALUES ($1, $2, $3, $4)")
         .bind(&body.name).bind(body.description.as_deref()).bind(&inherits).bind(&permissions)
-        .execute(&pool).await
+        .execute(&mut *tx).await
         .map_err(|e| match e {
             sqlx::Error::Database(ref db) if db.constraint().is_some() => ApiError::BadRequest(format!("role '{}' already exists", body.name)),
             _ => ApiError::Internal(e.to_string()),
         })?;
+    tx.commit().await?;
 
     Ok(Json(json!({ "message": format!("role '{}' created", body.name) })))
 }
@@ -176,9 +187,11 @@ pub(crate) async fn update_role(
     }
     qb.push(" WHERE name = ").push_bind(&role_name);
 
-    let r = qb.build().execute(&pool).await?;
+    let mut tx = role_change(&pool, identity.user_id).await?;
+    let r = qb.build().execute(&mut *tx).await?;
     if r.rows_affected() == 0 { return Err(ApiError::NotFound(format!("role '{role_name}' not found"))); }
 
+    tx.commit().await?;
     if body.permissions.is_some() || body.inherits.is_some() {
         wm(&rt).invalidate_for_role(&pool, &role_name).await;
     }
@@ -197,12 +210,14 @@ pub(crate) async fn delete_role(
     // Invalidate before deleting assignments so we can still find affected principals
     wm(&rt).invalidate_for_role(&pool, &role_name).await;
 
+    let mut tx = role_change(&pool, identity.user_id).await?;
     let r = sqlx::query("DELETE FROM rootcx_system.rbac_roles WHERE name = $1")
-        .bind(&role_name).execute(&pool).await?;
+        .bind(&role_name).execute(&mut *tx).await?;
     if r.rows_affected() == 0 { return Err(ApiError::NotFound(format!("role '{role_name}' not found"))); }
 
     sqlx::query("DELETE FROM rootcx_system.rbac_assignments WHERE role = $1")
-        .bind(&role_name).execute(&pool).await?;
+        .bind(&role_name).execute(&mut *tx).await?;
+    tx.commit().await?;
     Ok(Json(json!({ "message": format!("role '{role_name}' deleted") })))
 }
 
@@ -230,9 +245,11 @@ pub(crate) async fn assign_role(
         return Err(ApiError::BadRequest(format!("role '{}' not defined", body.role)));
     }
 
+    let mut tx = role_change(&pool, identity.user_id).await?;
     sqlx::query("INSERT INTO rootcx_system.rbac_assignments (user_id, role) VALUES ($1, $2) ON CONFLICT DO NOTHING")
-        .bind(body.user_id).bind(&body.role).execute(&pool).await?;
+        .bind(body.user_id).bind(&body.role).execute(&mut *tx).await?;
 
+    tx.commit().await?;
     wm(&rt).invalidate_for_principal(body.user_id).await;
     Ok(Json(json!({ "message": format!("role '{}' assigned", body.role) })))
 }
@@ -245,7 +262,7 @@ pub(crate) async fn revoke_role(
     let pool = routes::pool(&rt);
     require_admin(&pool, identity.user_id).await?;
 
-    let mut tx = pool.begin().await?;
+    let mut tx = role_change(&pool, identity.user_id).await?;
     let admin_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM (SELECT 1 FROM rootcx_system.rbac_assignments WHERE role = 'admin' FOR UPDATE) t",
     ).fetch_one(&mut *tx).await?;

@@ -15,6 +15,7 @@ from uuid import UUID
 
 ID = re.compile(r"[a-z][a-z0-9_]{0,40}")
 COLUMN = re.compile(r"[a-z][a-z0-9_]{0,62}")
+ORM_COLUMN = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,62}")
 METHOD = re.compile(r"(?:[a-zA-Z][a-zA-Z0-9_]{0,62}|@job)")
 
 
@@ -46,35 +47,75 @@ def package(path):
     return app,manifest,work,grants,callbacks
 
 
-def projections(manifest, collections):
-    tables = {t["entityName"]:t for t in manifest["dataContract"]}
-    grants = {}
-    for item in collections:
-        if item.keys()-{"entity","select","update","insert","delete"}: raise ValueError("unknown projection field")
-        entity = checked(item["entity"], COLUMN)
-        table = tables[entity]
-        fields = {f["name"]:f for f in table["fields"]}
-        owners = [f for f in fields.values() if f.get("owner")]
-        if entity in grants or len(owners)!=1 or table.get("derivedFrom") or table.get("share"):
-            raise ValueError("a directly owned canonical table is required")
+def projection_owner(item, fields):
+    scope = item.get("scope", "user")
+    owners = [f for f in fields.values() if f.get("owner")]
+    if scope == "user":
+        if len(owners) != 1:
+            raise ValueError("one user owner is required")
         owner = owners[0]
         if owner["type"] not in ("uuid","text") and not (owner["type"]=="entity_link" and owner.get("references")=={"entity":"core:users","field":"id"}):
             raise ValueError("ownership must identify a user")
+        if "scope" not in item:
+            return owner["name"]
+        if item.get("owner") != owner["name"]:
+            raise ValueError("incorrect user owner")
+    elif owners:
+        raise ValueError("conflicting ownership rules")
+    elif scope == "shared":
+        if "owner" in item: raise ValueError("shared tables cannot have an owner")
+        return None
+    elif scope not in ("mapped", "parent"):
+        raise ValueError("invalid scope")
+    owner = checked(item.get("owner"), ORM_COLUMN)
+    if not fields.get(owner,{}).get("required") or owner not in item["select"]:
+        raise ValueError("a readable non-null owner is required")
+    if scope == "mapped" and fields[owner]["type"] != "number":
+        raise ValueError("a numeric mapped owner is required")
+    if scope == "parent" and owner == "id":
+        raise ValueError("expected a parent key")
+    return owner
+
+
+def projections(manifest, collections, *, reviewed=False):
+    tables = {t["entityName"]:t for t in manifest["dataContract"]}
+    grants = {}
+    for item in collections:
+        # A workload.json must never be able to assert a reviewed ORM scope.
+        scoped = reviewed and "scope" in item
+        allowed_keys = {"entity","select","update","insert","delete"}
+        if scoped: allowed_keys.update(("scope","owner","protectedRead"))
+        if item.keys()-allowed_keys: raise ValueError("unknown projection field")
+        entity = checked(item["entity"], COLUMN)
+        table = tables[entity]
+        fields = {f["name"]:f for f in table["fields"]}
+        if entity in grants or table.get("derivedFrom") or table.get("share"):
+            raise ValueError("a canonical table is required")
         selected, updated = item["select"], item.get("update",[])
         inserted, deleted = item.get("insert",[]), item.get("delete",False)
         if not isinstance(inserted,list) or not isinstance(deleted,bool): raise ValueError("invalid insert/delete projection")
         if not isinstance(selected,list) or not isinstance(updated,list) or not selected:
             raise ValueError("invalid projection")
         for names in (selected,updated,inserted):
+            for name in names: checked(name, ORM_COLUMN if scoped else COLUMN)
             if len(set(names)) != len(names): raise ValueError("duplicate column")
-            for name in names: checked(name,COLUMN)
+        owner = projection_owner(item, fields)
+        protected = item.get("protectedRead",False)
+        if not isinstance(protected,bool):
+            raise ValueError("invalid protectedRead")
+        if (protected or owner in (None, "id")) and (updated or inserted or deleted):
+            raise ValueError("protected, shared and mapped identity projections are read-only")
+        if reviewed and inserted and (owner not in inserted or set(inserted)-set(selected)):
+            raise ValueError("insert requires readable columns and owner")
         allowed = {n for n,f in fields.items() if not f.get("sensitive")}
-        if set(selected) - (allowed|{"id"}) or set(updated) - (set(selected)&allowed-{owner["name"],"id","created_at","updated_at"}):
+        if set(selected) - (allowed|{"id"}) or set(updated) - (set(selected)&allowed-{owner,"id","created_at","updated_at"}):
             raise ValueError("invalid column grant")
         if set(inserted)-allowed or set(inserted)&{"id","created_at","updated_at"}: raise ValueError("invalid insert column")
-        grants[entity]=(selected,updated,inserted,deleted)
+        grants[entity]=([] if protected else selected,updated,inserted,deleted)
     if not grants and tables:
         raise ValueError("a data contract requires at least one approved projection")
+    if reviewed and (not grants or grants.keys() != tables.keys()):
+        raise ValueError("each reviewed table requires an approved projection")
     return grants
 
 
@@ -82,9 +123,11 @@ class Tenant:
     def __init__(self,args):
         self.k = ["kubectl","--kubeconfig",str(args.kubeconfig),"--context",args.context,"-n",args.namespace]
         self.h = ["helm","--kubeconfig",str(args.kubeconfig),"--kube-context",args.context,"-n",args.namespace]
+        # Inventory must not relay diagnostics containing SQL or cluster credentials.
+        self.read_options = {"stderr": subprocess.DEVNULL, "timeout": 30} if getattr(args,"action",None) == "inventory" else {}
 
     def read(self,*args,body=None):
-        return subprocess.check_output(self.k+list(args),input=body,text=True).strip()
+        return subprocess.check_output(self.k+list(args),input=body,text=True,**self.read_options).strip()
 
     def sql(self,sql):
         selector=json.loads(self.read("get","svc","postgres","-o","json"))["spec"]["selector"]
@@ -111,7 +154,7 @@ with urllib.request.urlopen(req,timeout=60) as r: print(r.read().decode())""",
         accepted=json.loads(result)
         if UUID(accepted["revision"])!=request_id or accepted["appId"]!=app:
             raise RuntimeError("unexpected revision")
-        return projections(accepted,accepted["collections"])
+        return projections(accepted,accepted["collections"],reviewed=True)
 
     def manifest(self,manifest,token):
         # The operator owns the cluster. Send credentials by stdin to loopback,
@@ -124,6 +167,7 @@ with urllib.request.urlopen(req,timeout=60) as r: print(r.status)""",body=json.d
         if result not in ("200","201"): raise RuntimeError("Core rejected the manifest")
 
     def credentials(self,login,remove=False):
+        password = None if remove else secrets.token_hex(32)
         for attempt in range(8):
             obj=json.loads(self.read("get","secret","rootcx-pool-users","-o","json"))
             users={}
@@ -133,7 +177,7 @@ with urllib.request.urlopen(req,timeout=60) as r: print(r.status)""",body=json.d
                 if not m: raise ValueError("invalid gateway registry")
                 users[m[1]]=m[2]
             if remove: users.pop(login,None)
-            else: users.setdefault(login,secrets.token_hex(32))
+            else: users[login]=password
             content="".join(f'"{k}" "{v}"\n' for k,v in sorted(users.items()))
             encoded=base64.b64encode(content.encode()).decode()
             if encoded!=obj["data"]["users"]:
@@ -165,6 +209,92 @@ os.kill(1,signal.SIGHUP)"""
             raise RuntimeError("gateway did not reload its Secret")
 
 
+INVENTORY_SQL = """
+BEGIN READ ONLY;
+SET LOCAL statement_timeout='10s';
+SELECT json_build_object(
+  'apps', ARRAY(
+    SELECT json_build_object('appId',a.id,'status',a.status,'version',a.version,
+      'active',i.id IS NOT NULL,'installation',i.id,'workloadRegistered',w.installation IS NOT NULL,
+      'revision',c.revision,'digest',r.digest,'reviewed',r.reviewer IS NOT NULL,'enabled',c.enabled)
+    FROM rootcx_system.apps a
+    LEFT JOIN rootcx_system.app_installations i ON i.app_id=a.id AND i.active
+    LEFT JOIN pooled.workloads w ON w.installation=i.id
+    LEFT JOIN rootcx_system.orm_contracts c ON c.app_id=a.id
+    LEFT JOIN rootcx_system.orm_revisions r ON r.app_id=a.id AND r.id=c.revision
+    ORDER BY a.id),
+  'pending', ARRAY(
+    SELECT json_build_object('appId',d.app_id,'id',d.id,'state',d.state,'digest',d.digest,
+      'reviewed',d.reviewer IS NOT NULL,'expiresAt',d.expires_at)
+    FROM rootcx_system.oci_deployments d
+    WHERE d.state='applying' OR (d.state='pending' AND d.expires_at>now())
+    ORDER BY d.app_id),
+  'agents', ARRAY(
+    SELECT json_build_object('appId',g.app_id,'name',g.name)
+    FROM rootcx_system.agents g ORDER BY g.app_id)
+);
+COMMIT;"""
+
+
+def inventory(t, namespace):
+    registration = json.loads(t.sql(INVENTORY_SQL))
+    result = {"namespace":namespace}
+    for section, keys in (
+        ("apps","appId status version active installation workloadRegistered revision digest reviewed enabled"),
+        ("pending","appId id state digest reviewed expiresAt"),
+        ("agents","appId name"),
+    ):
+        result[section] = [{key:row[key] for key in keys.split()} for row in registration[section]]
+
+    def objects(kind):
+        data = json.loads(t.read("get",kind,"-o","json","--request-timeout=15s"))
+        return sorted(data["items"],key=lambda obj:obj["metadata"]["name"])
+
+    def controller(metadata, kind):
+        return next((r["uid"] for r in metadata.get("ownerReferences",[])
+                     if r.get("controller") and r["kind"] == kind), None)
+
+    # Never include arbitrary annotations, labels, environment, commands or
+    # error messages. Malformed image references can contain URL credentials.
+    def image(ref):
+        if ref and re.fullmatch(r"(?:(?:docker-pullable|docker|containerd|cri-o)://)?[\w.:-]+(?:/[\w.:-]+)*(?:@sha256:[a-f0-9]{64})?",ref):
+            return ref
+        return None
+
+    result["deployments"] = []
+    deployments = {}
+    for obj in objects("deployments.apps"):
+        meta, spec, status = obj["metadata"], obj["spec"], obj.get("status",{})
+        deployments[meta["uid"]] = meta["name"]
+        template = spec["template"]
+        result["deployments"].append({
+            "name":meta["name"], "appId":meta.get("labels",{}).get("rootcx.io/workload"),
+            "rolloutId":template.get("metadata",{}).get("labels",{}).get("goverun.io/rollout"),
+            "desired":spec.get("replicas",1), "ready":status.get("readyReplicas",0),
+            "updated":status.get("updatedReplicas",0),
+            "images":[{"name":c["name"],"image":image(c["image"])} for c in template["spec"]["containers"]],
+        })
+
+    # Match controller UIDs, not labels or name prefixes. Include old replicas
+    # and stand-alone running pods even when the Deployment has disappeared.
+    sets = {obj["metadata"]["uid"]:controller(obj["metadata"],"Deployment")
+            for obj in objects("replicasets.apps")}
+    result["running"] = []
+    for obj in objects("pods"):
+        meta, status = obj["metadata"], obj.get("status",{})
+        if status.get("phase") != "Running": continue
+        deployment = deployments.get(sets.get(controller(meta,"ReplicaSet")))
+        for container in status.get("containerStatuses",[]):
+            if container.get("state",{}).get("running") is None: continue
+            result["running"].append({
+                "pod":meta["name"], "deployment":deployment, "container":container["name"],
+                "rolloutId":meta.get("labels",{}).get("goverun.io/rollout"),
+                "imageId":image(container.get("imageID")), "ready":container.get("ready",False),
+                "terminating":bool(meta.get("deletionTimestamp")),
+            })
+    return result
+
+
 def close_access(t,app):
     login="pool_"+app
     t.sql(f"""BEGIN;
@@ -174,7 +304,7 @@ def close_access(t,app):
       DELETE FROM pooled.workloads WHERE installation IN (SELECT id FROM rootcx_system.app_installations WHERE app_id='{app}');
       DO $$ BEGIN IF EXISTS(SELECT FROM pg_roles WHERE rolname='{login}') THEN
         IF shobj_description((SELECT oid FROM pg_roles WHERE rolname='{login}'),'pg_authid') IS DISTINCT FROM 'RootCX native workload' THEN RAISE EXCEPTION 'role name occupied'; END IF;
-        ALTER ROLE "{login}" NOLOGIN;
+        ALTER ROLE "{login}" NOLOGIN PASSWORD NULL;
       END IF; END $$; COMMIT;
       SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename='{login}';""")
 
@@ -204,6 +334,15 @@ def direct_policy(path):
             if not re.fullmatch(r"tool:(?:query_data|list_actions|describe_app)|app:[a-z][a-z0-9_]*:(?:invoke|files:read:(?:own|\*)|[a-z][a-z0-9_]*\.read(?:\.own)?)", perm):
                 raise ValueError("delegation requires explicit read or invoke permissions")
     return routes
+
+
+LIVE_REVIEW = """d.actor<>d.reviewer AND NOT EXISTS (
+    SELECT FROM (VALUES(d.actor,'admin:workloads.deploy'),(d.reviewer,'admin:workloads.approve')) p(uid,perm)
+    WHERE NOT EXISTS (SELECT FROM rootcx_system.users u
+        WHERE u.id=p.uid AND u.disabled_at IS NULL AND u.kind='human' AND NOT u.is_system
+          AND NOT EXISTS (SELECT FROM rootcx_system.public_execution_principals WHERE user_id=u.id)
+          AND (rootcx_system.has_permission(u.id,p.perm)
+               OR rootcx_system.has_permission(u.id,p.perm||':'||d.app_id))))"""
 
 
 def activate(t,app,secret,address,grants,callbacks,policy,revision=None):
@@ -253,6 +392,11 @@ def activate(t,app,secret,address,grants,callbacks,policy,revision=None):
         scope = f"({scope} OR id=(SELECT pooled.target()))"
     for entity,(selected,updated,inserted,deleted) in grants.items():
         tab=f'"{app}"."{entity}"'
+        if not selected:
+            if not revision or updated or inserted or deleted:
+                raise ValueError("invalid protected projection")
+            sql.append(f'CREATE POLICY rootcx_native_request ON {tab} AS RESTRICTIVE TO "{login}" USING (false) WITH CHECK (false);')
+            continue
         names=lambda seq:",".join('"'+n+'"' for n in seq)
         sql.append(f"""DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_class WHERE oid='{tab}'::regclass AND relrowsecurity AND relforcerowsecurity AND EXISTS
         (SELECT FROM pg_policy WHERE polrelid=pg_class.oid AND polpermissive)) THEN RAISE EXCEPTION 'canonical row policy required'; END IF; END $$;
@@ -285,16 +429,18 @@ def activate(t,app,secret,address,grants,callbacks,policy,revision=None):
         revision=UUID(str(revision))
         # Open the projection and mark the deployment live atomically. A
         # crash before COMMIT never makes a partially deployed schema usable.
-        sql.append(f"""GRANT EXECUTE ON FUNCTION rootcx_system.orm_enabled(text) TO "{login}";
+        sql.append(f"""GRANT EXECUTE ON FUNCTION rootcx_system.orm_enabled(text),rootcx_system.orm_customer_id(text) TO "{login}";
           DO $$ BEGIN
             UPDATE rootcx_system.orm_contracts SET enabled=true WHERE app_id='{app}' AND revision='{revision}';
             IF NOT FOUND THEN RAISE EXCEPTION 'Stale revision'; END IF;
             UPDATE rootcx_system.oci_deployments d SET state='deployed',finished_at=clock_timestamp()
-            WHERE id='{revision}' AND app_id='{app}' AND state='applying' AND expires_at>clock_timestamp()
-            AND NOT EXISTS (SELECT FROM (VALUES(d.actor,'admin:workloads.deploy'),(d.reviewer,'admin:workloads.approve')) p(uid,perm)
-                WHERE NOT EXISTS (SELECT FROM rootcx_system.users u WHERE u.id=p.uid AND u.disabled_at IS NULL
-                    AND u.kind='human' AND (rootcx_system.has_permission(u.id,p.perm)
-                    OR rootcx_system.has_permission(u.id,p.perm||':{app}'))));
+            FROM rootcx_system.orm_revisions r JOIN rootcx_system.users u ON u.id=r.executor
+            WHERE d.id='{revision}' AND d.app_id='{app}' AND d.state='applying' AND d.expires_at>clock_timestamp()
+              AND r.id=d.id AND r.app_id=d.app_id AND r.plan=d.plan AND r.digest=d.digest
+              AND r.actor=d.actor AND r.reviewer=d.reviewer AND r.executor NOT IN (d.actor,d.reviewer)
+              AND u.kind='human' AND NOT u.is_system AND u.disabled_at IS NULL
+              AND NOT EXISTS (SELECT FROM rootcx_system.public_execution_principals WHERE user_id=u.id)
+              AND rootcx_system.has_permission(u.id,'*') AND {LIVE_REVIEW};
             IF NOT FOUND THEN RAISE EXCEPTION 'Deployment expired or authority withdrawn'; END IF;
           END $$;""")
     sql.append("COMMIT;")
@@ -309,12 +455,12 @@ def claim(t, app, image):
     result = t.sql(f"""WITH decision AS (
         SELECT id, CASE
           WHEN expires_at<=clock_timestamp() THEN 'expired'
-          WHEN digest='{digest}' AND EXISTS (
+          WHEN digest='{digest}' AND ((d.contract IS NOT NULL AND {LIVE_REVIEW}) OR (d.contract IS NULL AND EXISTS (
             SELECT 1 FROM rootcx_system.users u WHERE u.id=d.actor AND u.disabled_at IS NULL
               AND NOT EXISTS (SELECT FROM rootcx_system.public_execution_principals WHERE user_id=u.id)
               AND (rootcx_system.has_permission(u.id, 'admin:workloads.deploy:{app}')
                 OR rootcx_system.has_permission(u.id, 'admin:workloads.deploy'))
-          ) THEN 'applying' ELSE 'denied' END result
+          ))) THEN 'applying' ELSE 'denied' END result
         FROM rootcx_system.oci_deployments d WHERE app_id='{app}' AND state='pending'
           AND (contract IS NULL OR reviewer IS NOT NULL OR expires_at<=clock_timestamp()) FOR UPDATE
       )
@@ -337,8 +483,75 @@ def finish(t, request_id, state):
     print(request_id, state, flush=True)
 
 
+def ready_address(config, deployment, service, pods, slices):
+    desired = config["replicas"]
+    selector = {"component":"application", "execution":config["appId"]+"-pool", "goverun.io/rollout":config["rolloutId"]}
+    spec, status = deployment["spec"], deployment.get("status", {})
+    if service["spec"].get("selector") != selector or spec.get("replicas") != desired:
+        raise RuntimeError("workload selector or replica count does not match the rollout")
+    if not selector.items() <= spec["template"]["metadata"]["labels"].items():
+        raise RuntimeError("unexpected workload revision")
+    if (status.get("observedGeneration") != deployment["metadata"]["generation"]
+        or any(status.get(k) != desired for k in ("replicas","readyReplicas","updatedReplicas","availableReplicas"))):
+        return None
+
+    # A terminating pod still has the workload's mTLS identity. Wait for old
+    # pods to leave as well as for the new revision's endpoints to propagate.
+    expected = {}
+    for pod in pods:
+        meta, state = pod["metadata"], pod.get("status",{})
+        if state.get("phase") in ("Failed","Succeeded"): continue
+        if (meta.get("deletionTimestamp") or not selector.items() <= meta["labels"].items()
+            or state.get("phase") != "Running" or not any(c["type"]=="Ready" and c["status"]=="True"
+                                                         for c in state.get("conditions",[]))):
+            return None
+        images = {c["name"]:c["image"] for c in pod["spec"]["containers"]}
+        if images.get("app") != config["image"] or images.get("connector") != config["connectorImage"]:
+            raise RuntimeError("unexpected workload image")
+        expected[meta["uid"]] = {ip["ip"] for ip in state.get("podIPs",[])}
+    if len(expected) != desired: return None
+
+    address = ipaddress.ip_address(service["spec"]["clusterIP"])
+    ready = set()
+    for group in slices:
+        if group["addressType"] != f"IPv{address.version}": continue
+        if not any(p.get("port")==8443 and p.get("protocol")=="TCP" for p in group.get("ports",[])):
+            return None
+        for endpoint in group.get("endpoints",[]):
+            ref, checks = endpoint.get("targetRef",{}), endpoint.get("conditions",{})
+            uid = ref.get("uid")
+            if (ref.get("kind")!="Pod" or uid not in expected or checks.get("ready") is not True
+                or checks.get("terminating") or checks.get("serving") is False
+                or not endpoint.get("addresses") or not set(endpoint["addresses"]) <= expected[uid]):
+                return None
+            ready.add(uid)
+    return str(address) if ready == expected.keys() else None
+
+
+def verify_rollout(t, release, config):
+    t.read("rollout","status","deployment/"+release,"--timeout=4m")
+    def get(kind,*args):
+        return json.loads(t.read("get",kind,*args,"-o","json","--request-timeout=10s"))
+    deadline = time.monotonic()+90
+    while time.monotonic() < deadline:
+        address = ready_address(config, get("deployment",release), get("service",release),
+            get("pods","-l","component=application,execution="+config["appId"]+"-pool")["items"],
+            get("endpointslices.discovery.k8s.io","-l","kubernetes.io/service-name="+release)["items"])
+        if address: return address
+        time.sleep(2)
+    raise RuntimeError("waiting for all reviewed pods and ready Service endpoints timed out; access stays closed")
+
+
 def run(args):
     t=Tenant(args)
+    if args.action == "inventory":
+        if not args.kubeconfig or not args.context or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?",args.namespace):
+            raise SystemExit("Supply an explicit kubeconfig, context and namespace.")
+        try:
+            print(json.dumps(inventory(t,args.namespace),indent=2))
+        except (OSError, subprocess.SubprocessError, LookupError, TypeError, ValueError, AttributeError):
+            raise SystemExit("Cannot read tenant inventory. Check the Core schema, database access and Kubernetes list permissions.") from None
+        return
     if args.action in ("deploy", "sync"):
         app,manifest,work,grants,callbacks=package(args.directory)
         # Render and validate before touching an installed version.
@@ -349,7 +562,7 @@ def run(args):
             raise ValueError("enable delivery in the tenant chart first")
         if values.get("maintenance"):
             raise ValueError("tenant is in maintenance")
-        config={"appId":app,"replicas":args.replicas,"image":work["image"],"connectorImage":values["connectorImage"],"localImages":values["localImages"],
+        config={"appId":app,"rolloutId":secrets.token_hex(16),"replicas":args.replicas,"image":work["image"],"connectorImage":values["connectorImage"],"localImages":values["localImages"],
                 "gatewayIP":address,"sqlAccess":bool(grants),"command":work.get("command",[]),"arguments":work.get("arguments",[])}
         policy = direct_policy(args.direct_policy) if args.direct_policy else None
         if policy:
@@ -379,6 +592,7 @@ def run(args):
                 request_id = claim(t, app, work["image"])
                 if not request_id:
                     return
+                config["rolloutId"]=request_id.hex
             reviewed = request_id and t.sql(
                 f"SELECT contract IS NOT NULL FROM rootcx_system.oci_deployments WHERE id='{request_id}'"
             ) == "t"
@@ -388,17 +602,18 @@ def run(args):
                 config["sqlAccess"]=True
                 subprocess.run(t.h+["template",release,chart,"-f","-"],input=json.dumps(config),text=True,
                                stdout=subprocess.DEVNULL,check=True)
+                # Core verifies all three identities before atomically retiring
+                # the previous installation and disabling the new revision.
+                grants=t.apply_reviewed(app,request_id,work["image"],token)
             elif t.sql(f"SELECT EXISTS(SELECT FROM rootcx_system.orm_contracts WHERE app_id='{app}')")=="t":
                 raise ValueError("a reviewed schema is required")
             close_access(t,app)
-            if reviewed:
-                grants=t.apply_reviewed(app,request_id,work["image"],token)
-            else:
+            if not reviewed:
                 t.manifest(manifest,token)
             secret=t.credentials("pool_"+app,remove=not grants)
             subprocess.run(t.h+["upgrade","--install",release,chart,"-f","-","--wait","--timeout","4m"],
                            input=json.dumps(config),text=True,check=True)
-            address=str(ipaddress.ip_address(t.read("get","service",release,"-o","jsonpath={.spec.clusterIP}")))
+            address=verify_rollout(t,release,config)
             activate(t,app,secret,address,grants,callbacks,policy,request_id if reviewed else None)
             if reviewed:
                 print(request_id, "deployed", flush=True)
@@ -425,6 +640,7 @@ def main():
     parser=argparse.ArgumentParser(prog="rootcx onprem")
     for field in ("kubeconfig","context","namespace"): parser.add_argument("--"+field,required=True)
     sub=parser.add_subparsers(dest="action",required=True)
+    sub.add_parser("inventory",help="Report Core registrations and observed Kubernetes workloads as JSON")
     dep=argparse.ArgumentParser(add_help=False)
     dep.add_argument("directory",type=Path)
     dep.add_argument("--direct-policy", type=Path, help="Operator-approved direct API grants by route")

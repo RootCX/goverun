@@ -16,27 +16,6 @@ CREATE TABLE pooled.context (
 );
 CREATE INDEX ON pooled.context(expires);
 
-CREATE FUNCTION pooled.bind(ticket text) RETURNS integer
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
-DECLARE r pooled.requests; app text;
-BEGIN
-    IF current_setting('transaction_isolation') <> 'read committed' THEN
-        RAISE EXCEPTION 'invalid transaction isolation' USING ERRCODE='42501';
-    END IF;
-    DELETE FROM pooled.requests WHERE digest=sha256(convert_to(ticket,'UTF8')) AND expires>clock_timestamp() RETURNING * INTO r;
-    SELECT i.app_id INTO app FROM pooled.workloads w JOIN rootcx_system.app_installations i ON i.id=w.installation
-       JOIN rootcx_system.users u ON u.id=r.subject AND u.disabled_at IS NULL
-       WHERE w.installation=r.installation AND i.active AND session_user='pool_'||i.app_id
-       AND rootcx_system.has_permission(u.id,'app:'||i.app_id||':invoke');
-    IF app IS NULL THEN RAISE EXCEPTION 'invalid request' USING ERRCODE='42501'; END IF;
-    INSERT INTO pooled.context VALUES(pg_current_xact_id(),pg_backend_pid(),r.installation,app,r.subject,r.trace,r.expires);
-    PERFORM set_config('rootcx.user_id',r.subject::text,true),set_config('rootcx.actor_uid',r.subject::text,true),
-       set_config('rootcx.delegator_uid','',true),set_config('rootcx.app_id',app,true),
-       set_config('rootcx.trigger_ref',r.trace::text,true),set_config('rootcx.is_delegated','0',true),
-       set_config('rootcx.effective_perms','',true);
-    RETURN pg_backend_pid();
-END
-$$;
 CREATE FUNCTION pooled.live() RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $$
     SELECT EXISTS (SELECT FROM pooled.context c JOIN pooled.workloads w ON w.installation=c.installation
         JOIN rootcx_system.app_installations i ON i.id=w.installation AND i.active

@@ -47,7 +47,12 @@ pub(crate) fn config() -> io::Result<Option<Config>> {
     let Ok(domain) = std::env::var("GOVERUN_WEB_DOMAIN") else {
         return Ok(None);
     };
-    let local = domain == "localhost:9101";
+    let local = domain == "localhost:9101" || (
+        std::env::var("GOVERUN_LOCAL_IMPORT").as_deref() == Ok("1")
+        && std::env::var("GOVERUN_DELIVERY").as_deref() != Ok("1")
+        && domain.strip_prefix("localhost:").is_some_and(|port|
+            port.parse::<u16>().is_ok_and(|n| n != 0 && n.to_string() == port))
+    );
     if !super::pooled::ingress_enabled()
         || (!local
             && (!domain.contains('.')
@@ -56,7 +61,7 @@ pub(crate) fn config() -> io::Result<Option<Config>> {
                 })))
     {
         return Err(io::Error::other(
-            "web ingress requires pooled mode and a DNS suffix or localhost:9101",
+            "web ingress requires pooled mode and a DNS suffix or localhost:PORT",
         ));
     }
     Ok(Some(Config {

@@ -45,6 +45,8 @@ export function demo(args) {
   }
   delete env.GOVERUN_DEV_DATABASE_URL
   delete env.GOVERUN_TOKEN
+  delete env.GOVERUN_WEB_PORT
+  delete env.GOVERUN_CORE_PORT
   delete env.COMPOSE_FILE
   delete env.COMPOSE_ENV_FILES
   const docker = (...args) => {

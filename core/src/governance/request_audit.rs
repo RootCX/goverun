@@ -2,7 +2,7 @@ use std::sync::{Arc, OnceLock};
 
 use axum::{
     extract::{MatchedPath, Request, State},
-    http::{HeaderValue, request::Parts},
+    http::{HeaderValue, Method, request::Parts},
     middleware::Next,
     response::{IntoResponse, Response},
 };
@@ -14,6 +14,13 @@ use crate::{api_error::ApiError, routes::SharedRuntime};
 pub(crate) struct RequestAudit {
     pub trace: Uuid,
     actor: Arc<OnceLock<Uuid>>,
+}
+
+pub(super) fn verb(method: &Method) -> &str {
+    match method.as_str() {
+        "GET" | "HEAD" | "POST" | "PUT" | "DELETE" | "PATCH" | "OPTIONS" | "CONNECT" | "TRACE" => method.as_str(),
+        _ => "OTHER",
+    }
 }
 
 pub(crate) fn authenticated(parts: &Parts, user: Uuid) {
@@ -73,7 +80,7 @@ pub(crate) async fn observe(
     // strings, bearer tokens and request bodies must never enter this journal.
     let start = sqlx::query("INSERT INTO pooled.http_audit(trace,verb,route,issuer) VALUES($1,$2,$3,$4)")
         .bind(record.trace)
-        .bind(req.method().as_str())
+        .bind(verb(req.method()))
         .bind(path)
         .bind(crate::replica::owner())
         .execute(rt.pool())
@@ -83,7 +90,7 @@ pub(crate) async fn observe(
     }
     let pending = Incomplete::watch(record.trace, rt.pool());
     req.extensions_mut().insert(record.clone());
-    let mut res = next.run(req).await;
+    let mut res = super::audit::TRACE.scope(record.trace, next.run(req)).await;
     let end=sqlx::query("UPDATE pooled.http_audit SET actor=$2,status=$3,finished_at=clock_timestamp() WHERE trace=$1 AND finished_at IS NULL")
         .bind(record.trace).bind(record.actor.get().copied()).bind(i32::from(res.status().as_u16())).execute(rt.pool()).await;
     if let Err(e) = end {

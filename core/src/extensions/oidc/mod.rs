@@ -13,6 +13,13 @@ use crate::secrets::SecretManager;
 
 pub struct OidcExtension;
 
+/// An enterprise tenant with a configured issuer authenticates through that
+/// issuer. An invitation link must not mint another user's OIDC authority.
+pub(crate) fn managed_tenant() -> bool {
+    crate::governance::pooled::ingress_enabled()
+        && std::env::var("ROOTCX_OIDC_ISSUER").is_ok_and(|s| !s.is_empty())
+}
+
 async fn exec(pool: &PgPool, sql: &str) -> Result<(), RuntimeError> {
     sqlx::query(sql).execute(pool).await.map_err(RuntimeError::Schema)?;
     Ok(())
@@ -56,6 +63,20 @@ impl RuntimeExtension for OidcExtension {
             // Add OIDC columns to users (idempotent)
             "ALTER TABLE rootcx_system.users ADD COLUMN IF NOT EXISTS oidc_provider TEXT",
             "ALTER TABLE rootcx_system.users ADD COLUMN IF NOT EXISTS oidc_sub TEXT",
+            "ALTER TABLE rootcx_system.users ADD COLUMN IF NOT EXISTS oidc_issuer TEXT",
+            // Pin existing subjects before reconciling any changed provider settings.
+            "UPDATE rootcx_system.users u SET oidc_issuer=p.issuer_url
+             FROM rootcx_system.oidc_providers p
+             WHERE u.oidc_provider=p.id AND u.oidc_sub IS NOT NULL AND u.oidc_issuer IS NULL",
+            // The marker survives deletion of a user, assignment or provider.
+            "CREATE TABLE IF NOT EXISTS rootcx_system.oidc_bootstrap (
+                completed boolean PRIMARY KEY DEFAULT true CHECK (completed),
+                completed_at timestamptz NOT NULL DEFAULT clock_timestamp()
+            )",
+            "INSERT INTO rootcx_system.oidc_bootstrap (completed)
+             SELECT true WHERE EXISTS (SELECT FROM rootcx_system.rbac_assignments a
+                 JOIN rootcx_system.users u ON a.user_id=u.id WHERE u.kind='human' AND NOT u.is_system)
+             ON CONFLICT DO NOTHING",
             // Security remediation: the seeded `rootcx` provider historically
             // defaulted federated users to `admin` (full `*`), which made every
             // invited member a tenant super-admin (deny-by-default violation).
@@ -69,6 +90,12 @@ impl RuntimeExtension for OidcExtension {
 
         // Shared nonce store (also bootstrapped by magic_link; idempotent).
         crate::auth::token_delivery::ensure_schema(pool).await?;
+        if crate::governance::pooled::ingress_enabled() {
+            // Two provider aliases for one issuer must never turn one subject
+            // into two independently privileged deployment identities.
+            exec(pool, "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_oidc_issuer_subject
+                ON rootcx_system.users(oidc_issuer, oidc_sub) WHERE oidc_issuer IS NOT NULL").await?;
+        }
 
         // Unique index on (oidc_provider, oidc_sub) where not null
         // Use DO block for idempotency since CREATE UNIQUE INDEX IF NOT EXISTS
@@ -138,9 +165,7 @@ pub async fn seed_from_env(pool: &PgPool, secrets: &SecretManager) -> Result<(),
             issuer_url = EXCLUDED.issuer_url,
             client_id = EXCLUDED.client_id,
             client_secret = NULL,
-            auto_register = EXCLUDED.auto_register,
-            default_role = EXCLUDED.default_role,
-            enabled = true",
+            default_role = EXCLUDED.default_role",
     )
     .bind(&issuer)
     .bind(&client_id)

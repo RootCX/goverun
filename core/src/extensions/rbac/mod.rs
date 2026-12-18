@@ -111,6 +111,11 @@ pub(super) async fn exec(pool: &PgPool, sql: &str) -> Result<(), RuntimeError> {
 /// system user holds admin for RLS, so it is excluded. Drives the one-time
 /// "first install promotes admin" bootstrap and the install/uninstall gate.
 pub async fn is_first_boot(pool: &PgPool) -> Result<bool, crate::api_error::ApiError> {
+    // Shared tenants bootstrap their administrator through verified OIDC.
+    // Installing a manifest must never confer platform privileges there.
+    if crate::governance::pooled::ingress_enabled() {
+        return Ok(false);
+    }
     Ok(sqlx::query_scalar::<_, bool>(
         "SELECT NOT EXISTS(SELECT 1 FROM rootcx_system.rbac_assignments a \
          JOIN rootcx_system.users u ON u.id = a.user_id WHERE NOT u.is_system)",
@@ -189,6 +194,7 @@ impl RuntimeExtension for RbacExtension {
         for (key, description) in [
             ("admin:workloads.deploy", "Propose immutable application releases"),
             ("admin:workloads.approve", "Review application images, schemas and grants"),
+            ("admin:workloads.identities", "Link verified users to existing application records"),
             ("admin:workloads.import", "Transfer a reviewed batch into an active application"),
             ("admin:cross_app.grants.manage", "Create, inspect and revoke cross-app collection grants"),
             ("admin:cross_app.grants.approve", "Approve cross-app collection grants"),

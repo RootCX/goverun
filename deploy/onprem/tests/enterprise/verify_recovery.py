@@ -23,10 +23,20 @@ for query in [
     assert source and source == p.t.sql(query)
 assert p.t.sql("SELECT rootcx_system.orm_enabled('claims')") == "f"
 assert p.t.sql("SELECT rolcanlogin FROM pg_roles WHERE rolname='gv_owner_claims'") == "f"
+assert p.t.sql("""
+    SELECT NOT (rolcanlogin OR rolinherit OR rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication)
+        AND shobj_description(oid, 'pg_authid') = 'Goverun protected projection'
+        AND NOT has_column_privilege(rolname,'recovery_probe.statements','private','SELECT')
+        FROM pg_roles WHERE rolname='goverun_protected_reader'
+""") == "t"
+assert p.t.sql("""
+    SET ROLE goverun_protected_reader;
+    SELECT balance FROM recovery_probe.statements;
+""") == "17"
 tasks = "SELECT count(*),md5(string_agg(to_jsonb(t)::text,'' ORDER BY id)) FROM tasks.tasks t"
 assert a.t.sql(tasks) == p.t.sql(tasks)
 assert p.t.sql("show cron.launch_active_jobs") == "off"
-for table in (
+volatile_tables = (
     "pooled.web_sessions",
     "pooled.web_tickets",
     "pooled.direct_leases",
@@ -34,8 +44,10 @@ for table in (
     "pooled.requests",
     "rootcx_system.auth_nonces",
     "rootcx_system.sessions",
+    "rootcx_system.oidc_state",
     "rootcx_system.magic_link_tokens",
-):
+)
+for table in volatile_tables:
     assert p.t.sql("SELECT count(*) FROM " + table) == "0", table
 assert p.t.sql("SELECT count(*) FROM pooled.http_audit WHERE finished_at IS NULL") == "0"
 assert p.t.sql("SELECT count(*) FROM pg_largeobject_metadata") == a.t.sql(
@@ -96,7 +108,8 @@ data.update(
     disabled_app_denied=True,
     revoke_and_redeploy=True,
     old_credentials_rejected=True,
-    volatile_tables_empty=8,
+    volatile_tables_empty=len(volatile_tables),
     restored_direct_apps=3,
+    protected_projection_restored=True,
 )
 (state / "restore-checked.json").write_text(json.dumps(data, indent=2))

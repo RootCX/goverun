@@ -21,7 +21,7 @@ metadata: {name: app-sql}
 spec:
   podSelector:
     matchLabels: {component: application}
-    matchExpressions: [{key: goverun.io/sql, operator: NotIn, values: ["false"]}]
+    matchExpressions: [{key: goverun.io/sql, operator: In, values: ["true"]}]
   policyTypes: [Egress]
   egress:
     - to: [{podSelector: {matchLabels: {component: core}}}]

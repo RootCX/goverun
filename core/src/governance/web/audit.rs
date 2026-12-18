@@ -28,7 +28,7 @@ impl Audit {
             "INSERT INTO pooled.http_audit(trace,verb,route,source_app,issuer) VALUES($1,$2,$3,$4,$5)",
         )
         .bind(trace)
-        .bind(method.as_str())
+        .bind(super::super::request_audit::verb(method))
         .bind(route)
         .bind(app)
         .bind(crate::replica::owner())

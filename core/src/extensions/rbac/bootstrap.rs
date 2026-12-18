@@ -338,6 +338,15 @@ impl RbacExtension {
              DECLARE v_user_id UUID; v_delegated TEXT; v_perms TEXT;
                      v_read_key TEXT; v_action TEXT; v_required TEXT;
              BEGIN
+                 -- Direct ORM clients control their own session settings. Only
+                 -- a live binding may inspect the calling app's permissions.
+                 IF left(session_user, 5) = 'pool_' THEN
+                     IF left(p_required, 4) IS DISTINCT FROM 'app:' OR
+                        session_user IS DISTINCT FROM 'pool_' || split_part(p_required, ':', 2)
+                        OR pooled.live() IS NOT TRUE THEN
+                         RETURN FALSE;
+                     END IF;
+                 END IF;
                  IF coalesce(current_setting('rootcx.approved_action_id', true), '') <> '' THEN
                      RETURN rootcx_system.check_approved_action_access(p_required);
                  END IF;

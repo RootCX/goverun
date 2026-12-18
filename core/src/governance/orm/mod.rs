@@ -11,9 +11,10 @@ use crate::data_types::FieldType;
 use crate::{RuntimeError, manifest};
 
 mod adoption;
-pub(crate) use adoption::adopt;
+pub(crate) use adoption::{adopt, seed};
 mod install;
 mod physical;
+mod scope;
 pub(crate) use install::{Change, apply, bootstrap, guarded, projection, revision};
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -37,6 +38,15 @@ struct Adoption {
 #[serde(deny_unknown_fields)]
 struct Table {
     columns: Vec<Column>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scope: Option<Scope>,
+    #[serde(
+        default,
+        rename = "protectedRead",
+        skip_serializing_if = "Option::is_none"
+    )]
+    protected_read: Option<bool>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     owner: String,
     #[serde(default)]
     select: BTreeSet<String>,
@@ -50,6 +60,15 @@ struct Table {
     indexes: BTreeSet<Index>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     references: BTreeSet<Reference>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Scope {
+    User,
+    Mapped,
+    Parent,
+    Shared,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -74,6 +93,10 @@ struct Column {
     sql_type: String,
     required: bool,
     default: Option<String>,
+    #[serde(default, rename = "enumName", skip_serializing_if = "Option::is_none")]
+    enum_name: Option<String>,
+    #[serde(default, rename = "enumValues", skip_serializing_if = "Vec::is_empty")]
+    enum_values: Vec<String>,
 }
 
 fn invalid(reason: impl Into<String>) -> RuntimeError {
@@ -99,7 +122,7 @@ fn timestamp(ty: &str) -> bool {
 
 impl Column {
     fn field(&self, owner: bool, sensitive: bool) -> Result<FieldContract, RuntimeError> {
-        manifest::validate_new_ident(&self.name, "column")?;
+        manifest::validate_new_ident(&self.name.to_ascii_lowercase(), "column")?;
         let mut field = FieldContract {
             name: self.name.clone(),
             required: self.required,
@@ -109,7 +132,12 @@ impl Column {
         };
         let ty = self.sql_type.as_str();
         field.field_type = match ty {
-            "text" | "uuid" | "boolean" | "date" | "text[]" => ty,
+            "text" | "uuid" | "boolean" | "date" => ty,
+            "text[]" => "[text]",
+            "enum" => {
+                self.validate_enum()?;
+                "text"
+            }
             "smallint" | "integer" | "bigint" => "number",
             "character varying" => "text",
             _ if varchar(ty) => "text",
@@ -155,6 +183,7 @@ impl Column {
             (_, _, None)
             | ("id", "uuid", Some("uuid"))
             | ("id", "integer" | "bigint", Some("identity")) => {}
+            (_, "enum", Some(label)) => field.default_value = Some(json!(label)),
             (_, _, Some("now")) if timestamp(ty) => field.default_value = Some(json!("now()")),
             (_, "boolean", Some(v @ ("true" | "false"))) => {
                 field.default_value = Some(json!(v == "true"))
@@ -169,15 +198,18 @@ impl Column {
 impl Table {
     fn readable(&self) -> BTreeSet<String> {
         let mut names = self.select.clone();
-        names.extend(["id".into(), self.owner.clone()]);
+        names.insert("id".into());
+        if !self.owner.is_empty() {
+            names.insert(self.owner.clone());
+        }
         names
     }
     fn entity(&self, name: &str) -> Result<EntityContract, RuntimeError> {
         manifest::validate_new_ident(name, "table")?;
-        if self.columns.len() > 200 || self.owner == "id" || manifest::is_system_field(&self.owner)
-        {
-            return Err(invalid("invalid ownership or too many columns"));
+        if self.columns.len() > 200 {
+            return Err(invalid("too many columns"));
         }
+        self.check_scope()?;
         let mut fields = Vec::new();
         let readable = self.readable();
         let mut names = BTreeSet::new();
@@ -196,7 +228,8 @@ impl Table {
             if !names.insert(col.name.clone()) {
                 return Err(invalid("duplicate column"));
             }
-            fields.push(col.field(col.name == self.owner, !readable.contains(&col.name))?);
+            let user = col.name == self.owner && self.scope.unwrap_or(Scope::User) == Scope::User;
+            fields.push(col.field(user, !readable.contains(&col.name))?);
         }
         if !readable.is_subset(&names)
             || !self.insert.is_subset(&readable)
@@ -230,12 +263,19 @@ impl Table {
     }
 
     fn extends(&self, old: &Self) -> Result<(), RuntimeError> {
+        if old.protected_read == Some(true) && self.protected_read != Some(true) {
+            return Err(invalid(
+                "cannot remove protected reads in a schema revision",
+            ));
+        }
         if !old.indexes.is_subset(&self.indexes) || !old.references.is_subset(&self.references) {
             return Err(invalid(
                 "cannot drop an index or relationship during schema import",
             ));
         }
-        if self.owner != old.owner {
+        if self.owner != old.owner
+            || self.scope.unwrap_or(Scope::User) != old.scope.unwrap_or(Scope::User)
+        {
             return Err(invalid("ownership change requires a separate data review"));
         }
         if !old.columns.iter().all(|c| self.columns.contains(c)) {
@@ -259,7 +299,7 @@ impl Table {
 impl Contract {
     pub(crate) fn manifest(&self, app: &str) -> Result<AppManifest, RuntimeError> {
         manifest::validate_app_id(app)?;
-        if self.version != 1
+        if !matches!(self.version, 1 | 2)
             || self.tables.is_empty()
             || self.tables.len() > 40
             || app.len() > 31
@@ -270,7 +310,13 @@ impl Contract {
         let mut manifest: AppManifest =
             serde_json::from_value(json!({"appId":app,"name":app,"version":"1.0.0"}))
                 .map_err(|e| invalid(e.to_string()))?;
+        self.enums()?;
         for (name, table) in &self.tables {
+            if (self.version == 2) != table.scope.is_some() {
+                return Err(invalid(
+                    "an explicit scope is required only in contract version 2",
+                ));
+            }
             if table.columns.windows(2).any(|p| p[0].name >= p[1].name) {
                 return Err(invalid("expected unique columns sorted by name"));
             }
@@ -284,21 +330,24 @@ impl Contract {
                     .sha256
                     .bytes()
                     .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-                || self
-                    .tables
-                    .get(&batch.table)
-                    .is_none_or(|t| t.insert.is_empty())
+                || self.tables.get(&batch.table).is_none_or(|t| {
+                    !t.seedable()
+                        && (t.insert.is_empty() || t.scope == Some(Scope::Parent))
+                })
             {
                 return Err(invalid(
-                    "expected a bounded data batch for an insertable table",
+                    "expected a bounded batch for a user-owned table or read-only catalog",
                 ));
             }
         }
-        manifest::validate_manifest(&manifest)?;
+        manifest::validate_manifest_names(&manifest, self.version == 2)?;
         Ok(manifest)
     }
 
     pub(crate) fn extends(&self, previous: &Self) -> Result<(), RuntimeError> {
+        if self.version < previous.version {
+            return Err(invalid("cannot downgrade row protection"));
+        }
         for (name, old) in &previous.tables {
             self.tables
                 .get(name)
@@ -309,9 +358,21 @@ impl Contract {
     }
 
     pub(crate) fn collections(&self) -> Value {
-        Value::Array(self.tables.iter().map(|(name,t)| json!({
-            "entity":name,"select":t.readable(),"insert":t.insert,"update":t.update,"delete":t.delete
-        })).collect())
+        Value::Array(self.tables.iter().map(|(name,t)| {
+            let mut item = json!({
+                "entity":name,"select":t.readable(),"insert":t.insert,"update":t.update,"delete":t.delete
+            });
+            if let Some(scope) = t.scope {
+                item["scope"] = json!(scope);
+                if t.protected_read == Some(true) {
+                    item["protectedRead"] = json!(true);
+                }
+                if scope != Scope::Shared {
+                    item["owner"] = json!(t.owner);
+                }
+            }
+            item
+        }).collect())
     }
 
     pub(crate) fn hash(
@@ -323,8 +384,16 @@ impl Contract {
         actor: uuid::Uuid,
     ) -> String {
         hex::encode(Sha256::digest(
-            serde_json::to_vec(&("goverun.pg.v1", app, digest, parent, request, actor, self))
-                .expect("serializable contract"),
+            serde_json::to_vec(&(
+                format!("goverun.pg.v{}", self.version),
+                app,
+                digest,
+                parent,
+                request,
+                actor,
+                self,
+            ))
+            .expect("serializable contract"),
         ))
     }
 }
@@ -339,6 +408,23 @@ mod tests {
         ]}}})).unwrap()
     }
     #[test]
+    fn legacy_contracts_may_adopt_only_the_matching_stricter_scope() {
+        let old = contract();
+        let mut next = old.clone();
+        next.version = 2;
+        assert!(next.manifest("expenses").is_err());
+        next.tables.get_mut("reports").unwrap().scope = Some(Scope::User);
+        next.manifest("expenses").unwrap();
+        next.extends(&old).unwrap();
+        assert!(old.extends(&next).is_err());
+        next.tables.get_mut("reports").unwrap().scope = Some(Scope::Shared);
+        next.tables.get_mut("reports").unwrap().owner.clear();
+        next.tables.get_mut("reports").unwrap().update.clear();
+        next.manifest("expenses").unwrap();
+        assert!(next.extends(&old).is_err());
+    }
+
+    #[test]
     fn projections_and_changes_are_explicit() {
         let c = contract();
         let m = c.manifest("expenses").unwrap();
@@ -351,6 +437,8 @@ mod tests {
                 sql_type: "text".into(),
                 required: false,
                 default: None,
+                enum_name: None,
+                enum_values: Vec::new(),
             },
         );
         next.extends(&c).unwrap();
@@ -402,6 +490,8 @@ mod tests {
                 sql_type: "uuid".into(),
                 required: false,
                 default: None,
+                enum_name: None,
+                enum_values: Vec::new(),
             },
         );
         table.references.insert(Reference {

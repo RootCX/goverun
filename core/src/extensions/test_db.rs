@@ -26,6 +26,9 @@ pub(crate) async fn pool() -> PgPool {
             crate::extensions::auth::bootstrap_users_table(&pool)
                 .await
                 .expect("bootstrap users table");
+            crate::governance::orm::bootstrap(&pool)
+                .await
+                .expect("bootstrap ORM");
             sqlx::migrate!("./migrations")
                 .run(&pool)
                 .await

@@ -8,5 +8,6 @@ storageClass: ""
 apiCidrs: []
 operatorNamespace: cnpg-system
 resources:
-  requests: {cpu: 100m, memory: 256Mi}
-  limits: {cpu: "2", memory: 1Gi}
+  # Every replica can become the primary and accept the full tenant pool.
+  requests: {cpu: 100m, memory: 2Gi}
+  limits: {cpu: "2", memory: 4Gi}

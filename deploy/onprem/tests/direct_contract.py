@@ -38,10 +38,32 @@ class OperatorPolicy(unittest.TestCase):
         self.assertIn("pooled.target()) IS NULL", calls[0])
         self.assertNotIn("OR id=(SELECT pooled.target())", calls[0])
         self.assertIn("Unexpected workload role or membership", calls[0])
+        self.assertIn("orm_customer_id(text)", calls[0])
         with self.assertRaises(ValueError):
             module["activate"](*args, {"update":("issues","title")}, {}, revision)
         module["activate"](*args, {}, {})
         self.assertIn("OR id=(SELECT pooled.target())", calls[1])
+
+    def test_scopes_require_review_and_preserve_column_boundaries(self):
+        project = runpy.run_path(ONPREM.parents[1] / "crates/rootcx-cli/assets/onprem.py")["projections"]
+        fields = [{"name":"id","type":"number","required":True},{"name":"First_Name","type":"text"},
+                  {"name":"password","type":"text","sensitive":True},{"name":"customer_id","type":"number","required":True}]
+        manifest = {"dataContract":[{"entityName":"customers","fields":fields}]}
+        base = {"entity":"customers","select":["id","First_Name"]}
+        mapped = dict(base,scope="mapped",owner="id")
+        for rule in (mapped,dict(base,scope="shared")):
+            with self.assertRaises(ValueError):
+                project(manifest,[rule])
+            self.assertEqual(project(manifest,[rule],reviewed=True)["customers"][0],base["select"])
+            for patch in ({"delete":True},{"update":["First_Name"]},{"select":["password"]}):
+                with self.subTest(patch=patch), self.assertRaises(ValueError):
+                    project(manifest,[dict(rule,**patch)],reviewed=True)
+        private = dict(mapped,owner="customer_id",select=["id","customer_id","First_Name"])
+        for patch in ({"update":["customer_id"]},{"insert":["First_Name"]},{"protectedRead":True,"delete":True}):
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                project(manifest,[dict(private,**patch)],reviewed=True)
+        protected = project(manifest,[dict(private,protectedRead=True)],reviewed=True)
+        self.assertEqual(protected["customers"],([],[],[],False))
 
     def test_exact_route_with_read_and_invoke(self):
         value = {"POST reports/view": {"permissions": ["tool:describe_app", "app:assistant:invoke"],

@@ -45,7 +45,6 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $$
            WHERE NOT rootcx_system.has_permission(who,'tool:call_action')))
 $$;
 
-ALTER FUNCTION pooled.bind(text) RENAME TO bind_human;
 ALTER FUNCTION pooled.live() RENAME TO human_live;
 
 CREATE FUNCTION pooled.bind(ticket text) RETURNS integer
@@ -75,24 +74,6 @@ BEGIN
             set_config('rootcx.effective_perms',array_to_string(perms,','),true);
     RETURN pg_backend_pid();
 END
-$$;
-CREATE FUNCTION pooled.live() RETURNS boolean
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $$
-    SELECT pooled.human_live() OR EXISTS (
-        SELECT FROM pooled.commands c JOIN pooled.routes r ON (r.installation,r.method)=(c.installation,c.method)
-        JOIN rootcx_system.app_installations i ON i.id=c.installation
-        WHERE c.xid=pg_current_xact_id_if_assigned() AND c.backend=pg_backend_pid()
-          AND session_user='pool_' || i.app_id AND pooled.command_allowed(c,i.app_id)
-          AND current_setting('rootcx.app_id',true)=i.app_id
-          AND current_setting('rootcx.user_id',true)=c.subject::text
-          AND current_setting('rootcx.actor_uid',true)=c.actor::text
-          AND current_setting('rootcx.delegator_uid',true)=CASE WHEN cardinality(c.chain)>0 THEN c.subject::text ELSE '' END
-          AND current_setting('rootcx.trigger_ref',true)=c.trace::text
-          AND current_setting('rootcx.is_delegated',true)='1'
-          AND coalesce(current_setting('rootcx.approved_action_id',true),'')=''
-          AND coalesce(current_setting('rootcx.cross_app_grant_id',true),'')=''
-          AND coalesce(current_setting('rootcx.publication_id',true),'')=''
-          AND current_setting('rootcx.effective_perms',true)=array_to_string(pooled.command_perms(c,i.app_id,r.entity),','))
 $$;
 CREATE FUNCTION pooled.target() RETURNS uuid
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $$

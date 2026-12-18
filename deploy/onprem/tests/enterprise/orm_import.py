@@ -99,7 +99,8 @@ def exercise(p, server, admin, run, concurrency):
     path="native/pooled/claims/op"
     def read(subject):
         mode,_,token,_,label=subject
-        expected={"all":[u[4] for u in users],"edit":[label],"own":[label],"empty":[]}
+        # A v2 user scope remains private even under the broad read grant.
+        expected={"all":[label],"edit":[label],"own":[label],"empty":[]}
         assert call(path,{"op":"list"},token)=={"rows":expected[mode]}, mode
     def write(i):
         mode,_,token,row,label=users[i]
@@ -209,7 +210,7 @@ def verify(state, tenant):
                 expense_id uuid NOT NULL REFERENCES expenses(id), reference varchar(96) NOT NULL,
                 UNIQUE (employee_id,reference))""")
         table["update"]=[]
-        rules["tables"]["receipts"]={"owner":"employee_id","select":["reference","expense_id"],
+        rules["tables"]["receipts"]={"scope":"user","owner":"employee_id","select":["reference","expense_id"],
             "insert":["employee_id","reference","expense_id"]}
         policy.write_text(json.dumps(rules))
         rows=json.loads(p.t.sql("""SELECT json_agg(json_build_object('employee_id',employee_id,
@@ -221,6 +222,10 @@ def verify(state, tenant):
         employee(reviewer,"approve",rid,"--plan",second)
         sync()
         assert employee(lea,"status",rid).endswith(" deployed")
+        selected=json.loads(p.run("get","svc","rx-claims","-o","json"))["spec"]["selector"]
+        assert selected["goverun.io/rollout"]==UUID(rid).hex
+        replacements=p.run("get","pod","-l","execution=claims-pool","-o","name").splitlines()
+        assert len(replacements)==1 and replacements!=pods
         employee(lea,"import",rid,str(batch),error="HTTP 403")
         original=batch.read_bytes()
         batch.write_bytes(original+b"\n")

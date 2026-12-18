@@ -36,6 +36,10 @@ pub(crate) async fn bootstrap(pool: &PgPool) -> Result<(), sqlx::Error> {
             ADD COLUMN IF NOT EXISTS installation uuid, ADD COLUMN IF NOT EXISTS target text,
             ADD COLUMN IF NOT EXISTS source_app text, ADD COLUMN IF NOT EXISTS execution uuid;
         CREATE INDEX IF NOT EXISTS direct_parent ON pooled.http_audit(parent_trace) WHERE parent_trace IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS pooled.action_requests (
+            installation uuid NOT NULL, subject uuid NOT NULL, request_id uuid NOT NULL,
+            trace uuid UNIQUE NOT NULL, PRIMARY KEY(installation,subject,request_id));
+        REVOKE ALL ON pooled.action_requests FROM PUBLIC;
         CREATE TABLE IF NOT EXISTS pooled.direct_policies (
             installation uuid PRIMARY KEY REFERENCES pooled.workloads ON DELETE CASCADE,
             revision uuid NOT NULL DEFAULT gen_random_uuid(), routes jsonb NOT NULL)").execute(&mut *tx).await?;
@@ -46,6 +50,7 @@ pub(crate) async fn bootstrap(pool: &PgPool) -> Result<(), sqlx::Error> {
     if super::web::config().map_err(sqlx::Error::Io)?.is_some() {
         sqlx::raw_sql(include_str!("sql/web.sql")).execute(&mut *tx).await?;
     }
+    sqlx::raw_sql(include_str!("audit/pooled.sql")).execute(&mut *tx).await?;
     tx.commit().await
 }
 
@@ -118,15 +123,15 @@ pub(crate) async fn dispatch(
     let ticket = format!("cmd:{}", Uuid::new_v4());
     let trace = Uuid::new_v4();
     let inserted: Option<Uuid> = sqlx::query_scalar(
-        "INSERT INTO pooled.commands(trace,digest,installation,method,subject,actor,chain,agent_apps,ceiling,target,deadline,queue_id,input_value)
-         VALUES ($1,sha256(convert_to($2,'UTF8')),$3,$4,$5,$6,$7,$8,$9,$10,clock_timestamp()+interval '10 seconds',$11,$12)
-         ON CONFLICT(installation,queue_id) DO UPDATE SET digest=EXCLUDED.digest,deadline=EXCLUDED.deadline
+        "INSERT INTO pooled.commands(trace,digest,installation,method,subject,actor,chain,agent_apps,ceiling,target,deadline,queue_id,input_value,parent_trace)
+         VALUES ($1,sha256(convert_to($2,'UTF8')),$3,$4,$5,$6,$7,$8,$9,$10,clock_timestamp()+interval '10 seconds',$11,$12,$13)
+         ON CONFLICT(installation,queue_id) DO UPDATE SET digest=EXCLUDED.digest,deadline=EXCLUDED.deadline, parent_trace=EXCLUDED.parent_trace
          WHERE pooled.commands.xid IS NULL AND pooled.commands.deadline<=clock_timestamp()
            AND (pooled.commands.method,pooled.commands.subject,pooled.commands.target,pooled.commands.input_value)=
                (EXCLUDED.method,EXCLUDED.subject,EXCLUDED.target,EXCLUDED.input_value)
          RETURNING trace")
         .bind(trace).bind(&ticket).bind(installation).bind(method).bind(subject).bind(actor)
-        .bind(&ids).bind(&agents).bind(ceiling).bind(target).bind(queue_id).bind(value)
+        .bind(&ids).bind(&agents).bind(ceiling).bind(target).bind(queue_id).bind(value).bind(super::audit::trace())
         .fetch_optional(pool).await.map_err(|_| "cannot issue native callback")?;
     let Some(trace) = inserted else {
         let committed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM pooled.commands WHERE installation=$1

@@ -116,7 +116,7 @@ async fn reconcile(conn: &mut PgConnection, manifest: &AppManifest) -> Result<()
         let guard = entities.get(table.as_str()).map_or(table.as_str(), |e| e.keys_entity());
         policies::apply_table_rls(conn, schema, table, guard, &owners, shared.as_deref(), &sensitive, approved_read).await?;
     }
-    crate::governance::orm::projection(conn, schema, &tables).await?;
+    let orm = crate::governance::orm::projection(conn, manifest, &tables).await?;
     let parents: Vec<String> = owners.values().filter_map(|(_, p)| p.clone()).collect();
     policies::prune_owner_resolvers_tx(conn, schema, &parents).await?;
     sharing::prune(conn, schema, &shared_resolvers).await?;
@@ -125,7 +125,10 @@ async fn reconcile(conn: &mut PgConnection, manifest: &AppManifest) -> Result<()
     sqlx::query("DELETE FROM rootcx_system.sensitive_fields WHERE app_id = $1")
         .bind(schema).execute(&mut *conn).await.map_err(RuntimeError::Schema)?;
     for entity in &manifest.data_contract {
-        let fields: Vec<&str> = entity.fields.iter().filter(|f| f.sensitive)
+        // Audit rows retain the key and operation, never a second plaintext
+        // copy of a payload restricted to the protected reader.
+        let protected = orm.as_ref().is_some_and(|c| c.protected_read(&entity.entity_name));
+        let fields: Vec<&str> = entity.fields.iter().filter(|f| protected || f.sensitive)
             .map(|f| f.name.as_str()).collect();
         let owner = owner_field(entity);
         if fields.is_empty() && owner.is_none() { continue; }
@@ -142,8 +145,10 @@ async fn reconcile(conn: &mut PgConnection, manifest: &AppManifest) -> Result<()
 /// Registrations without data (such as workflows) have no row policies to replay.
 pub(crate) async fn govern_schema_tables(pool: &PgPool, only: Option<&str>) -> Result<(), RuntimeError> {
     bootstrap_projection(pool).await?;
-    let apps: Vec<(String, Option<serde_json::Value>, Option<i32>, Option<serde_json::Value>)> = sqlx::query_as(
-        "SELECT a.id, a.manifest, c.version, c.entities FROM rootcx_system.apps a
+    let apps: Vec<(String, Option<serde_json::Value>, Option<i32>, Option<serde_json::Value>, bool)> = sqlx::query_as(
+        "SELECT a.id, a.manifest, c.version, c.entities,
+           EXISTS (SELECT FROM rootcx_system.orm_contracts o WHERE o.app_id=a.id)
+         FROM rootcx_system.apps a
          LEFT JOIN rootcx_system.row_access_contracts c ON c.app_id = a.id
          WHERE a.id <> 'core' AND ($1::text IS NULL OR a.id = $1)
            AND (c.app_id IS NOT NULL
@@ -151,7 +156,7 @@ pub(crate) async fn govern_schema_tables(pool: &PgPool, only: Option<&str>) -> R
              OR COALESCE(a.manifest->'dataContract', '[]'::jsonb) <> '[]'::jsonb)
          ORDER BY a.id",
     ).bind(only).fetch_all(pool).await.map_err(RuntimeError::Schema)?;
-    for (app, json, version, entities) in apps {
+    for (app, json, version, entities, orm) in apps {
         let json = json.ok_or_else(|| RuntimeError::Invalid(format!(
             "governance for '{app}': restore the missing manifest before governing its data"
         )))?;
@@ -169,7 +174,11 @@ pub(crate) async fn govern_schema_tables(pool: &PgPool, only: Option<&str>) -> R
                 )));
             }
         }
-        crate::manifest::validate_stored_manifest(&manifest)?;
+        if orm {
+            crate::manifest::validate_manifest_names(&manifest, true)?;
+        } else {
+            crate::manifest::validate_stored_manifest(&manifest)?;
+        }
         install(pool, &manifest).await?;
     }
     Ok(())

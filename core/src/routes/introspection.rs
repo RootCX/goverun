@@ -134,6 +134,10 @@ pub async fn execute_query(
     State(rt): State<SharedRuntime>,
     Json(body): Json<QueryRequest>,
 ) -> Result<Json<QueryResult>, ApiError> {
+    // The administrative connection bypasses RLS, even in a read-only transaction.
+    if crate::governance::pooled::ingress_enabled() {
+        return Err(ApiError::Forbidden("SQL console disabled for pooled deployments".into()));
+    }
     let pool = pool(&rt);
     crate::governance::authority::require_perm(&pool, identity.user_id, "admin:db.query").await?;
     let sql = body.sql.trim();

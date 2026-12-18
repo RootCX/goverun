@@ -21,6 +21,7 @@ VOLATILE = (
     "pooled.web_tickets",
     "pooled.direct_leases",
     "rootcx_system.sessions",
+    "rootcx_system.oidc_state",
     "rootcx_system.auth_nonces",
     "rootcx_system.magic_link_tokens",
 )
@@ -165,7 +166,13 @@ def restore(op):
         ):
             raise RuntimeError("refusing to restore over an existing database")
         logins = []
-        roles = ["CREATE ROLE rootcx_app_executor NOLOGIN NOINHERIT NOBYPASSRLS;"]
+        # pg_restore restores column ACLs before Core starts. Use the same
+        # fixed, unprivileged role as ORM bootstrap, never archived attributes.
+        roles = [
+            "CREATE ROLE rootcx_app_executor NOLOGIN NOINHERIT NOBYPASSRLS;",
+            "CREATE ROLE goverun_protected_reader NOLOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS;",
+            "COMMENT ON ROLE goverun_protected_reader IS 'Goverun protected projection';",
+        ]
         for app in meta.get("orm_apps",[]):
             if not re.fullmatch(r"[a-z][a-z0-9_]{0,30}", app):
                 raise ValueError("unexpected ORM schema")

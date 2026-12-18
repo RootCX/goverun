@@ -12,12 +12,18 @@ async fn reviewed_schema_changes_are_atomic_and_fail_closed() {
     // instead of changing them under other threads.
     if std::env::var("GOVERUN_DELIVERY").as_deref() != Ok("1")
         || std::env::var("ROOTCX_POOLED_INGRESS").as_deref() != Ok("1")
+        || std::env::var("ROOTCX_OIDC_ISSUER").as_deref() != Ok("https://id.example.invalid")
     {
         assert!(
             std::process::Command::new(std::env::current_exe().unwrap())
                 .env("ROOTCX_POOLED_INGRESS", "1")
                 .env("GOVERUN_DELIVERY", "1")
                 .env("GOVERUN_LOCAL_IMPORT", "1")
+                .env("ROOTCX_OIDC_ISSUER", "https://id.example.invalid")
+                .env("ROOTCX_OIDC_CLIENT_ID", "goverun-tests")
+                .env("ROOTCX_OIDC_CLIENT_SECRET", "synthetic")
+                .env("ROOTCX_OIDC_BOOTSTRAP_SUB", "test-operator")
+                .env("ROOTCX_PUBLIC_URL", "https://core.example.invalid")
                 .arg("--nocapture")
                 .status()
                 .unwrap()
@@ -29,6 +35,37 @@ async fn reviewed_schema_changes_are_atomic_and_fail_closed() {
     let pool = rt.pool();
     let app = format!("claims_{}", &Uuid::new_v4().simple().to_string()[..10]);
     let url = format!("/api/v1/apps/{app}/deployments");
+    let (status, mode) = rt.get_json("/api/v1/auth/mode").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(mode["magicLinkEnabled"], false);
+    assert_eq!(mode["providers"][0]["id"], "rootcx");
+    assert_eq!(
+        rt.client
+            .post(rt.url("/api/v1/auth/magic-link/generate"))
+            .bearer_auth(&rt.token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        rt.get_json("/api/v1/auth/oidc/rootcx/authorize?redirect_uri=https://core.example.invalid/apps/claims").await.0,
+        StatusCode::BAD_REQUEST
+    );
+    // Tenant frontends cannot be uploaded to or served from Core's identity origin.
+    for path in ["frontend", "releases", "releases/rollback"] {
+        assert_eq!(
+            rt.client
+                .post(rt.url(&format!("/api/v1/apps/{app}/{path}")))
+                .bearer_auth(&rt.token)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+    }
     let actor = rt.create_user("lea@example.invalid").await;
     let reviewer = rt.create_user("reviewer@example.invalid").await;
     for (email, role, permissions) in [
@@ -104,6 +141,24 @@ async fn reviewed_schema_changes_are_atomic_and_fail_closed() {
             });
         }
         let input = propose(&contract);
+        if iteration == 0 {
+            sqlx::query("UPDATE rootcx_system.users SET kind='service' WHERE id=$1")
+                .bind(lea)
+                .execute(pool)
+                .await
+                .unwrap();
+            assert_eq!(
+                rt.request_as(Method::POST, &url, &actor, Some(&input))
+                    .await
+                    .0,
+                403
+            );
+            sqlx::query("UPDATE rootcx_system.users SET kind='human' WHERE id=$1")
+                .bind(lea)
+                .execute(pool)
+                .await
+                .unwrap();
+        }
         let (status, result) = rt
             .request_as(Method::POST, &url, &actor, Some(&input))
             .await;
@@ -119,6 +174,24 @@ async fn reviewed_schema_changes_are_atomic_and_fail_closed() {
         let apply = format!("{url}/{id}/apply");
         let decision = json!({"plan":result["plan"],"approve":true});
         let release = json!({"digest":digest});
+        if iteration == 0 {
+            sqlx::query("UPDATE rootcx_system.users SET kind='agent' WHERE id=$1")
+                .bind(paul)
+                .execute(pool)
+                .await
+                .unwrap();
+            assert_eq!(
+                rt.request_as(Method::POST, &review, &reviewer, Some(&decision))
+                    .await
+                    .0,
+                403
+            );
+            sqlx::query("UPDATE rootcx_system.users SET kind='human' WHERE id=$1")
+                .bind(paul)
+                .execute(pool)
+                .await
+                .unwrap();
+        }
         let (status, detail) = rt.request_as(Method::GET, &review, &reviewer, None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(detail["plan"], result["plan"]);
@@ -164,6 +237,19 @@ async fn reviewed_schema_changes_are_atomic_and_fail_closed() {
             403
         );
         if iteration == 2 {
+            sqlx::query(
+                "UPDATE rootcx_system.users SET is_system=true WHERE email='admin@test.local'",
+            )
+            .execute(pool)
+            .await
+            .unwrap();
+            assert_eq!(rt.post_json(&apply, &release).await.0, 403);
+            sqlx::query(
+                "UPDATE rootcx_system.users SET is_system=false WHERE email='admin@test.local'",
+            )
+            .execute(pool)
+            .await
+            .unwrap();
             sqlx::query("UPDATE rootcx_system.users SET disabled_at=now() WHERE email='reviewer@example.invalid'").execute(pool).await.unwrap();
             assert_eq!(rt.post_json(&apply, &release).await.0, 403);
             sqlx::query("UPDATE rootcx_system.users SET disabled_at=NULL WHERE email='reviewer@example.invalid'").execute(pool).await.unwrap();

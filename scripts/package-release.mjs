@@ -18,7 +18,7 @@ for (const name of ['core','sql','connector']) {
 process.chdir(fileURLToPath(new URL('../', import.meta.url)))
 const read = file => readFileSync(file, 'utf8')
 const pkg = JSON.parse(read('cli/package.json'))
-if (!/^\d+\.\d+\.\d+$/.test(pkg.version)) throw new Error('Expected a stable version')
+if (!/^\d+\.\d+\.\d+(?:-dev\.\d+)?$/.test(pkg.version)) throw new Error('Expected a stable or development version')
 const stage = mkdtempSync(join(tmpdir(), 'goverun-package-'))
 mkdirSync(join(out,'npm'), { recursive: true })
 const dist = join(stage, 'package')

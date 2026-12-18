@@ -150,6 +150,11 @@ def summarize(directory, duration):
     assert set(recovery["tenants"]) == tenants and recovery["interrupted"] == 499
     assert recovery["denied_preserved"] == 403 and recovery["idempotent"]
     assert recovery["parent_unchanged"] and recovery["active_unchanged"]
+    stability = read("database-stability")
+    assert set(stability) == tenants
+    for pods in stability.values():
+        assert len(pods) == 3
+        assert all(pod["restarts"] == 0 and pod["unchanged"] for pod in pods.values())
     web = read(f"soak-{duration}")
     agents = read("agent-soak")
     check_framework(read("framework-ha"), read("delegation"), tenants)
@@ -194,7 +199,8 @@ def summarize(directory, duration):
         and audit["http"] >= audit["child_requests"] > 0
     )
     assert audit["deployments"] >= audit["revisions"] >= 2
-    assert audit["decrypted_rows"] == sum(audit[k] for k in ("mutations","http","deployments","revisions"))
+    assert audit["evidence"] >= audit["decisions"] > 0 and audit["mutations"] >= audit["writes"] > 0
+    assert audit["decrypted_rows"] == sum(audit[k] for k in ("mutations","http","deployments","revisions","evidence"))
 
     confirmed = unconfirmed = affected = 0
     for component in ("core", "application", "postgres"):
@@ -223,11 +229,16 @@ def summarize(directory, duration):
     restore = read("restore-checked")
     assert restore["orm_revision_and_data_verified"]
     assert restore["workloads"] == 4 and restore["old_credentials_rejected"]
-    assert restore["volatile_tables_empty"] == 8 and restore["revoke_and_redeploy"]
+    assert restore["volatile_tables_empty"] == 9 and restore["revoke_and_redeploy"]
+    assert restore["protected_projection_restored"]
     assert restore["disabled_app_denied"] and restore["disabled_app_data_preserved"]
     return {
         "core_image": read("images")["rootcx-onprem-core:qualification-6"],
         "tenants": len(tenants),
+        "protected_projection_restored": restore["protected_projection_restored"],
+        "database_restarts_before_failover": sum(
+            pod["restarts"] for pods in stability.values() for pod in pods.values()
+        ),
         "orm_import_employees_per_tenant": imported["employees"],
         "orm_import_peak_client_reads": stress["peak_client_reads"],
         "orm_import_read_p95_ms": stress["read_p95_ms"],

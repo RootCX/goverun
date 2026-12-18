@@ -9,13 +9,19 @@ pub(crate) async fn launch(
     caller: ExpiringIdentity,
 ) -> Result<Json<Value>, ApiError> {
     let code = secure_tokens::generate();
-    let result = sqlx::query("INSERT INTO pooled.web_sessions(digest, installation, subject, redeem_by, expires)
-        SELECT $1,w.installation,$2,now()+interval '90 seconds',to_timestamp($3)
-        FROM pooled.workloads w JOIN rootcx_system.app_installations i ON i.id=w.installation
-        WHERE i.active AND i.app_id=$4 AND rootcx_system.has_permission($2,'app:'||i.app_id||':invoke')")
+    let issued: Option<bool> = sqlx::query_scalar(
+        "WITH opened AS (INSERT INTO pooled.web_sessions(digest, installation, subject, redeem_by, expires)
+         SELECT $1,w.installation,$2,now()+interval '90 seconds',to_timestamp($3)
+         FROM pooled.workloads w JOIN rootcx_system.app_installations i ON i.id=w.installation
+         WHERE i.active AND i.app_id=$4 AND rootcx_system.has_permission($2,'app:'||i.app_id||':invoke')
+         RETURNING installation)
+         UPDATE pooled.http_audit a SET actor=$2,installation=i.id,source_app=i.app_id,
+             access_allowed=EXISTS(SELECT FROM opened) FROM rootcx_system.app_installations i
+         WHERE i.app_id=$4 AND i.active AND a.trace=$5 AND a.finished_at IS NULL RETURNING access_allowed")
         .bind(secure_tokens::hash(&code).as_slice()).bind(caller.identity.user_id)
-        .bind(caller.expires_at as f64).bind(&app).execute(rt.pool()).await?;
-    if result.rows_affected() != 1 {
+        .bind(caller.expires_at as f64).bind(&app).bind(crate::governance::audit::trace())
+        .fetch_optional(rt.pool()).await?;
+    if issued != Some(true) {
         return Err(ApiError::Forbidden("web access denied".into()));
     }
     let cfg = config()
@@ -53,26 +59,28 @@ pub(super) async fn exchange(
         return Err(StatusCode::UNAUTHORIZED);
     }
     let session = secure_tokens::generate();
-    let actor: Option<Uuid> = sqlx::query_scalar(
-        "UPDATE pooled.web_sessions s SET digest=$1,redeem_by=NULL
-        FROM rootcx_system.app_installations i,rootcx_system.users u
-        WHERE s.digest=$2 AND s.redeem_by>now() AND s.expires>now() AND s.installation=i.id
-        AND i.app_id=$3 AND i.active AND u.id=s.subject AND u.disabled_at IS NULL
-        AND rootcx_system.has_permission(u.id,'app:'||i.app_id||':invoke') RETURNING s.subject",
+    let redeemed: Option<bool> = sqlx::query_scalar(
+        "WITH candidate AS (SELECT s.subject,s.installation,s.digest,
+            (i.active AND u.disabled_at IS NULL AND rootcx_system.has_permission(u.id,'app:'||i.app_id||':invoke')) allowed
+            FROM pooled.web_sessions s JOIN rootcx_system.app_installations i ON i.id=s.installation
+            JOIN rootcx_system.users u ON u.id=s.subject
+            WHERE s.digest=$2 AND s.redeem_by>now() AND s.expires>now() AND i.app_id=$3),
+        accepted AS (UPDATE pooled.web_sessions s SET digest=$1,redeem_by=NULL
+            FROM candidate c WHERE c.allowed AND s.digest=c.digest RETURNING s.subject)
+        UPDATE pooled.http_audit a SET actor=c.subject,installation=c.installation,
+            access_allowed=EXISTS(SELECT FROM accepted) FROM candidate c
+        WHERE a.trace=$4 AND a.finished_at IS NULL RETURNING access_allowed",
     )
     .bind(secure_tokens::hash(&session).as_slice())
     .bind(secure_tokens::hash(code).as_slice())
     .bind(app)
+    .bind(trace)
     .fetch_optional(pool)
     .await
     .map_err(unavailable)?;
-    let actor = actor.ok_or(StatusCode::UNAUTHORIZED)?;
-    sqlx::query("UPDATE pooled.http_audit SET actor=$2 WHERE trace=$1")
-        .bind(trace)
-        .bind(actor)
-        .execute(pool)
-        .await
-        .map_err(unavailable)?;
+    if redeemed != Some(true) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
     Ok(cookie_response(&session, secure))
 }
 
@@ -112,7 +120,7 @@ impl Principal {
             FROM pooled.web_sessions s JOIN pooled.workloads w USING(installation)
             JOIN rootcx_system.app_installations i ON i.id=w.installation JOIN rootcx_system.users u ON u.id=s.subject
             WHERE i.app_id=$1 AND s.digest=$2 AND s.redeem_by IS NULL AND s.expires>clock_timestamp())
-        UPDATE pooled.http_audit a SET actor=p.subject,installation=p.installation,issuer=$4
+        UPDATE pooled.http_audit a SET actor=p.subject,installation=p.installation,issuer=$4,access_allowed=p.allowed
         FROM person p WHERE a.trace=$3 AND a.finished_at IS NULL RETURNING p.subject,p.installation,p.email,p.address,p.expires,p.allowed")
         .bind(app).bind(digest.as_slice()).bind(trace)
         .bind(issuer).fetch_optional(pool).await.map_err(unavailable)?;
@@ -132,17 +140,18 @@ impl Principal {
         })
     }
 
-    pub async fn live(&self, pool: &PgPool) -> bool {
+    pub async fn check_live(&self, pool: &PgPool) -> Result<(), StatusCode> {
         if crate::replica::owner() != self.issuer {
-            return false;
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
         }
-        sqlx::query_scalar("SELECT EXISTS(SELECT FROM pooled.web_sessions s JOIN pooled.workloads w USING(installation)
+        let allowed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM pooled.web_sessions s JOIN pooled.workloads w USING(installation)
             JOIN rootcx_system.app_installations i ON i.id=w.installation JOIN rootcx_system.users u ON u.id=s.subject
             WHERE s.digest=$1 AND s.installation=$2 AND s.subject=$3 AND host(w.address)=$4 AND i.active
             AND s.redeem_by IS NULL AND s.expires>clock_timestamp() AND u.disabled_at IS NULL
             AND rootcx_system.has_permission(u.id,'app:'||i.app_id||':invoke'))")
             .bind(self.digest.as_slice()).bind(self.installation).bind(self.id).bind(&self.address)
-            .fetch_one(pool).await.unwrap_or(false)
+            .fetch_one(pool).await.map_err(unavailable)?;
+        allowed.then_some(()).ok_or(StatusCode::FORBIDDEN)
     }
 
     pub async fn ticket(&self, pool: &PgPool, trace: Uuid) -> Result<String, StatusCode> {

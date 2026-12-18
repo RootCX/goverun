@@ -2,11 +2,36 @@ import { SQL } from "bun"
 
 type Field = { name: string; type: string; owner?: boolean; sensitive?: boolean }
 export type Entity = { entityName: string; fields: Field[] }
-type Projection = { entity: string; select: string[]; insert: string[]; update: string[]; delete: boolean }
+export type Projection = { entity: string; scope?: "user" | "mapped" | "parent" | "shared"; owner?: string; protectedRead?: boolean; select: string[]; insert: string[]; update: string[]; delete: boolean }
 export type Contract = { appId: string; name?: string; version?: string; dataContract: Entity[]; revision?: string; collections?: Projection[] }
+export type Tables = Record<string, Omit<Projection, "entity">>
+export type Mode = "viewer" | "editor" | "editor-delete" | "none"
 
-function identifier(value: string) {
-  if (!/^[a-z][a-z0-9_]{0,62}$/.test(value)) throw new Error("Invalid SQL identifier.")
+export function permissions(app: string, entities: string[], mode: Mode, tables?: Tables) {
+  if (mode === "none") return []
+  const keys: string[] = []
+  for (const entity of entities) {
+    const table = tables?.[entity]
+    if (tables && !table) throw new Error("Missing active table policy.")
+    const prefix = `app:${app}:${entity}.`
+    if (table?.scope === "shared") {
+      keys.push(prefix + "read")
+      continue
+    }
+    keys.push(prefix + "read.own")
+    if (mode === "viewer" || table?.owner === "id") continue
+    if (!table || table.insert.length) keys.push(prefix + "create.own")
+    if (!table || table.update.length) keys.push(prefix + "update.own")
+    if (mode === "editor-delete" && table?.delete) keys.push(prefix + "delete.own")
+  }
+  if (mode === "editor-delete" && !keys.some(k => k.endsWith(".delete.own")))
+    throw new Error("Enable delete on a private table in governance.json before granting editor-delete.")
+  return keys
+}
+
+function identifier(value: string, field = false) {
+  const pattern = field ? /^[A-Za-z][A-Za-z0-9_]{0,62}$/ : /^[a-z][a-z0-9_]{0,62}$/
+  if (typeof value !== "string" || !pattern.test(value)) throw new Error("Invalid SQL identifier.")
   return '"' + value + '"'
 }
 
@@ -31,7 +56,13 @@ function projection(app: string, role: string, entity: Entity, approved?: Projec
   const fields = entity.fields.filter(
     (f) => !f.sensitive && !["id", "created_at", "updated_at"].includes(f.name),
   )
-  const names = (items: string[]) => items.map(identifier).join(",")
+  if (approved && (approved.protectedRead || approved.scope === "shared" || approved.owner === "id") &&
+      (approved.insert.length || approved.update.length || approved.delete)) throw new Error("Expected a read-only projection.")
+  if (approved?.protectedRead) return `
+    DROP POLICY IF EXISTS goverun_ticket ON ${table};
+    CREATE POLICY goverun_ticket ON ${table} AS RESTRICTIVE TO ${role} USING (false) WITH CHECK (false);
+  `
+  const names = (items: string[]) => items.map(name => identifier(name, Boolean(approved?.scope))).join(",")
   const columns = fields.map((f) => f.name)
   const selected = names(approved?.select ?? ["id", ...columns])
   const inserted = names(approved?.insert ?? columns)
@@ -99,7 +130,7 @@ export async function provision(db: SQL, contract: Contract, secret: string) {
         EXECUTE format('REVOKE ALL PRIVILEGES ON %s FROM ${role}',tab.rel);
       END LOOP; END $$;
       ${grants}
-      ${revision ? `GRANT EXECUTE ON FUNCTION rootcx_system.orm_enabled(text) TO ${role};
+      ${revision ? `GRANT EXECUTE ON FUNCTION rootcx_system.orm_enabled(text),rootcx_system.orm_customer_id(text) TO ${role};
       DO $$ BEGIN
         UPDATE rootcx_system.orm_contracts SET enabled=true WHERE app_id='${app}' AND revision='${revision}';
         IF NOT FOUND THEN RAISE EXCEPTION 'Stale revision'; END IF;

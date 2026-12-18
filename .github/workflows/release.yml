@@ -36,7 +36,11 @@ jobs:
       - id: version
         run: |
           version=$(node -p "require('./cli/package.json').version")
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$GITHUB_REF_TYPE" == tag || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          else
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-dev\.[0-9]+)?$ ]]
+          fi
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF_NAME" = "v$version"; fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - run: |
@@ -157,6 +161,7 @@ jobs:
           npm ci --prefix tests/web --ignore-scripts
           tests/web/node_modules/.bin/playwright-core install --with-deps chromium
           tests/distribution/package.sh "$PWD/dist/goverun-cli-$VERSION.tgz"
+          bash tests/distribution/identity.sh "$PWD/dist/goverun-cli-$VERSION.tgz"
           tests/orm/run.sh "$PWD/dist/goverun-cli-$VERSION.tgz"
           helm template goverun "dist/goverun-$VERSION.tgz" --set delivery=true >/dev/null
           helm template app "dist/goverun-workload-$VERSION.tgz" --set appId=demo,gatewayIP=192.0.2.1 --set-string image="$(jq -r .core images.json)" >/dev/null

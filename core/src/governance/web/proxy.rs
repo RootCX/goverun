@@ -5,15 +5,22 @@ use tokio::time::{sleep, timeout};
 
 const UPLOAD_LIMIT: u64 = 64 * 1024 * 1024;
 
-async fn withdrawn(pool: &PgPool, actor: &Principal) {
+async fn withdrawn(pool: &PgPool, actor: &Principal) -> StatusCode {
     loop {
         sleep(Duration::from_secs(1)).await;
-        if !matches!(
-            timeout(Duration::from_secs(2), actor.live(pool)).await,
-            Ok(true)
-        ) {
-            return;
+        match timeout(Duration::from_secs(2), actor.check_live(pool)).await {
+            Ok(Ok(())) => continue,
+            Ok(Err(status)) => return status,
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE,
         }
+    }
+}
+
+fn interruption(status: StatusCode) -> &'static str {
+    if status == StatusCode::FORBIDDEN {
+        "revoked"
+    } else {
+        "interrupted"
     }
 }
 
@@ -107,7 +114,10 @@ pub(super) async fn forward(
             actor.expires,
         )
         .await
-        .map_err(|_| StatusCode::FORBIDDEN)?;
+        .map_err(|error| match error {
+            crate::api_error::ApiError::Forbidden(_) => StatusCode::FORBIDDEN,
+            _ => StatusCode::SERVICE_UNAVAILABLE,
+        })?;
         if let Some(lease) = &record.delegation {
             upstream = upstream.header("x-rootcx-delegation", &lease.token);
         }
@@ -127,11 +137,9 @@ pub(super) async fn forward(
     let response = tokio::select! {
         result=timeout(Duration::from_secs(60),upstream.send())=>result.map_err(|_|StatusCode::GATEWAY_TIMEOUT)?
             .map_err(|_|StatusCode::BAD_GATEWAY)?,
-        _=withdrawn(&web.pool,&actor)=>return Err(StatusCode::FORBIDDEN),
+        status=withdrawn(&web.pool,&actor)=>return Err(status),
     };
-    if !actor.live(&web.pool).await {
-        return Err(StatusCode::FORBIDDEN);
-    }
+    actor.check_live(&web.pool).await?;
     let status = response.status();
     let switched = status == StatusCode::SWITCHING_PROTOCOLS;
     let mut headers = response.headers().clone();
@@ -173,7 +181,7 @@ pub(super) async fn forward(
             };
             log.outcome = tokio::select! {
                 result=tunnel=>if result.is_ok(){"complete"}else{"interrupted"},
-                _=withdrawn(&log.pool,&actor)=>"revoked",
+                status=withdrawn(&log.pool,&actor)=>interruption(status),
             };
             drop(log);
         });
@@ -192,7 +200,7 @@ pub(super) async fn forward(
             |(mut stream, mut revoked, mut log, mut remaining)| async move {
                 let chunk = tokio::select! {
                     biased;
-                    _=&mut revoked=>{log.outcome="revoked";Err(io::Error::other("access withdrawn"))},
+                    status=&mut revoked=>{log.outcome=interruption(status);Err(io::Error::other("stream authorization ended"))},
                     next=stream.next()=>match next{
                         Some(chunk)=>chunk.map_err(io::Error::other),
                         None=>{log.outcome="complete";drop(log);return None}

@@ -170,6 +170,7 @@ impl Runtime {
         // extension must still run after migrations so legacy username-based
         // schemas can be transformed by their versioned migration first.
         crate::extensions::auth::bootstrap_users_table(&pool).await?;
+        governance::orm::bootstrap(&pool).await?;
         sqlx::migrate!("./migrations").run(&pool).await.map_err(|e| RuntimeError::Schema(e.into()))?;
 
         let secret_manager = Arc::new(SecretManager::new(&self.data_dir)?);

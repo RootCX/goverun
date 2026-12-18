@@ -5,6 +5,7 @@ use uuid::Uuid;
 
 use crate::api_error::ApiError;
 use crate::auth::identity::Identity;
+use crate::governance::audit;
 use super::perms::{expand_roles, intersect_permissions};
 
 pub async fn resolve_permissions(pool: &PgPool, user_id: Uuid) -> Result<(Vec<String>, Vec<String>), ApiError> {
@@ -45,6 +46,9 @@ pub async fn resolve_permissions(pool: &PgPool, user_id: Uuid) -> Result<(Vec<St
 }
 
 pub async fn has_permission_db(pool: &PgPool, user_id: Uuid, required: &str) -> Result<bool, ApiError> {
+    if let Some(trace) = audit::trace() {
+        return Ok(audit::permission(pool, trace, user_id, required, None).await?);
+    }
     Ok(sqlx::query_scalar::<_, bool>("SELECT rootcx_system.has_permission($1, $2)")
         .bind(user_id).bind(required).fetch_one(pool).await?)
 }
@@ -64,7 +68,11 @@ pub async fn require_perm(pool: &PgPool, user_id: Uuid, perm: &str) -> Result<()
 /// to one app (`key:*` covers every app through the usual wildcard rule).
 pub async fn has_app_permission(pool: &PgPool, user_id: Uuid, key: &str, app_id: &str) -> Result<bool, ApiError> {
     // Only an installable app id gets the scoped form: it cannot reach a deeper `:` segment or a Core schema.
-    let scoped = crate::manifest::validate_app_id(app_id).is_ok().then(|| format!("{key}:{app_id}"));
+    let app = crate::manifest::validate_app_id(app_id).is_ok().then_some(app_id);
+    if let Some(trace) = audit::trace() {
+        return Ok(audit::permission(pool, trace, user_id, key, app).await?);
+    }
+    let scoped = app.map(|id| format!("{key}:{id}"));
     Ok(sqlx::query_scalar::<_, bool>(
         "SELECT rootcx_system.has_permission($1, $2) OR rootcx_system.has_permission($1, $3)",
     ).bind(user_id).bind(key).bind(scoped).fetch_one(pool).await?)
@@ -76,8 +84,7 @@ pub async fn require_app_perm(pool: &PgPool, user_id: Uuid, key: &str, app_id: &
 }
 
 pub async fn require_admin(pool: &PgPool, user_id: Uuid) -> Result<(), ApiError> {
-    let (_, perms) = resolve_permissions(pool, user_id).await?;
-    if perms.iter().any(|p| p == "*") { Ok(()) }
+    if has_permission_db(pool, user_id, "*").await? { Ok(()) }
     else { Err(ApiError::Forbidden("admin access required".into())) }
 }
 

@@ -748,15 +748,25 @@ fn validate_perm_key_schema(key: &str) -> Result<(), RuntimeError> {
 }
 
 pub fn validate_manifest(manifest: &AppManifest) -> Result<(), RuntimeError> {
+    validate_manifest_names(manifest, false)
+}
+
+// Only reviewed ORM columns can contain uppercase letters. The ORM always
+// quotes these physical names. App ids and permission keys stay lowercase.
+pub(crate) fn validate_manifest_names(manifest: &AppManifest, orm: bool) -> Result<(), RuntimeError> {
     refuse_unknown_keys(manifest)?;
     validate_app_id(&manifest.app_id)?;
     for entity in &manifest.data_contract {
         validate_new_ident(&entity.entity_name, "entity name")?;
         for field in &entity.fields {
-            validate_new_ident(&field.name, "field name")?;
+            if orm {
+                validate_new_ident(&field.name.to_ascii_lowercase(), "field name")?;
+            } else {
+                validate_new_ident(&field.name, "field name")?;
+            }
         }
     }
-    validate_stored_manifest(manifest)?;
+    validate_stored_names(manifest, orm)?;
     for entity in &manifest.data_contract {
         for field in &entity.fields {
             FieldType::from_field(field).map_err(RuntimeError::Invalid)?;
@@ -835,6 +845,10 @@ fn validate_derived_entities(manifest: &AppManifest) -> Result<(), RuntimeError>
 
 /// Boot replays access declarations, not historical column types, checks or indexes.
 pub(crate) fn validate_stored_manifest(manifest: &AppManifest) -> Result<(), RuntimeError> {
+    validate_stored_names(manifest, false)
+}
+
+fn validate_stored_names(manifest: &AppManifest, orm: bool) -> Result<(), RuntimeError> {
     validate_ident(&manifest.app_id, "appId")?;
     crate::governance::approved_actions::validate(manifest)?;
     if let Some(perms) = &manifest.permissions {
@@ -854,7 +868,9 @@ pub(crate) fn validate_stored_manifest(manifest: &AppManifest) -> Result<(), Run
         validate_ident(&entity.entity_name, "entity name")?;
         let mut fields = std::collections::HashSet::new();
         for field in &entity.fields {
-            validate_ident(&field.name, "field name")?;
+            if !orm {
+                validate_ident(&field.name, "field name")?;
+            }
             if !fields.insert(&field.name) {
                 return Err(RuntimeError::Invalid(format!("entity '{}': duplicate field '{}'", entity.entity_name, field.name)));
             }

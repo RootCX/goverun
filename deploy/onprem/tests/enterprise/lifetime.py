@@ -24,7 +24,10 @@ BEGIN
         FROM pg_stat_activity WHERE usename='rootcx' AND application_name LIKE 'goverun-%' LIMIT 1;
     INSERT INTO pooled.http_audit(trace,verb,route,actor,installation,issuer)
       VALUES(handle,'POST','/api/v1/native/pooled/{app}/{*path}',principal,app,owner);
-    row_context:=ROW(pg_current_xact_id(),pg_backend_pid(),app,'expenses',principal,handle,clock_timestamp()+interval '8 seconds');
+    INSERT INTO pooled.requests(digest,installation,subject,trace,expires)
+      VALUES(sha256(uuid_send(handle)),app,principal,handle,clock_timestamp()+interval '8 seconds')
+      RETURNING pg_current_xact_id(),pg_backend_pid(),installation,'expenses',subject,trace,expires,
+                ceiling,customer_id,revision INTO row_context;
     IF NOT pooled.request_open(row_context) THEN RAISE EXCEPTION 'positive control'; END IF;
     BEGIN
         INSERT INTO pooled.context SELECT row_context.*;

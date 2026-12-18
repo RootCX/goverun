@@ -120,6 +120,7 @@ for ns in rootcx-poc-a rootcx-poc-b rootcx-poc-restore;do
   gvrkubectl -n "$ns" wait cluster.postgresql.cnpg.io/pg --for=condition=Ready --timeout=4m
 done
 run_test tenant_setup.py
+run_test database_stability.py start
 # Catch catalog and import failures before starting unrelated traffic.
 if [[ "$mode" == --orm ]]; then
   run_test orm_import.py
@@ -156,6 +157,7 @@ run_test agents.py "$((duration-30))" &
 agents=$!
 wait "$traffic"
 wait "$agents"
+run_test database_stability.py verify
 run_test failover.py core application postgres
 run_test governance.py after-failover
 run_test revoked.py
@@ -173,10 +175,10 @@ openssl cms -decrypt -binary -inform DER -in "$state/audit.cms" -recip "$state/d
 ops "$ns" backup "$state/snapshot" --certificate "$state/dr.crt" > "$state/receipt.json"
 cat "$state/receipt.json"
 receipt=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["manifest_sha256"])' "$state/receipt.json")
-ops "$target" restore "$state/snapshot" --manifest-sha256 "$receipt" --certificate "$state/dr.crt" --key "$state/dr.key" --tenant-chart "$state/goverun-0.2.0.tgz" --workload-chart "$state/goverun-workload-0.2.0.tgz" > "$state/restore.json" 2> "$state/restore.log"
+ops "$target" restore "$state/snapshot" --manifest-sha256 "$receipt" --certificate "$state/dr.crt" --key "$state/dr.key" --tenant-chart "$state"/goverun-[0-9]*.tgz --workload-chart "$state"/goverun-workload-[0-9]*.tgz > "$state/restore.json" 2> "$state/restore.log"
 cat "$state/restore.json"
 run_test verify_recovery.py
-for file in images orm orm-import orm-import-stress paired paired-second revoked lifetime audit-recovery admission framework-ha delegation web-ha "soak-$duration" agent-soak core-failover application-failover postgres-failover receipt export audit-check restore-checked;do
+for file in images orm orm-import orm-import-stress paired paired-second revoked lifetime audit-recovery admission framework-ha delegation web-ha "soak-$duration" agent-soak database-stability core-failover application-failover postgres-failover receipt export audit-check restore-checked;do
   cp "$state/$file.json" "$out/"
 done
 cp "$state/health.prom" "$out/"

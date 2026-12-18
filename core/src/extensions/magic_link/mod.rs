@@ -89,6 +89,9 @@ impl RuntimeExtension for MagicLinkExtension {
     }
 
     fn routes(&self) -> Option<Router<SharedRuntime>> {
+        if super::oidc::managed_tenant() {
+            return None;
+        }
         Some(Router::new()
             .route("/api/v1/auth/magic-link/generate", post(routes::generate))
             .route("/api/v1/auth/magic-link/consume", get(routes::consume_get).post(routes::consume)))

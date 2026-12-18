@@ -71,6 +71,10 @@ impl IntoResponse for ApiError {
 
 impl From<sqlx::Error> for ApiError {
     fn from(e: sqlx::Error) -> Self {
+        if matches!(e, sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed) {
+            tracing::warn!("database pool unavailable: {e}");
+            return Self::Unavailable("database temporarily unavailable".into());
+        }
         if let sqlx::Error::Database(ref db_err) = e {
             match db_err.code().as_deref() {
                 // RLS denied the write (INSERT/UPDATE WITH CHECK): contract is 403, not 500.
@@ -118,6 +122,13 @@ impl From<crate::RuntimeError> for ApiError {
 mod tests {
     use super::*;
     use axum::http::StatusCode;
+
+    #[test]
+    fn database_capacity_does_not_count_as_a_permission_denial() {
+        for error in [sqlx::Error::PoolClosed, sqlx::Error::PoolTimedOut] {
+            assert_eq!(ApiError::from(error).into_response().status(), StatusCode::SERVICE_UNAVAILABLE);
+        }
+    }
 
     fn status_of(error: crate::RuntimeError) -> StatusCode {
         ApiError::from(error).into_response().status()

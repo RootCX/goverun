@@ -209,6 +209,17 @@ pub(super) async fn issue(
         agent_used: Default::default(),
         limit,
     };
+    sqlx::query(
+        "SELECT rootcx_system.record_decision($1,$2,$2,NULL,true,'delegation.issue',
+            jsonb_build_object('installation',$3::uuid,'policy_revision',$4::uuid,'ceiling',$5::text[]))",
+    )
+    .bind(parent)
+    .bind(subject)
+    .bind(installation)
+    .bind(revision)
+    .bind(&call.grant.ceiling)
+    .execute(pool)
+    .await?;
     let registry = if crate::replica::enabled() {
         shared::publish(pool, digest, &call, ttl).await?;
         Some(pool.clone())
@@ -257,18 +268,26 @@ async fn dispatch(
     .filter(|c| c.grant.app == peer.0);
     let trace = Uuid::new_v4();
     let g = call.as_ref().map(|c| &c.grant);
+    // Only log recognized identifiers. A refused path segment can contain
+    // credentials or other application-controlled text.
+    let known = g.is_some_and(|grant| match route.as_str() {
+        "/v1/agents/{target}" => grant.rule.agents.contains(&target),
+        "/v1/tools/{target}" => grant.rule.tools.contains(&target),
+        "/v1/files/{target}" | "/v1/workflows/{target}" => Uuid::parse_str(&target).is_ok(),
+        _ => false,
+    });
     let log = sqlx::query(
         "INSERT INTO pooled.http_audit(trace,verb,route,actor,parent_trace,installation,source_app,target)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
     )
     .bind(trace)
-    .bind(method.as_str())
+    .bind(super::request_audit::verb(&method))
     .bind(route.as_str())
     .bind(g.map(|v|v.subject))
     .bind(g.map(|v|v.parent))
     .bind(g.map(|v|v.installation))
     .bind(&peer.0)
-    .bind(target.chars().take(100).collect::<String>());
+    .bind(known.then_some(&target));
     let deadline = call
         .as_ref()
         .map(|c| c.deadline)
@@ -293,6 +312,7 @@ async fn dispatch(
     // and let the database pool bound acquisition, independent of the grant.
     let pending = super::request_audit::Incomplete::watch(trace, rt.pool());
     log.execute(rt.pool()).await?;
+    let mut effective = None;
     let run = async {
         let call = call.as_ref().ok_or_else(denied)?;
         if Instant::now() >= deadline {
@@ -312,6 +332,7 @@ async fn dispatch(
             Ok(())
         };
         valid().await?;
+        effective = Some(perms.clone());
         let result = services::run(&rt, call, route.as_str(), &target, bytes, perms, trace).await?;
         valid().await?;
         Ok::<_, ApiError>(result)
@@ -326,17 +347,34 @@ async fn dispatch(
     let response = tokio::select! {
         biased;
         _ = stopped => denied().into_response(),
-        result = timeout_at(deadline, run) => match result {
+        result = timeout_at(deadline, super::audit::TRACE.scope(trace, run)) => match result {
             Ok(Ok(resp)) => resp,
             Ok(Err(err)) => err.into_response(),
             Err(_) => StatusCode::GATEWAY_TIMEOUT.into_response(),
         }
     };
+    let allowed = match response.status().as_u16() {
+        200..=299 => Some(true),
+        401 | 403 => Some(false),
+        _ => None,
+    };
+    let agent = (known && route.as_str() == "/v1/agents/{target}" && allowed == Some(true))
+        .then(|| crate::extensions::agents::agent_user_id(&target));
     let finish = sqlx::query(
-        "UPDATE pooled.http_audit SET status=$2,finished_at=clock_timestamp() WHERE trace=$1",
+        "WITH closed AS (UPDATE pooled.http_audit SET status=$2,finished_at=clock_timestamp()
+            WHERE trace=$1 AND finished_at IS NULL RETURNING *)
+         SELECT rootcx_system.record_decision(trace,actor,coalesce($3::uuid,actor),NULL,$4,route,
+            jsonb_build_object('installation',installation,'parent_trace',parent_trace,'target',target,
+                'app_id',source_app,'execution',execution,'policy_revision',$5::uuid,
+                'ceiling',$6::text[],'effective',$7::text[])) FROM closed",
     )
     .bind(trace)
-    .bind(i32::from(response.status().as_u16()));
+    .bind(i32::from(response.status().as_u16()))
+    .bind(agent)
+    .bind(allowed)
+    .bind(g.map(|grant| grant.revision))
+    .bind(g.map(|grant| &grant.ceiling))
+    .bind(effective);
     finish.execute(rt.pool()).await?;
     pending.complete();
     Ok(response)

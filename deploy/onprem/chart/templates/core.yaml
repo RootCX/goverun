@@ -28,6 +28,10 @@ spec:
           resources: {{ toJson .Values.resources.core }}
           securityContext: {{ include "rx.security" . }}
           env:
+            {{- if .Values.actionsSecret }}
+            {{- if not .Values.delivery }}{{ fail "actionsSecret requires delivery" }}{{ end }}
+            - {name: GOVERUN_ACTIONS_FILE, value: /actions/actions.json}
+            {{- end }}
             {{- if .Values.delivery }}
             - {name: GOVERUN_DELIVERY, value: "1"}
             {{- end }}
@@ -36,6 +40,8 @@ spec:
             - name: {{ $key }}
               valueFrom: {secretKeyRef: {name: {{ $.Values.identitySecret | quote }}, key: {{ $key }}}}
             {{- end }}
+            - name: ROOTCX_OIDC_BOOTSTRAP_SUB
+              valueFrom: {secretKeyRef: {name: {{ $.Values.identitySecret | quote }}, key: ROOTCX_OIDC_BOOTSTRAP_SUB, optional: true}}
             {{- end }}
             {{- if .Values.replicatedCore }}
             - {name: GOVERUN_REPLICATED_CORE, value: "1"}
@@ -66,6 +72,9 @@ spec:
             {{- if .Values.directApi }}
             - {name: direct, mountPath: /direct, readOnly: true}
             {{- end }}
+            {{- if .Values.actionsSecret }}
+            - {name: actions, mountPath: /actions, readOnly: true}
+            {{- end }}
             - {name: ingress-client, mountPath: /native-ingress, readOnly: true}
             - {name: data, mountPath: /data}
             - {name: tmp, mountPath: /tmp}
@@ -85,6 +94,9 @@ spec:
             - {name: gateway, mountPath: /identity, readOnly: true}
             - {name: users, mountPath: /pool-users, readOnly: true}
       volumes:
+        {{- with .Values.actionsSecret }}
+        - {name: actions, secret: {secretName: {{ . | quote }}, defaultMode: 0440}}
+        {{- end }}
         {{- if .Values.directApi }}
         - {name: direct, secret: {secretName: core-direct, defaultMode: 0440}}
         {{- end }}

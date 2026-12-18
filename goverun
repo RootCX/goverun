@@ -16,6 +16,10 @@ if ! $packaged && [[ "${1:-}" == inspect || ( "${1:-}" == deploy && -z "${GOVERU
   fi
 fi
 unset GOVERUN_DEV_DATABASE_URL
+for port in "${GOVERUN_CORE_PORT:-9100}" "${GOVERUN_WEB_PORT:-9101}"; do
+  [[ "$port" =~ ^[1-9][0-9]{0,4}$ && "$port" -le 65535 ]] || { echo "Invalid local port" >&2; exit 1; }
+done
+[[ "${GOVERUN_CORE_PORT:-9100}" != "${GOVERUN_WEB_PORT:-9101}" ]] || { echo "Use different Core and web ports." >&2; exit 1; }
 umask 022
 
 usage() {
@@ -25,7 +29,9 @@ usage() {
 ./goverun inspect APP [--schema NAME] Read a development PostgreSQL schema
 ./goverun deploy APP                 Build and deploy apps/APP/Dockerfile
 ./goverun login APP [USER]           Print a one-time sign-in link
-./goverun access APP editor|viewer|none [USER]
+./goverun access APP editor|editor-delete|viewer|none [USER]
+./goverun link-user|unlink-user APP USER CUSTOMER_ID
+./goverun seed APP < FILE            Load a synthetic local catalog or identity fixture
 ./goverun audit APP                  Inspect requests and committed changes
 ./goverun logs APP                   Show the latest server logs
 ./goverun stop                       Pause the local environment
@@ -48,17 +54,17 @@ case "${1:-}" in
     if $packaged; then build=--no-build; fi
     if ! compose up --wait "$build" --quiet-pull >.goverun/start.log 2>&1; then
       tail -30 .goverun/start.log >&2
-      echo "Full build log in .goverun/start.log" >&2
+      echo "Full build log in $PWD/.goverun/start.log" >&2
       exit 1
     fi
-    echo "Goverun is ready at http://127.0.0.1:9100/ready"
+    echo "Goverun is ready at http://127.0.0.1:${GOVERUN_CORE_PORT:-9100}/ready"
     if $packaged || [[ -n "${GOVERUN_PROJECT_DIR:-}" ]]; then exit; fi
     if [[ -d apps/tasks ]]; then echo "Run ./goverun login tasks or ./goverun deploy tasks."
     else echo "Run ./goverun create tasks and ./goverun deploy tasks."; fi
     exit ;;
   stop) compose stop; exit ;;
   help|-h|--help|'') usage; exit ;;
-  create|deploy|login|access|audit|logs) ;;
+  create|deploy|login|access|audit|logs|seed|link-user|unlink-user) ;;
   *) usage >&2; exit 2 ;;
 esac
 
@@ -171,7 +177,9 @@ YAML
       catch {await Bun.sleep(500)}
     }
     process.exit(1)' "web-$host"; then
-    echo "Expected $app to listen on 0.0.0.0:8080. See ./goverun logs $app." >&2
+    local launcher=./goverun
+    if $packaged; then launcher=goverun; fi
+    echo "Expected $app to listen on 0.0.0.0:8080. See $launcher logs $app." >&2
     exit 1
   fi
   if [[ -n "${GOVERUN_IMPORT_FILE:-}" ]]; then
@@ -215,5 +223,6 @@ case "$1" in
     operator deploy "$app" < "$output/release.tar"
     ;;
   logs) compose logs --tail 80 "web-$host" ;;
+  seed) operator "$@" ;;
   *) operator "$@" < /dev/null ;;
 esac

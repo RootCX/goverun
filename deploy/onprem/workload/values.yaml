@@ -1,4 +1,6 @@
 appId: ""
+# The operator sets a fresh release identity even for a schema-only change.
+rolloutId: ""
 # Two pods require a stateless workload and an operator-approved SQL connection budget.
 replicas: 1
 # Enable the internal, application-authenticated HTTPS port and its dedicated Secret.

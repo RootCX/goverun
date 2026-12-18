@@ -56,9 +56,13 @@ pub(crate) async fn forward(
           FROM pooled.workloads w JOIN rootcx_system.app_installations i ON i.id=w.installation
           WHERE i.app_id=$5 AND i.active AND rootcx_system.has_permission($2,'app:'||i.app_id||':invoke')
           RETURNING installation),
-          attached AS (UPDATE pooled.http_audit a SET actor=$2,installation=r.installation,issuer=$6
-            FROM issued r WHERE a.trace=$3 AND a.finished_at IS NULL RETURNING a.installation)
-         SELECT w.installation,host(w.address) FROM attached JOIN pooled.workloads w USING(installation)")
+          attached AS (UPDATE pooled.http_audit a SET actor=$2,issuer=$6,source_app=i.app_id,
+            installation=i.id,access_allowed=EXISTS(SELECT FROM issued)
+            FROM rootcx_system.app_installations i
+            WHERE i.app_id=$5 AND i.active AND a.trace=$3 AND a.finished_at IS NULL
+            RETURNING a.installation,a.access_allowed)
+         SELECT w.installation,host(w.address) FROM attached JOIN pooled.workloads w USING(installation)
+         WHERE access_allowed")
         .bind(secure_tokens::hash(&token).as_slice()).bind(subject).bind(trace)
         .bind(caller.expires_at as f64).bind(&app).bind(crate::replica::issuer()?).fetch_optional(rt.pool()).await?;
     let (generation, address) =

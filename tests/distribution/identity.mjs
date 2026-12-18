@@ -1,0 +1,73 @@
+// Follow the real CLI callback against a fresh tenant. Map the two private
+// Compose hostnames to their loopback test ports only after checking origin.
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { readFileSync, statSync } from 'node:fs'
+import { createInterface } from 'node:readline'
+
+const [core,issuer] = process.argv.slice(2)
+for (const origin of [core,issuer]) assert.match(origin,/^http:\/\/127\.0\.0\.1:\d+$/)
+const request = (url,options={}) => fetch(url,{...options,redirect:'manual',signal:AbortSignal.timeout(10000)})
+const hop = (response,expected,local) => {
+  assert.ok([302,303,307].includes(response.status),'Expected redirect, received HTTP '+response.status)
+  const next = new URL(response.headers.get('location'))
+  assert.equal(next.origin,expected)
+  return new URL(next.pathname + next.search,local)
+}
+async function signIn(subject,denial) {
+  const cmd = spawn('goverun',['login','--server',core],{stdio:['ignore','pipe','pipe'],timeout:30000})
+  const done = once(cmd,'exit')
+  let file = ''
+  cmd.stdout.on('data', chunk=>{ file+=chunk })
+  const stream = createInterface({input:cmd.stderr})
+  try {
+    let link
+    for await (const line of stream) {
+      if (line.startsWith(core+'/api/v1/auth/oidc/')) { link = new URL(line); break }
+    }
+    assert.ok(link,'The CLI did not start an authorization flow')
+    const expected = new URL(link.searchParams.get('redirect_uri'))
+    assert.equal(expected.hostname,'127.0.0.1')
+    const consent = hop(await request(link),'http://identity:9340',issuer)
+    const callback = hop(await request(consent,{headers:{'x-test-user':subject}}),'http://control:9100',core)
+    const response = await request(callback)
+    if (denial) {
+      assert.equal(response.status,denial,'Unexpected login status for '+subject+' ('+response.status+')')
+      return
+    }
+    const listener = hop(response,expected.origin,expected.origin)
+    assert.equal(listener.pathname,expected.pathname)
+    assert.deepEqual([...listener.searchParams.keys()],['auth_nonce'])
+    assert.equal((await request(listener)).status,200)
+    assert.equal((await done)[0],0)
+    assert.equal(statSync(file.trim()).mode & 0o777,0o600)
+    const token = readFileSync(file.trim(),'utf8')
+    const replay = await request(core+'/api/v1/auth/nonce-exchange',{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({nonce:listener.searchParams.get('auth_nonce')})
+    })
+    assert.equal(replay.status,401)
+    const api = (path,options={})=>request(core+'/api/v1/'+path,{
+      ...options,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'}
+    })
+    const me = await api('auth/me')
+    assert.equal(me.status,200)
+    assert.equal((await me.json()).email,subject+'@trial.invalid')
+    return api
+  } finally {
+    stream.close()
+    if (cmd.exitCode === null) cmd.kill()
+    await done
+  }
+}
+
+await signIn('paul',403)
+const director = await signIn('director')
+assert.equal((await director('users')).status,200)
+assert.equal((await director('auth/magic-link/generate',{method:'POST',body:'{"email":"paul@trial.invalid"}'})).status,404)
+const paul = await signIn('paul')
+assert.equal((await paul('users')).status,403)
+await signIn('replacement',400)
+assert.equal((await (await director('users')).json()).length,2)
+console.log('OIDC verified: designated administrator, PKCE, signed callback, single-use nonce, private CLI session, employee directory, invitation and email boundaries')

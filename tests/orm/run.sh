@@ -18,7 +18,7 @@ export REAL_DOCKER TEST_PORTS="$root/ports.yaml"
 export PATH="$root/bin/bin:$PATH"
 config="$root/bin/lib/node_modules/goverun/runtime/compose.yaml"
 dev="$project-dev"
-apps=(claims procurement support inventory)
+apps=(claims procurement support inventory shop)
 compose_files() {
   export COMPOSE_FILE="$config:$TEST_PORTS"
   for f in "$GOVERUN_HOME"/.goverun/*/app.yaml; do
@@ -29,6 +29,7 @@ cleanup() {
   local result=$?
   set +e
   compose_files
+  "$REAL_DOCKER" rm -fv "$project-recipient" >/dev/null 2>&1
   if [[ -f "$config" ]]; then "$REAL_DOCKER" compose -p "$project" down -v --remove-orphans >/dev/null 2>&1; fi
   "$REAL_DOCKER" rm -f -v "$dev" >/dev/null 2>&1
   for app in "${apps[@]}"; do
@@ -41,11 +42,29 @@ trap cleanup EXIT
 cd "$root"
 npm install --global --prefix "$root/bin" --ignore-scripts --offline "$package"
 # Change host port bindings only. Preserve the virtual host that cookies use.
+mkdir -m 755 policies
+mkdir fixture
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=recipient' \
+  -addext "subjectAltName=DNS:recipient" -keyout fixture/recipient.key -out fixture/ca.pem 2>/dev/null
+cp "$here/receiver.py" fixture/
+cp fixture/ca.pem policies/
+chmod 644 policies/ca.pem
+export TEST_ACTIONS="$root/policies"
 cat > ports.yaml <<'YAML'
 services:
   core:
+    volumes: ["${TEST_ACTIONS}:/actions:ro"]
+    environment: {GOVERUN_ACTIONS_FILE: /actions/actions.json, SSL_CERT_FILE: /actions/ca.pem}
     ports: !override ["127.0.0.1::9100","127.0.0.1::9101"]
 YAML
+# Keep test networks small on hosts that already run other Compose projects.
+subnet=$((RANDOM % 240 + 10))
+index=0
+echo 'networks:' >> ports.yaml
+for net in default database "${apps[@]/#/net-}"; do
+  printf '  %s:\n    ipam: {config: [{subnet: "10.%d.%d.0/24"}]}\n' "$net" "$subnet" "$index" >> ports.yaml
+  index=$((index+1))
+done
 cat > bin/bin/docker <<'SH'
 #!/bin/bash
 set -eu
@@ -74,7 +93,7 @@ for app in "${apps[@]}"; do
   development -c "CREATE SCHEMA $app"
   docker build -q -t "$project-dev-$app" "$app" >/dev/null
   case "$app" in
-    claims) args=(python3 -B /app.py migrate) ;;
+    claims|shop) args=(python3 -B /app.py migrate) ;;
     procurement) args=(node node_modules/prisma/build/index.js db push --skip-generate) ;;
     *) args=(migrate) ;;
   esac
@@ -83,7 +102,7 @@ for app in "${apps[@]}"; do
   (cd "$app"
     GOVERUN_DEV_DATABASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@127.0.0.1:$port/postgres" \
       goverun inspect --link --schema "$app"
-    node "$here/policy.cjs"
+    if [[ "$app" == shop ]]; then node policy.cjs; else node "$here/policy.cjs"; fi
   )
 done
 unset POSTGRES_PASSWORD
@@ -109,7 +128,23 @@ compose_files
 TEST_HTTP_PORT=$(docker compose port core 9101 | cut -d: -f2)
 export TEST_HTTP_PORT
 docker compose ps --format '{{.Service}} {{.State}}'
+goverun seed --app shop shop/products.json
+goverun seed --app shop shop/users.json
 node "$here/load.cjs"
+node "$here/shop/load.cjs"
+# Add one restricted table to the existing shop after its first rollout.
+development -c 'CREATE TABLE shop.statements(id serial PRIMARY KEY, balance integer NOT NULL)'
+node -e 'const p=require("./shop/governance.json")
+p.tables.statements={scope:"mapped",owner:"id",protectedRead:true,select:["balance"],insert:[],update:[],delete:false}
+require("node:fs").writeFileSync("shop/governance.json", JSON.stringify(p))'
+deploy shop
+printf '%s' '{"table":"statements","rows":[{"id":1,"balance":17},{"id":42,"balance":89}]}' > statements.json
+goverun seed --app shop statements.json
+docker run -d --name "$project-recipient" --network "${project}_default" --network-alias recipient \
+  --user 0 -v "$root/fixture:/fixture:ro" "$project-dev-shop" python3 -B /fixture/receiver.py >/dev/null
+TEST_HTTP_PORT=$(docker compose port core 9101 | cut -d: -f2)
+export TEST_CORE_PORT=$(docker compose port core 9100 | cut -d: -f2)
+node "$here/actions.cjs"
 before=$(docker compose ps -q web-claims)
 other=$(docker compose ps -q web-support)
 development -c "ALTER TABLE claims.expenses ADD COLUMN unpublished text; UPDATE claims.expenses SET unpublished='dev-data'"

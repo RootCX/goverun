@@ -1,21 +1,16 @@
 import { SQL } from "bun"
 import { createHash, randomBytes } from "node:crypto"
-import { parseContract, provision, webAudit, type Contract, type Entity } from "./web"
+import { parseContract, permissions, provision, webAudit, type Contract, type Entity, type Mode, type Tables } from "./web"
 
 const web = process.env.GOVERUN_WEB === "1"
 let entities = ["tasks"]
-const origin = "http://127.0.0.1:9100"
+const origin = "http://127.0.0.1:" + (process.env.GOVERUN_CORE_PORT || "9100")
 const [command, app, ...args] = process.argv.slice(2)
 const action = command === "import" ? "deploy" : command
 const user = (action === "access" ? args[1] : args[0]) ?? "dev"
 const role = `local:${app}:${user}`
 const email = `${user}@${app}.test`
-const modes = {
-  viewer: ["read"],
-  editor: ["read", "create", "update"],
-  none: [],
-}
-type Mode = keyof typeof modes
+const mapping = action === "link-user" || action === "unlink-user"
 
 let token = ""
 async function api<T>(path: string, data?: object, method = data ? "POST" : "GET"): Promise<T> {
@@ -25,7 +20,7 @@ async function api<T>(path: string, data?: object, method = data ? "POST" : "GET
   const response = await fetch(`http://core:9100/api/v1${path}`, {
     method,
     headers,
-    body: data instanceof FormData ? data : JSON.stringify(data),
+    body: data instanceof FormData || data instanceof Uint8Array ? data : JSON.stringify(data),
   })
   if (!response.ok) {
     const detail = await response.json().catch(() => ({}))
@@ -53,27 +48,69 @@ async function authenticate() {
   return api<{ accessToken: string; refreshToken: string }>("/auth/magic-link/consume", { token: secret })
 }
 
+async function localPolicy(): Promise<{ plan: string; tables: Tables } | undefined> {
+  const db = new SQL(process.env.LOCAL_DATABASE_URL!)
+  try {
+    const [active] = await db`SELECT r.plan, r.contract->'tables' AS tables
+      FROM rootcx_system.orm_contracts c JOIN rootcx_system.orm_revisions r ON r.id=c.revision
+      WHERE c.app_id=${app} AND c.enabled AND r.digest='local'`
+    return active
+  } finally { await db.close() }
+}
+
 async function changeAccess(mode: Mode, exists: boolean) {
-  const permissions = entities.flatMap((table) => modes[mode].map((op) => `app:${app}:${table}.${op}.own`))
-  if (web && mode !== "none") permissions.push(`app:${app}:invoke`)
-  if (exists) await api(`/roles/${encodeURIComponent(role)}`, { permissions }, "PATCH")
-  else await api("/roles", { name: role, permissions })
+  const policy = web && mode !== "none" ? await localPolicy() : undefined
+  const keys = permissions(app, entities, mode, policy?.tables)
+  if (web && mode !== "none") keys.push(`app:${app}:invoke`)
+  if (exists) await api(`/roles/${encodeURIComponent(role)}`, { permissions: keys }, "PATCH")
+  else await api("/roles", { name: role, permissions: keys })
   console.log(`${email} · ${mode}`)
 }
 
-async function login() {
-  const link = await api<{ magicLinkUrl: string }>("/auth/magic-link/generate", {
+async function invitation() {
+  return api<{ magicLinkUrl: string }>("/auth/magic-link/generate", {
     email,
     roles: [role],
     tokenDelivery: "nonce",
     expiresInSeconds: 600,
     redirectUri: `${origin}/apps/${app}/`,
   })
+}
+
+async function testSession() {
+  const link = await invitation()
+  return api<{ accessToken: string; refreshToken: string; user: { id: string } }>("/auth/magic-link/consume", {
+    token: new URL(link.magicLinkUrl).searchParams.get("token"),
+  })
+}
+
+async function changeIdentity(enabled: boolean) {
+  const policy = await localPolicy()
+  if (!policy || !Object.values(policy.tables).some(t => t.scope === "mapped"))
+    throw new Error("Deploy a local policy with a mapped table first.")
+  let id
+  if (action === "link-user") {
+    if (!enabled) throw new Error(`First run goverun access ${app} viewer ${user}`)
+    // As with local login, create the fictional account through Core. The
+    // operator uses its own credentials for the mapping and prints no token.
+    const session = await testSession()
+    id = session.user.id
+    await api("/auth/logout", { refreshToken: session.refreshToken })
+  } else {
+    const users = await api<{ id: string; email: string }[]>("/users")
+    id = users.find(u => u.email === email)?.id
+    if (!id) throw new Error("Unknown local test user.")
+  }
+  const operation = action === "link-user" ? "link" : "unlink"
+  await api(`/apps/${app}/deployments/identities`, {
+    user:id, customerId:args[1], action:operation, plan:policy.plan,
+  })
+  console.log(`${email} · ${operation}ed customer ${args[1]}`)
+}
+
+async function login() {
   if (web) {
-    const raw = new URL(link.magicLinkUrl).searchParams.get("token")
-    const session = await api<{ accessToken: string; refreshToken: string }>("/auth/magic-link/consume", {
-      token: raw,
-    })
+    const session = await testSession()
     const admin = token
     token = session.accessToken
     try {
@@ -85,7 +122,7 @@ async function login() {
     }
     return
   }
-  const { pathname, search } = new URL(link.magicLinkUrl)
+  const { pathname, search } = new URL((await invitation()).magicLinkUrl)
   console.log(`Open this one-time link within 10 minutes as ${email}\n${origin}${pathname}${search}`)
 }
 
@@ -123,7 +160,7 @@ async function audit() {
 }
 
 async function main() {
-  const limit = { close: 0, deploy: 0, audit: 0, access: 2, login: 1 }[action]
+  const limit = { close: 0, deploy: 0, audit: 0, access: 2, login: 1, seed: 0, "link-user": 2, "unlink-user": 2 }[action]
   if (
     limit === undefined ||
     args.length > limit ||
@@ -131,9 +168,11 @@ async function main() {
   ) {
     throw new Error("Check the command and local user name with ./goverun help.")
   }
-  if (action === "access" && !Object.hasOwn(modes, args[0])) {
-    throw new Error("Choose editor, viewer or none.")
+  if (action === "access" && !["editor", "editor-delete", "viewer", "none"].includes(args[0])) {
+    throw new Error("Choose viewer, editor, editor-delete or none.")
   }
+  if (mapping && (!/^[1-9]\d{0,18}$/.test(args[1]) || BigInt(args[1]) > 9223372036854775807n))
+    throw new Error("Supply a local user and a positive customer ID.")
   if (action === "close" && web) {
     const db = new SQL(process.env.LOCAL_DATABASE_URL!)
     try {
@@ -162,6 +201,11 @@ async function main() {
 }
 
 async function execute() {
+  if (action === "seed") {
+    const result = await api<{ imported: number }>(`/apps/${app}/development-seed`, await Bun.stdin.bytes())
+    console.log(`Seeded ${app} · ${result.imported} synthetic rows`)
+    return
+  }
   if (web && action === "deploy") {
     const raw = await Bun.stdin.text()
     const contract = command === "import"
@@ -175,7 +219,9 @@ async function execute() {
       await db.close()
     }
     entities = contract.dataContract.map((t) => t.entityName)
-    console.log(`Deployed ${app} · http://${app.replaceAll("_", "-")}.localhost:9101`)
+    console.log(`Deployed ${app} · http://${app.replaceAll("_", "-")}.localhost:${process.env.GOVERUN_WEB_PORT || "9101"}`)
+    if (contract.collections?.some(t => t.scope === "mapped"))
+      console.log(`Private rows require a linked customer. Run goverun link-user --app ${app} USER CUSTOMER_ID after granting local access.`)
   } else if (action === "deploy") {
     const archive = await Bun.stdin.bytes()
     const form = new FormData()
@@ -200,6 +246,7 @@ async function execute() {
   const roles = await api<{ name: string; permissions: string[] }[]>("/roles")
   const current = roles.find((r) => r.name === role)
   const exists = Boolean(current)
+  if (mapping) return changeIdentity(current?.permissions.includes(`app:${app}:invoke`) ?? false)
   if (action === "access") return changeAccess(args[0] as Mode, exists)
   if (web && current && !current.permissions.includes(`app:${app}:invoke`)) {
     const message = `Access is disabled for ${email}. Grant access with ./goverun access ${app} viewer ${user}`

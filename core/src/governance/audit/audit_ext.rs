@@ -32,11 +32,13 @@ pub(crate) async fn set_context(
     sqlx::query(
         "SELECT set_config('rootcx.actor_uid', $1, true), \
                 set_config('rootcx.delegator_uid', $2, true), \
-                set_config('rootcx.trigger_ref', $3, true)",
+                set_config('rootcx.trigger_ref', $3, true), \
+                set_config('rootcx.request_trace', $4, true)",
     )
     .bind(actor.map(|u| u.to_string()).unwrap_or_default())
     .bind(delegator.map(|u| u.to_string()).unwrap_or_default())
     .bind(trigger_ref)
+    .bind(super::trace().map(|id| id.to_string()).unwrap_or_default())
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -146,7 +148,7 @@ impl RuntimeExtension for AuditExtension {
                 );
                 RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
             END;
-            $$ LANGUAGE plpgsql SECURITY DEFINER"#,
+            $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog"#,
         )
         .await?;
 
@@ -182,6 +184,9 @@ impl RuntimeExtension for AuditExtension {
         )
         .await?;
 
+        // An executor with access to a temporary table must not attach our
+        // definer trigger to a table it controls and forge tracked changes.
+        exec(pool, "REVOKE ALL ON FUNCTION rootcx_system.audit_trigger_fn() FROM PUBLIC").await?;
         info!("audit extension ready");
         Ok(())
     }
@@ -207,7 +212,12 @@ impl RuntimeExtension for AuditExtension {
     }
 
     fn routes(&self) -> Option<Router<SharedRuntime>> {
-        Some(Router::new().route("/api/v1/audit", get(list_audit_events)))
+        let router = Router::new().route("/api/v1/audit", get(list_audit_events));
+        Some(if crate::governance::pooled::ingress_enabled() {
+            router.route("/api/v1/audit/evidence", get(list_evidence))
+        } else {
+            router
+        })
     }
 }
 
@@ -244,4 +254,33 @@ async fn list_audit_events(
 
     let rows: Vec<(JsonValue,)> = query.fetch_all(&pool).await?;
     Ok(Json(rows.into_iter().map(|(r,)| r).collect()))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EvidenceFilter {
+    trace: Option<uuid::Uuid>,
+    app_id: Option<String>,
+    after: Option<i64>,
+    limit: Option<u16>,
+}
+
+async fn list_evidence(
+    identity: crate::auth::identity::Identity,
+    State(rt): State<SharedRuntime>,
+    Query(query): Query<EvidenceFilter>,
+) -> Result<Json<Vec<JsonValue>>, crate::api_error::ApiError> {
+    crate::governance::authority::require_perm(rt.pool(), identity.user_id, "admin:audit.read").await?;
+    let rows = sqlx::query_scalar(
+        "SELECT to_jsonb(e) FROM rootcx_system.governance_evidence e
+         WHERE ($1::uuid IS NULL OR trace=$1 OR parent_trace=$1)
+           AND ($2::text IS NULL OR app_id=$2) AND id>$3 ORDER BY id LIMIT $4",
+    )
+    .bind(query.trace)
+    .bind(query.app_id)
+    .bind(query.after.unwrap_or(0))
+    .bind(i64::from(query.limit.unwrap_or(100).clamp(1, 500)))
+    .fetch_all(rt.pool())
+    .await?;
+    Ok(Json(rows))
 }

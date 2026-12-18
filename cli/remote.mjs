@@ -6,6 +6,9 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
+const positiveInt = value => /^[1-9]\d{0,18}$/.test(value) && BigInt(value) <= 9223372036854775807n
+
 function sessionFile(server) {
   const name = createHash('sha256').update(server.origin).digest('hex')
   return join(process.env.GOVERUN_HOME || join(homedir(), '.goverun'), 'sessions', name)
@@ -68,15 +71,86 @@ async function login(server, options) {
   }
 }
 
-function batch(file) {
+export function customerId(value) {
+  if (!positiveInt(value))
+    throw new Error('Supply a positive integer customer ID within PostgreSQL bigint range.')
+  return value
+}
+
+export function batch(file) {
   const bytes = readFileSync(file)
   if (bytes.length > 1024*1024) throw new Error('Use a batch up to 1 MiB.')
   let data
   try { data = JSON.parse(bytes) } catch { throw new Error('Invalid adoption JSON.') }
-  if (!data || typeof data.table !== 'string' || !Array.isArray(data.rows) ||
-      !data.rows.length || data.rows.length > 500 || Object.keys(data).length !== 2)
-    throw new Error('Use a table and 1 to 500 rows.')
+  if (!data || typeof data.table !== 'string' || !/^[a-z][a-z0-9_]{0,62}$/.test(data.table) || !Array.isArray(data.rows) ||
+      !data.rows.length || data.rows.length > 500 || Object.keys(data).length !== 2 ||
+      data.rows.some(row => !row || typeof row !== 'object' || Array.isArray(row)))
+    throw new Error('Use a table and 1 to 500 row objects.')
   return {bytes, summary: {table:data.table, rows:data.rows.length, sha256:createHash('sha256').update(bytes).digest('hex')}}
+}
+
+function adoption(file, tables) {
+  const {bytes, summary} = batch(file)
+  const table = tables?.[summary.table]
+  if (table?.scope === 'shared' || (table?.scope === 'mapped' && table.owner === 'id')) return summary
+  if (!table?.insert?.length || !['user','mapped'].includes(table.scope ?? 'user'))
+    throw new Error('Adopt only insertable user or mapped rows, a shared catalog or a mapped identity table owned by id.')
+  if (table.scope === 'mapped') {
+    // Validate the original JSON integer token before JS rounding can change a bigint.
+    const {rows} = JSON.parse(bytes, (key, value, context) =>
+      key === table.owner && typeof value === 'number' && positiveInt(context.source) ? BigInt(context.source) : value)
+    if (!table.insert.includes(table.owner) || rows.some(row => typeof row[table.owner] !== 'bigint'))
+      throw new Error('Include ' + table.owner + ' in insert and supply a positive JSON integer linked in Core for each row.')
+  }
+  return summary
+}
+
+function printLink(result, app, loopback) {
+  const link = typeof result?.url === 'string' && URL.canParse(result.url) && new URL(result.url)
+  const label = app.replaceAll('_','-')
+  const local = link && loopback && link.protocol === 'http:' && link.hostname === label + '.localhost' && Number(link.port) > 0
+  if (!link || link.href !== result.url || link.username || link.password || link.search ||
+      link.pathname !== '/.goverun/login' || !/^#[\w-]{43}$/.test(link.hash) ||
+      !(local || (link.protocol === 'https:' && link.hostname.startsWith(label + '.') &&
+        !link.hostname.endsWith('.localhost'))))
+    throw new Error('Invalid app sign-in link from Core.')
+  console.error('Open this one-time link privately within 90 seconds.')
+  console.log(link.href)
+}
+
+function scalars(row, keys) {
+  return Object.fromEntries(keys.filter(k => ['string','boolean','number'].includes(typeof row?.[k])).map(k => [k,row[k]]))
+}
+
+async function audit(send, app, {trace, after}) {
+  const limit = 100
+  const query = new URLSearchParams({app_id:app, limit:String(limit + 1)})
+  if (trace !== undefined) {
+    if (!uuid.test(trace)) throw new Error('Supply a UUID with --trace.')
+    query.set('trace', trace)
+  }
+  if (after !== undefined) {
+    if (!positiveInt(after)) throw new Error('Supply a positive event ID with --after.')
+    query.set('after', after)
+  }
+  const events = await send('?' + query)
+  if (!Array.isArray(events) || events.some(e => e?.app_id !== app || !positiveInt(e.id) ||
+      (trace && e.trace !== trace && e.parent_trace !== trace))) throw new Error('Invalid audit response from Core.')
+  // Keep the full authority snapshot, role changes and record contents off the terminal.
+  const page = events.slice(0,limit).map(e => ({
+    ...scalars(e,['id','at','app_id','kind','action','trace','parent_trace','actor','subject','delegator',
+      'permission','allowed','installation','revision','plan','authority_sha256']),
+    details:{
+      ...scalars(e.details,['verb','status','outcome','table','record_id','request_id','audit_id','action','user','operation']),
+      ...Object.fromEntries(['sha256','policy_sha256'].filter(k => /^[a-f0-9]{64}$/.test(e.details?.[k]))
+        .map(k => [k,e.details[k]])),
+      ...(Array.isArray(e.details?.fields) && e.details.fields.length <= 32 &&
+        e.details.fields.every(k => typeof k === 'string' && /^[a-zA-Z][a-zA-Z0-9_]{0,62}$/.test(k))
+        ? {fields:e.details.fields} : {})
+    }
+  }))
+  console.log(JSON.stringify(page,null,2))
+  if (events.length > page.length) console.error('More events available. Repeat with --after ' + page.at(-1).id)
 }
 
 export async function remote(command, app, options, args) {
@@ -85,35 +159,76 @@ export async function remote(command, app, options, args) {
   if ((server.protocol !== 'https:' && !(loopback && server.protocol === 'http:')) ||
       server.username || server.password || server.pathname !== '/' || server.search || server.hash)
     throw new Error('Use an HTTPS Core origin. HTTP is allowed only on loopback.')
-  if (command === 'login' && !args.length) return login(server, options)
+  if (command === 'login' && !app) return login(server, options)
   const token = credentials(server, options['token-file']).trim()
-  if (!token) throw new Error('Provide a Goverun access token via GOVERUN_TOKEN or --token-file.')
-  const endpoint = server.origin + '/api/v1/apps/' + app + '/deployments'
+  if (!/^[!-~]+$/.test(token)) throw new Error('Provide a Goverun access token via GOVERUN_TOKEN or --token-file.')
+  const privateReply = command === 'login' || command === 'audit'
+  const suffix = {login:'/web-session', action:'/actions'}[command] ?? '/deployments'
+  const endpoint = server.origin + '/api/v1/' + (command === 'audit' ? 'audit/evidence' : 'apps/' + app + suffix)
   async function send(path, body) {
     const response = await fetch(endpoint + path, {
       method: body ? 'POST' : 'GET', body: Buffer.isBuffer(body) ? body : body && JSON.stringify(body),
       redirect: 'error', signal: AbortSignal.timeout(15000),
       headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }
     })
-    if (!response.ok) {
-      const details = await response.json().catch(() => ({}))
-      throw new Error('Deployment request returned HTTP ' + response.status + (details.error ? ' · ' + details.error : ''))
+    if (command === 'action') {
+      const trace = response.headers.get('x-rootcx-trace')
+      if (uuid.test(trace)) console.error('Core trace ' + trace)
     }
-    return response.json()
+    if (!response.ok) {
+      if (privateReply) {
+        const permission = command === 'audit' ? 'admin:audit.read' : 'app:' + app + ':invoke'
+        const hints = {401:'. Sign in with goverun login --server ' + server.origin,403:'. Check access to ' + permission}
+        throw new Error('Core request returned HTTP ' + response.status + (hints[response.status] ?? ''))
+      }
+      const details = await response.json().catch(() => ({}))
+      throw new Error('Core request returned HTTP ' + response.status + (details.error ? ' · ' + details.error : ''))
+    }
+    if (privateReply) {
+      // Parse errors may quote a credential. Preserve bigint cursors without echoing raw responses.
+      try {
+        return JSON.parse(await response.text(), (key,value,context) =>
+          typeof value === 'number' && !Number.isSafeInteger(value) ? context.source : value)
+      } catch {
+        throw new Error('Invalid response from Core.')
+      }
+    }
+    // Approved records can include decimal and bigint values outside JS precision.
+    return command === 'action' ? response.text() : response.json()
   }
+  if (command === 'login') return printLink(await send('',{}), app, loopback)
+  if (command === 'audit') return audit(send, app, options)
   let result
-  if (command === 'deploy' && !args.length) {
+  if (command === 'action') {
+    const recordId = options.record, requestId = options['request-id']?.toLowerCase()
+    if (args.length !== 1 || !/^[a-z][a-z0-9_]{0,62}$/.test(args[0]))
+      throw new Error('Supply one approved action name using lowercase letters, digits and underscores.')
+    if (!uuid.test(requestId) || requestId === '00000000-0000-0000-0000-000000000000')
+      throw new Error('Supply a non-nil UUID with --request-id.')
+    if (!uuid.test(recordId) && !positiveInt(recordId))
+      throw new Error('Supply a canonical UUID or positive integer with --record.')
+    try {
+      console.log(await send('/'+args[0],{recordId,requestId}))
+    } catch (error) {
+      throw new Error(error.message + '. Check the audit trail for request ' + requestId + ' before trying again.')
+    }
+    return
+  } else if (command === 'deploy' && !args.length) {
     const digest = options.image?.match(/^(?:[a-z0-9._:/-]+@)?(sha256:[a-f0-9]{64})$/)?.[1]
     if (!digest) throw new Error('Use --image with an immutable sha256 digest.')
-    if (options.adoption !== undefined) {
-      const {summary} = batch(options.adoption)
-      if (!options.contract?.tables?.[summary.table]?.insert?.length) throw new Error('Expected an insertable governed table.')
-      options.contract.adoption = summary
-    }
+    if (options.adoption !== undefined) options.contract.adoption = adoption(options.adoption, options.contract?.tables)
     const requestId = options['request-id'] || randomUUID()
     console.error('Request ID ' + requestId)
     result = await send('', { digest, requestId, contract: options.contract })
     if (result.plan) console.log('Review plan ' + result.plan)
+  } else if (['link-user','unlink-user'].includes(command)) {
+    if (args.length !== 2 || !uuid.test(args[0]))
+      throw new Error('Supply the verified Goverun user UUID and customer ID.')
+    if (!/^[0-9a-f]{64}$/.test(options.plan ?? '')) throw new Error('Supply --plan with the active reviewed plan hash.')
+    console.log(JSON.stringify(await send('/identities', {
+      action:command === 'link-user' ? 'link' : 'unlink', plan:options.plan, user:args[0], customerId:customerId(args[1])
+    })))
+    return
   } else if (command === 'import' && args.length === 2 && /^[a-f0-9-]{36}$/.test(args[0])) {
     const {bytes, summary} = batch(args[1])
     const plan = await send('/' + args[0] + '/import')

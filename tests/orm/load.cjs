@@ -234,7 +234,8 @@ async function run(){
   await checkClaims()
   await reconcile()
 }
-run().catch(e=>{
+module.exports = {sql, people, session, request, agent, traces}
+if (require.main === module) run().catch(e=>{
   console.error(e.stderr?.slice(-500) || e.stack)
   process.exitCode=1
 }).finally(()=>agent.destroy())

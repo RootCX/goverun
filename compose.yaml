@@ -27,12 +27,12 @@ services:
     environment:
       GOVERUN_LOCAL_IMPORT: "1"
       GOVERUN_CONTROL_BIND: control
-      GOVERUN_WEB_DOMAIN: localhost:9101
+      GOVERUN_WEB_DOMAIN: "localhost:${GOVERUN_WEB_PORT:-9101}"
       ROOTCX_POOLED_INGRESS: "1"
       DATABASE_URL: &db postgres://goverun:local@postgres:5432/goverun
     ports:
-      - "127.0.0.1:9100:9100"
-      - "127.0.0.1:9101:9101"
+      - "127.0.0.1:${GOVERUN_CORE_PORT:-9100}:9100"
+      - "127.0.0.1:${GOVERUN_WEB_PORT:-9101}:9101"
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://control:9100/ready"]
       interval: 2s
@@ -57,6 +57,8 @@ services:
       - ${GOVERUN_MOUNTS:-.}/docker/web.ts:/web.ts:ro
     environment:
       LOCAL_DATABASE_URL: *db
+      GOVERUN_WEB_PORT: "${GOVERUN_WEB_PORT:-9101}"
+      GOVERUN_CORE_PORT: "${GOVERUN_CORE_PORT:-9100}"
     networks: [default, database]
 
 volumes:

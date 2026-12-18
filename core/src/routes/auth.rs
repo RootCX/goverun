@@ -114,16 +114,19 @@ pub async fn auth_mode(State(rt): State<SharedRuntime>) -> Result<Json<JsonValue
 
     Ok(Json(json!({
         "authRequired": true,
-        "magicLinkEnabled": magic_link_enabled,
+        "magicLinkEnabled": magic_link_enabled && !crate::extensions::oidc::managed_tenant(),
         "providers": providers.iter().map(|(id, name)| json!({ "id": id, "displayName": name })).collect::<Vec<_>>(),
     })))
 }
 
 pub async fn list_users(
-    _identity: Identity,
+    identity: Identity,
     State(rt): State<SharedRuntime>,
 ) -> Result<Json<Vec<AuthUserResponse>>, ApiError> {
     let pool = super::pool(&rt);
+    if crate::governance::pooled::ingress_enabled() {
+        require_admin(&pool, identity.user_id).await?;
+    }
     let rows: Vec<UserRow> = sqlx::query_as(
         "SELECT id, email, display_name, created_at
          FROM rootcx_system.users WHERE is_system = false ORDER BY email",

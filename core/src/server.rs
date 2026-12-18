@@ -50,19 +50,6 @@ pub async fn serve(runtime: SharedRuntime, port: u16) -> Result<(), std::io::Err
             "/api/v1/apps/{app_id}/deploy",
             post(routes::deploy_backend).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
         )
-        .route(
-            "/api/v1/apps/{app_id}/frontend",
-            post(routes::deploy_frontend).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
-        )
-        .route(
-            "/api/v1/apps/{app_id}/releases",
-            get(routes::list_releases).post(routes::deploy_release).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
-        )
-        .route("/api/v1/apps/{app_id}/releases/rollback", post(routes::rollback_release))
-        .route("/apps/{app_id}", get(routes::serve_frontend_root))
-        .route("/apps/{app_id}/", get(routes::serve_frontend_root))
-        .route("/apps/{app_id}/{*path}", get(routes::serve_frontend))
-        .route("/share/{token}", get(routes::serve_share_frontend))
         .route("/api/v1/db/schemas", get(routes::list_schemas))
         .route("/api/v1/db/schemas/{schema}/tables", get(routes::list_tables))
         .route("/api/v1/db/query", post(routes::execute_query))
@@ -72,8 +59,26 @@ pub async fn serve(runtime: SharedRuntime, port: u16) -> Result<(), std::io::Err
     if crate::governance::native_executions::enabled() {
         router = router.merge(crate::governance::native_executions::routes());
     }
-    router = router.merge(crate::builder::routes());
-    crate::builder::recover_interrupted(&runtime).await;
+    // Tenant application code belongs on the separate workload origin. This
+    // also excludes bundles and interrupted builds left by earlier installs.
+    if !crate::governance::pooled::ingress_enabled() {
+        router = router
+            .route(
+                "/api/v1/apps/{app_id}/frontend",
+                post(routes::deploy_frontend).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
+            )
+            .route(
+                "/api/v1/apps/{app_id}/releases",
+                get(routes::list_releases).post(routes::deploy_release).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
+            )
+            .route("/api/v1/apps/{app_id}/releases/rollback", post(routes::rollback_release))
+            .route("/apps/{app_id}", get(routes::serve_frontend_root))
+            .route("/apps/{app_id}/", get(routes::serve_frontend_root))
+            .route("/apps/{app_id}/{*path}", get(routes::serve_frontend))
+            .route("/share/{token}", get(routes::serve_share_frontend))
+            .merge(crate::builder::routes());
+        crate::builder::recover_interrupted(&runtime).await;
+    }
     router = router.merge(crate::mcp_server::router(runtime.clone()));
 
     for ext in runtime.extensions() {
@@ -110,6 +115,10 @@ pub async fn serve(runtime: SharedRuntime, port: u16) -> Result<(), std::io::Err
                 .route("/api/v1/apps/{app_id}/deployments/{id}", get(routes::delivery::status));
         } else if std::env::var("GOVERUN_LOCAL_IMPORT").as_deref()==Ok("1") {
             router=router.route("/api/v1/apps/{app_id}/development-schema",post(routes::delivery::development).layer(DefaultBodyLimit::max(256*1024)));
+        }
+        if std::env::var("GOVERUN_DELIVERY").as_deref() == Ok("1")
+            || std::env::var("GOVERUN_LOCAL_IMPORT").as_deref() == Ok("1") {
+            router = routes::governance::register(router);
         }
         router = router.layer(axum::middleware::from_fn_with_state(
             runtime.clone(), crate::governance::request_audit::observe));
