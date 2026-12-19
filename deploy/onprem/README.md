@@ -2,7 +2,7 @@
 
 Run one tenant per namespace. Each app has its own Kubernetes Deployment. Users share the app’s pods and connection pools. Add replicas for availability as needed.
 
-[Try Docker Compose](../../README.md#getting-started) · [Test on kind](#test-on-kind) · [Install a tenant](#install-a-tenant) · [Deploy an app](#deploy-an-app) · [Operations](#operations)
+[Install a tenant](#install-a-tenant) · [Deploy an app](#deploy-an-app) · [Helm charts](#helm-charts) · [Operations](#operations) · [Test on kind](#test-on-kind)
 
 ```mermaid
 flowchart LR
@@ -23,23 +23,203 @@ flowchart LR
 
 Both profiles use PgBouncer, pg_cron and pgmq.
 
-## Deploy an app
+## Install a tenant
 
-Your platform team provides a Goverun URL and an approved image digest. Set `DIGEST` to the 64 hex characters after `sha256:` and sign in with your company account. You only need the [CLI](../../README.md#deploy-your-app) and the `admin:workloads.deploy:portal` permission. You can leave kubectl and the cluster credentials with the platform team.
+The platform team runs these commands once per tenant. The CLI creates the namespace and credentials, then installs the [official Helm chart](#helm-charts).
 
-```sh
-goverun login --server https://core.example.com
-goverun deploy --server https://core.example.com --app portal \
-  --image "registry.example.com/portal@sha256:$DIGEST" --wait
+Use a cluster with an ingress controller, a network plugin that [enforces NetworkPolicies](https://kubernetes.io/docs/concepts/services-networking/network-policies/), and a default storage class for ReadWriteOnce volumes. The base profile uses one Core pod and one PostgreSQL instance. For [replicated PostgreSQL](#replicate-core-and-postgresql), choose that profile before the first step.
+
+### Prepare the namespace
+
+Install Node.js 22+, Helm, kubectl, Python 3.11+ and OpenSSL 3. Run the following in one Bash session. Set the kubeconfig and context explicitly. Replace `tenant-a` and the first app ID, `portal`, with your own names.
+
+```bash
+npm install -g goverun@0.3.0
+conf="$HOME/.kube/config"
+ctx=onprem
+ns=tenant-a
+pki="$HOME/.goverun/pki/$ns"
+tenant=(--kubeconfig "$conf" --context "$ctx" --namespace "$ns")
+k=(kubectl "${tenant[@]}")
+bootstrap=(goverun operator bootstrap "${tenant[@]}" --pki "$pki" --app portal)
+
+"${bootstrap[@]}"
 ```
 
-The CLI sends the digest and a request ID. The operator controls the image repository, data contract and permissions. Grant `app:portal:invoke` separately to people who use the app.
+Bootstrap enforces restricted Pod Security on the new namespace and creates database credentials and certificates. Back up `$pki` privately outside the cluster. Keep a separate directory per tenant. Repeat `--app` for additional apps.
 
-Run `goverun status ID --server https://core.example.com --app portal` to check a deployment. For CI, supply a short-lived access token through `GOVERUN_TOKEN` or `--token-file`. Reuse `--request-id UUID` to retry the same request.
+### Use native accounts
+
+For a fresh tenant, generate a one-time installation key. Only its SHA-256 digest goes to Kubernetes. If you already use [OpenID Connect](#connect-your-identity-provider), skip this step and configure your provider instead.
+
+```bash
+key=$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')
+printf %s "$key" | openssl dgst -sha256 -r | cut -d ' ' -f1 | tr -d '\n' |
+  "${k[@]}" create secret generic goverun-enrollment --from-file=sha256=/dev/stdin
+```
+
+Copy the original key into your password manager for the first sign-in. In a private terminal, use `printf '%s\n' "$key"` to view it. Keep the Kubernetes Secret for restarts.
+
+### Configure HTTPS
+
+Point both DNS names at your ingress controller. Supply the TLS Secrets in the tenant namespace, for example through your certificate manager.
+
+| Host | TLS Secret | Route |
+| --- | --- | --- |
+| `core.example.com` | `core-tls` | CLI, sign-in and API on `core:9100` |
+| `*.apps.example.com` | `wildcard-apps` | Apps on `core:9101` |
+
+This example uses Traefik with TLS enabled on its HTTPS entry point. Replace the hosts, ingress class, namespace and pod labels to match your controller. Preserve the request host, origin, streaming responses and WebSocket upgrades. Keep the Core origin stable because passkeys depend on it.
+
+Create the Core route once. The chart creates the wildcard app route.
+
+```bash
+"${k[@]}" create ingress goverun-core --class=traefik \
+  --rule="core.example.com/*=core:9100,tls=core-tls"
+```
+
+Save the following as `tenant.yaml`. Use the exact HTTPS origin without a trailing slash. Check [all chart values](./chart/values.yaml) for storage, networking and optional services.
+
+```yaml
+delivery: true
+nativeAuthSecret: goverun-enrollment
+nativeAuthOrigin: https://core.example.com
+ingressPeer:
+  namespaceLabels: {kubernetes.io/metadata.name: ingress-system}
+  podLabels: {app.kubernetes.io/name: traefik}
+webIngress:
+  domain: apps.example.com
+  className: traefik
+  tlsSecret: wildcard-apps
+  namespaceLabels: {kubernetes.io/metadata.name: ingress-system}
+  podLabels: {app.kubernetes.io/name: traefik}
+```
+
+### Install and verify
+
+```bash
+"${bootstrap[@]}" --install --values tenant.yaml
+"${k[@]}" get pods,ingress,pvc
+curl -fsS https://core.example.com/ready
+```
+
+Wait for the Core and PostgreSQL pods to be ready and both volumes to be bound. The endpoint should return `"ready":true`. For native accounts, run setup once. Enter the installation key at the hidden prompt and create a passkey in your browser.
+
+```bash
+export GOVERUN_SERVER=https://core.example.com
+goverun setup --server "$GOVERUN_SERVER"
+unset key
+goverun whoami
+goverun ps
+```
+
+An empty app list is expected. Register a backup passkey with `goverun passkey add` and [invite your team](../../cli/README.md#manage-employees). With OIDC, use `goverun login` in place of `goverun setup`.
+
+### Approve an image
+
+For a first deployment, use an HTTP app that listens on `0.0.0.0:8080`. For an app with PostgreSQL tables, follow [Review an ORM deployment](#review-an-orm-deployment) instead.
+
+Set `IMAGE` to a reference your cluster can pull, such as `registry.example.com/portal@sha256:` followed by the full 64-digit digest. Work in a private directory. The folder name `portal` must match the app ID from bootstrap.
+
+```bash
+mkdir -p portal
+printf '{"image":"%s"}\n' "${IMAGE:?Set IMAGE to the approved digest reference}" > portal/workload.json
+op=(goverun operator "${tenant[@]}")
+token=$(goverun login --server "$GOVERUN_SERVER")
+"${op[@]}" deploy ./portal --token-file "$token"
+goverun ps
+goverun login portal
+```
+
+Open the private link within 90 seconds, then run `goverun audit portal`. To [manage access](#grant-access) for an existing account, use `goverun access portal viewer paul@example.com` to grant access and `goverun access portal none paul@example.com` to revoke it.
+
+## Deploy an app
+
+Developers can request a rollout without Kubernetes credentials. This flow requires `delivery: true`. The platform operator approves the image in `portal/workload.json` and runs the following command in the [operator terminal](#approve-an-image).
+
+```bash
+"${op[@]}" sync ./portal --token-file "$token" --watch
+```
+
+The operator checks for matching requests every 10 seconds. Renew the operator session before it expires. To process a pending request once, omit `--watch`.
+
+In a separate terminal, sign in as an administrator on the same server. [Assign a role](../../cli/README.md#manage-employees) that allows an existing employee to deploy only `portal`.
+
+```sh
+export GOVERUN_SERVER=https://core.example.com
+goverun login
+goverun roles create portal-deployers admin:workloads.deploy:portal
+goverun roles assign portal-deployers developer@example.com
+```
+
+The developer sets `IMAGE` to the approved reference and runs these commands from the HTTP app’s directory.
+
+```sh
+export GOVERUN_SERVER=https://core.example.com
+goverun login
+goverun deploy --server "$GOVERUN_SERVER" --app portal --image "$IMAGE" --wait
+```
+
+The CLI sends the digest and a request ID. Core queues the request for up to 15 minutes or until the developer’s session expires. The operator checks permissions and the approved digest before rollout. App access is a separate grant.
+
+To resume a status check, run `goverun status ID --server "$GOVERUN_SERVER" --app portal`. Use `--request-id UUID` to retry the same request. For CI, supply a short-lived access token through `GOVERUN_TOKEN` or `--token-file`.
+
+## Helm charts
+
+The CLI bundles all three charts and pins the Core and connector images by digest. Each release also ships [Helm archives](https://github.com/RootCX/goverun/releases) and [OCI charts](https://helm.sh/docs/topics/registries/) in GHCR.
+
+| Chart | Installed by | Purpose |
+| --- | --- | --- |
+| [`goverun`](./chart/values.yaml) | `bootstrap --install` | Core, network policies and the base PostgreSQL instance |
+| [`goverun-workload`](./workload/values.yaml) | `operator deploy` or `sync` | One approved app and its connector |
+| [`goverun-database`](./database/values.yaml) | `bootstrap --install --database-values` | 3 PostgreSQL instances managed by CloudNativePG |
+
+To inspect the charts before installing, download the versions that match your CLI.
+
+```sh
+for chart in goverun goverun-workload goverun-database; do
+  helm pull "oci://ghcr.io/rootcx/charts/$chart" --version "$(goverun --version)"
+done
+```
+
+If you manage releases directly with Helm, [prepare the namespace](#prepare-the-namespace), credentials and HTTPS routes first. For the base profile, replace the `bootstrap --install` command with the following.
+
+```bash
+helm upgrade --install goverun oci://ghcr.io/rootcx/charts/goverun \
+  --version "$(goverun --version)" --kubeconfig "$conf" --kube-context "$ctx" \
+  --namespace "$ns" --values tenant.yaml --wait --timeout 10m
+```
+
+For upgrades, [back up the tenant first](#upgrade-and-rotate-credentials). Use the operator to install the workload chart. It verifies the rollout and registers the app with Core. A Helm release alone does not grant access.
+
+## Connect your identity provider
+
+For a fresh tenant, register `https://core.example.com/api/v1/auth/oidc/callback` with your OIDC provider. Save these settings in a private file outside your repository.
+
+```dotenv
+ROOTCX_OIDC_ISSUER=https://id.example.com
+ROOTCX_OIDC_CLIENT_ID=goverun
+ROOTCX_OIDC_BOOTSTRAP_SUB=replace-with-the-administrator-subject
+ROOTCX_OIDC_CLIENT_SECRET=replace-with-your-client-secret
+ROOTCX_PUBLIC_URL=https://core.example.com
+```
+
+```bash
+"${k[@]}" create secret generic goverun-identity --from-env-file=/secure/tenant-a.env
+```
+
+In [`tenant.yaml`](#configure-https), replace `nativeAuthSecret` and `nativeAuthOrigin` with the following. Substitute the provider’s exact HTTPS destination addresses.
+
+```yaml
+identitySecret: goverun-identity
+coreHttpsCidrs: ["192.0.2.1/32"]
+```
+
+Continue with [Configure HTTPS](#configure-https). Sign in as the designated administrator. Core checks both the issuer and the subject (`sub`) for this client. Managed OIDC tenants disable magic-link sign-in. Before an upgrade, reconcile duplicate issuer and subject pairs and provision identities for accounts that only have an email address.
 
 ## Review an ORM deployment
 
-Use the same Goverun release for the CLI, operator and Core. The tenant must have delivery enabled, a certificate for `claims` and a separate operator identity. Start with a new app ID. Follow [Connect your ORM](../../README.md#connect-your-orm) to run your migrations on a development database, inspect it and set column access.
+Use the same Goverun release for the CLI, operator and Core. The tenant must have delivery enabled, a certificate for `claims` and a separate operator identity. Start with a new app ID. Run your migrations on a development database, then [inspect the schema and set column access](../../cli/README.md#use-your-own-app).
 
 **Developer.** With `admin:workloads.deploy:claims`, submit your image and selected tables. Set `GOVERUN_DEV_DATABASE_URL` in your local shell or CI secret store. Use the same image digest throughout.
 
@@ -171,111 +351,11 @@ goverun import "$ID" /secure/expenses.json --server https://core.example.com --a
 
 The CLI verifies the active plan before transferring the file. Core checks the bytes again. Private inserts run through the restricted application executor under each owner's row policy. Owners must be active human users with app access and creation rights. A rejected row rolls back the batch. The audit records the importing actor, trace and assigned owner. The same file digest cannot be imported twice for an app. This prevents exact replays only. Use an owner-scoped business key to prevent semantic duplicates in a different file.
 
-## Install a tenant
-
-Start with the base profile on a cluster that enforces NetworkPolicies and provisions ReadWriteOnce volumes. On the operator’s machine, install the [CLI](../../README.md#getting-started), Helm, kubectl, Python 3.11+ and OpenSSL 3.
-
-```bash
-conf=/secure/kubeconfig
-ctx=onprem
-ns=tenant-a
-tenant=(--kubeconfig "$conf" --context "$ctx" --namespace "$ns")
-goverun operator bootstrap "${tenant[@]}" --pki /secure/tenant-a --app portal
-```
-
-This creates a restricted namespace, database credentials and certificates for Core, PostgreSQL and `portal`. Back up the private CA directory outside the cluster. Use a different directory for each tenant.
-
-### Use native accounts
-
-Choose one authentication method per fresh tenant. To use native accounts, generate an installation key privately and provide its SHA-256 digest in the namespace created above.
-
-```bash
-key=$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')
-printf %s "$key" | openssl dgst -sha256 -binary | xxd -p -c 32 | tr -d '\n' |
-  kubectl "${tenant[@]}" create secret generic goverun-enrollment --from-file=sha256=/dev/stdin
-```
-
-Keep the original key in a password manager until enrollment. Set `nativeAuthSecret: goverun-enrollment` and `nativeAuthOrigin: https://core.example.com` in your tenant values. Use the exact public HTTPS origin of Core with no trailing slash. Reserve this host for Core and keep it stable. Passkeys are bound to its domain. Omit `identitySecret` and the provider settings. Configure the HTTPS ingress and install Core as described below. Once Core is reachable, run `goverun setup --server https://core.example.com` and enter the original installation key privately. Create your administrator passkey in the browser. Run `goverun passkey add --server https://core.example.com` to register a backup. Existing password and TOTP users can add their first passkey with `goverun passkey add --totp --server https://core.example.com`. Clear the shell variable with `unset key`. Core accepts one bootstrap per database. Keep the digest Secret available for restarts. See [Manage employees](../../cli/README.md#manage-employees).
-
-### Connect your identity provider
-
-Register `https://core.example.com/api/v1/auth/oidc/callback` with your OIDC provider. Set the designated administrator’s exact OIDC subject (`sub`) for this client. The first login checks both issuer and subject. Managed OIDC tenants disable magic-link sign-in. Existing accounts must match the provider identity. Before upgrading, reconcile duplicate issuer and subject pairs and provision any existing accounts that only have an email address. Store the following settings in a private env file.
-
-```dotenv
-ROOTCX_OIDC_ISSUER=https://id.example.com
-ROOTCX_OIDC_CLIENT_ID=goverun
-ROOTCX_OIDC_BOOTSTRAP_SUB=replace-with-the-administrator-subject
-ROOTCX_OIDC_CLIENT_SECRET=replace-with-your-client-secret
-ROOTCX_PUBLIC_URL=https://core.example.com
-```
-
-```bash
-k=(kubectl --kubeconfig "$conf" --context "$ctx" -n "$ns")
-"${k[@]}" create secret generic goverun-identity --from-env-file=/secure/tenant-a.env
-```
-
-Save the following as `tenant.yaml`. Replace the example address with your identity provider’s HTTPS addresses and match the labels to your ingress controller. See [all chart values](./chart/values.yaml).
-
-```yaml
-delivery: true
-identitySecret: goverun-identity
-coreHttpsCidrs: ["192.0.2.1/32"]
-ingressPeer:
-  namespaceLabels: {kubernetes.io/metadata.name: ingress-system}
-  podLabels: {app.kubernetes.io/component: controller}
-webIngress:
-  domain: apps.example.com
-  className: ingress
-  tlsSecret: wildcard-apps
-  namespaceLabels: {kubernetes.io/metadata.name: ingress-system}
-  podLabels: {app.kubernetes.io/component: controller}
-```
-
-Provide wildcard DNS and the `wildcard-apps` TLS Secret for `*.apps.example.com`. Route `https://core.example.com` to `service/core` on port `9100` through your HTTPS ingress. The chart routes browser traffic to port `9101`. Preserve `Host`, `Origin`, streaming responses and WebSocket upgrades.
-
-```bash
-goverun operator bootstrap "${tenant[@]}" --pki /secure/tenant-a --app portal \
-  --install --values tenant.yaml
-```
-
-The CLI installs the bundled Helm chart with versioned images pinned by digest. For GitOps, download the [Helm archives](https://github.com/RootCX/goverun/releases/latest) and supply the same values and Secrets. Keep the release name `goverun`.
-
-<details>
-<summary>Pull a published version with Helm</summary>
-
-For a published release set `VERSION` to its exact CLI version. Development archives are local.
-
-```sh
-helm pull oci://ghcr.io/rootcx/charts/goverun --version "$VERSION"
-helm pull oci://ghcr.io/rootcx/charts/goverun-workload --version "$VERSION"
-helm pull oci://ghcr.io/rootcx/charts/goverun-database --version "$VERSION"
-```
-
-Use the database chart for the replicated profile. For a local candidate, use the three bundled chart archives and load the matching images into the cluster before deploying.
-
-</details>
-
-### Approve an image
-
-Use a private directory on the operator’s machine. Set `DIGEST` to the 64 hex characters from your registry. For an HTTP service listening on port `8080`, `portal/workload.json` is the only file you need. Replace the digest with the image you reviewed.
-
-```bash
-mkdir -p portal
-printf '{"image":"registry.example.com/portal@sha256:%s"}\n' "$DIGEST" > portal/workload.json
-op=(goverun operator "${tenant[@]}")
-token=$(goverun login --server https://core.example.com)
-"${op[@]}" sync ./portal --token-file "$token" --watch
-```
-
-Run the watcher under operator control. It checks every ten seconds and reads the installer’s token for each deployment. Renew the short-lived token before it expires. For a single reconciliation, omit `--watch`. To install directly as an operator, use `deploy` in place of `sync` and omit `--watch`.
-
-The employee can now [deploy the app](#deploy-an-app). Core queues a request for up to 15 minutes or until the employee’s token expires. The operator checks current permissions and the approved digest before applying it. A request can’t grant SQL access or change the pod spec. For browser access, run `goverun login portal --server https://core.example.com` after signing in. Open the private link within 90 seconds.
-
 ## Operations
 
 ### Company CLI
 
-Use a CLI and Core built from the same version. Expose Core through the [authenticated tenant setup](#connect-your-identity-provider). The CLI needs the HTTPS origin of Core, separate from the app domain.
+Use a CLI and Core built from the same version. Expose Core using [HTTPS](#configure-https) and configure native accounts or your identity provider. The CLI needs the HTTPS origin of Core, separate from the app domain.
 
 ```sh
 export GOVERUN_SERVER=https://core.example.com
@@ -330,10 +410,9 @@ Use `goverun audit --server "$SERVER" --app shop` to see the first page of app e
 
 Core administers a dedicated database. Restrict changes to pods, images, Secrets, labels and policies to platform administrators. App pods receive no Kubernetes credentials. Review app code that handles user data. Shared memory, caches and external stores need their own controls.
 
-<details>
-<summary>Replicate Core and PostgreSQL</summary>
+### Replicate Core and PostgreSQL
 
-Use three worker nodes and [CloudNativePG](https://cloudnative-pg.io/docs/1.29/installation_upgrade/). Choose this profile before the initial bootstrap. Pass `--database-values database.yaml` to both bootstrap commands. The installer deploys `goverun-db` first, waits for PostgreSQL, then enables two Core replicas. Store business files in PostgreSQL.
+Use 3 worker nodes and [CloudNativePG](https://cloudnative-pg.io/docs/1.29/installation_upgrade/). Choose this profile before the initial bootstrap. Create `database.yaml` first. Add `--database-values database.yaml` to the `bootstrap` array before running either bootstrap command. The installer deploys `goverun-db` first, waits for PostgreSQL, then enables two Core replicas. Store business files in PostgreSQL.
 
 Use a PostgreSQL 16 image with pg_cron, pgmq and pgaudit. Replace the example addresses with the exact Kubernetes API Service and endpoint IPs as `/32` or `/128` networks. See [database values](./database/values.yaml).
 
@@ -345,8 +424,6 @@ apiCidrs: ["192.0.2.1/32", "192.0.2.2/32"]
 ```
 
 Writes wait for at least one synchronous replica.
-
-</details>
 
 <details>
 <summary>Grant access to PostgreSQL tables</summary>

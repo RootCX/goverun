@@ -8,7 +8,7 @@ Give every team the freedom to build with the tools they choose, while keeping y
 
 Enforce access policies across applications, data, and tools. Manage identities, delegate permissions, and audit who did what, when, and on whose behalf.
 
-[Governance model](./GOVERNANCE-MODEL.md) · [Getting started](#getting-started) · [Examples](#examples) · [Kubernetes](./deploy/onprem/README.md)
+[Governance model](./GOVERNANCE-MODEL.md) · [Getting started](#getting-started) · [How it works](#how-it-works) · [Examples](#examples) · [Kubernetes](#kubernetes)
 
 ## Getting started
 
@@ -54,7 +54,7 @@ Anonymous        Denied by Goverun · Request
 
 ## Deploy your app
 
-You can deploy an HTTP app in any language. With [Goverun running locally](#getting-started), use a coding agent that supports Agent Skills or [connect your app manually](#connect-manually).
+You can deploy an HTTP app in any language. Start [Goverun locally](#getting-started) before connecting your project.
 
 Install the [Goverun skill](./skills/goverun/SKILL.md) bundled with the CLI. Choose Claude Code, Cursor, Codex, OpenCode, or [another supported agent](https://github.com/vercel-labs/skills/blob/main/docs/agents.md) when prompted.
 
@@ -68,7 +68,7 @@ Open your app’s directory in a new agent session and send this prompt.
 Use the Goverun skill to connect my existing app.
 ```
 
-Your agent adapts your app, deploys a temporary copy, and tests a route before and after sign-in. For PostgreSQL apps, it also checks that the database transaction uses the signed-in user’s identity.
+Your agent adapts your app and deploys a temporary copy. It checks that Goverun blocks anonymous requests and that a signed-in user can open the same page. For PostgreSQL apps, it also checks that the database transaction runs under that user’s identity.
 
 Review the code and access rules. Once the checks pass, deploy from **your app’s directory**.
 
@@ -79,31 +79,25 @@ goverun ps
 
 Use the app ID from `goverun ps` to sign in. For an app called `expenses`, run `goverun login expenses`.
 
-### Connect manually
+## How it works
 
-1. Start your HTTP server on `0.0.0.0:8080` from a Dockerfile. It must start before connecting to PostgreSQL. Exclude secrets with `.dockerignore`.
-2. Accept traffic only through Goverun. Read the verified user ID from `X-Goverun-User` and the email from `X-Goverun-Email`.
-3. If your app uses PostgreSQL, [connect your ORM](#connect-your-orm) before deploying.
+Goverun sits between your users and the apps you deploy. Your app handles business logic. Goverun Core checks who can use the app and what they can do. PostgreSQL enforces access to the data.
 
-From your app directory, test sign-in and a request to `/`. Deploy if the check passes.
+![Goverun connects internal apps and AI agents to databases, files, tools, and integrations.](./assets/goverun.svg)
 
-```sh
-goverun check --trial && goverun deploy
-```
+1. **Deployment.** Goverun runs each app in its own container. On Kubernetes, the operator deploys an approved image in the tenant’s namespace. Users share the app’s pods. Network policies limit which services those pods can reach.
+2. **Identity.** Core authenticates each request and checks the caller’s roles. If the caller has access, Core forwards their identity and a short-lived ticket to the app. Revoking access blocks the next request.
+3. **Data access.** Your app binds the ticket to each transaction through a local SQL connector. PostgreSQL enforces row and column permissions on governed tables, even when a query omits a filter. The next transaction needs its own ticket binding, even on a reused connection.
+4. **Delegation.** Core checks permissions for files, tools, and workflows. When an agent acts on a user’s behalf, both the user and every agent in the chain must have permission. Delegation can only narrow access.
+5. **Audit.** A trace ID links requests to access decisions and committed changes. PostgreSQL writes the audit entry in the same transaction as the tracked change. If the transaction rolls back, so does the entry.
+
+The [governance model](./GOVERNANCE-MODEL.md) explains how to protect individual reads, restrict transfers, and [handle data once it reaches your app](./GOVERNANCE-MODEL.md#trust-boundaries).
 
 ### Connect your ORM
 
-Keep your models. Run your migrations against a development PostgreSQL database. If it runs as a Compose service named `db`, inspect the schema from your app directory.
+Keep your models and migrations. Goverun reads the schema from your development database. `governance.json` defines which rows and columns each user can read or change. The first deployment creates empty tables. [Import existing data](./deploy/onprem/README.md#transfer-existing-rows) separately.
 
-```sh
-goverun inspect --compose db --link
-```
-
-[Review the access rules](./cli/README.md#use-your-own-app) in `governance.json`. For the `expenses` table, use `user` scope with `employee_id` as the owner. Allow reads on `title` and inserts on `employee_id` and `title`.
-
-The first deployment creates empty tables. [Import existing data](./deploy/onprem/README.md#transfer-existing-rows) separately.
-
-Use `DATABASE_URL` for the connection and `GOVERUN_APP` for the schema. Bind the request ticket once at the start of each `READ COMMITTED` transaction, as in this [SQLAlchemy app](./examples/orm-expenses/app.py).
+In the [SQLAlchemy example](./examples/orm-expenses/app.py), each expense belongs to an employee. The app binds the request ticket once, before the first query.
 
 ```python
 ticket = self.headers["X-Goverun-Ticket"]
@@ -112,9 +106,7 @@ with Session(engine) as db, db.begin():
     titles = db.scalars(select(Expense.title)).all()
 ```
 
-Léa and Paul can run this query on the same pooled connection. Each sees only their own expenses. PostgreSQL enforces the rule even without a `WHERE` clause.
-
-After deploying `expenses`, check which column PostgreSQL uses to enforce row access.
+There’s no `WHERE` clause. Léa and Paul can run the same query on the same pooled connection and each see only their own expenses. Check the policy on the deployed table.
 
 ```sh
 goverun describe expenses
@@ -125,7 +117,7 @@ TABLE     SCOPE     OWNER KEY    ROW SECURITY
 expenses  Own rows  employee_id  Enforced
 ```
 
-[Supported schemas](./skills/goverun/references/postgresql.md#preserve-the-existing-schema) · [App integration contract](./GOVERNANCE-MODEL.md#app-integration-contract)
+[ORM setup](./cli/README.md#use-your-own-app) · [Supported schemas](./skills/goverun/references/postgresql.md#preserve-the-existing-schema) · [App integration contract](./GOVERNANCE-MODEL.md#app-integration-contract)
 
 ## Permissions and audit logs
 
@@ -154,14 +146,6 @@ When Paul refreshes the page, Goverun blocks his request. Check the audit log fo
 goverun audit expenses --denied
 ```
 
-## How it works
-
-![Goverun checks requests from internal apps and AI agents before they reach databases, files, tools, and integrations.](./assets/goverun.svg)
-
-A finance agent can approve expenses on behalf of Sarah, a manager. When Paul asks the same agent to approve an expense, Goverun denies the request because Paul lacks approval rights. Goverun checks the permissions of the user and [every agent in the chain](./deploy/onprem/README.md#agents-and-background-work).
-
-The [governance model](./GOVERNANCE-MODEL.md) explains what Goverun enforces and where your app takes over.
-
 ## Examples
 
 Run `goverun init tasks` to create and deploy a Next.js task list. Open it with `goverun login tasks`.
@@ -176,9 +160,23 @@ Run `goverun init tasks` to create and deploy a Next.js task list. Open it with 
 
 ## Self-hosting
 
-Docker Compose runs apps on an internal network. [Stop Goverun](./cli/README.md#stop-or-reset-a-local-installation) with `goverun down` and restart it with `goverun up`. Both commands keep your data.
+### Docker Compose
 
-For shared installations, [deploy on Kubernetes](./deploy/onprem/README.md) and manage access with the same CLI.
+Run `goverun up` for local development. Stop with `goverun down` and restart with `goverun up`. Both commands keep your data.
+
+### Kubernetes
+
+The CLI includes the [official Helm charts](./deploy/onprem/README.md#helm-charts) for Core, apps, and replicated PostgreSQL. Your platform team [installs Goverun once per tenant](./deploy/onprem/README.md#install-a-tenant). Developers [deploy approved images](./deploy/onprem/README.md#deploy-an-app) with their company account.
+
+Use your organization’s Core URL to sign in and list your apps.
+
+```sh
+export GOVERUN_SERVER=https://core.example.com
+goverun login
+goverun ps
+```
+
+Run `unset GOVERUN_SERVER` to return to your local installation.
 
 [CLI reference](./cli/README.md) · [Sign-in options](./cli/README.md#sign-in-options) · [Identity providers](./deploy/onprem/README.md#connect-your-identity-provider)
 

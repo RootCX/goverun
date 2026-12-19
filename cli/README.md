@@ -105,7 +105,7 @@ Use the Goverun skill to connect my existing app.
 
 Review the changes and run `goverun deploy`. The CLI starts the local server. You’ll need Bash, OpenSSL and free ports 9100 and 9101. The skill checks a fresh deployment in a temporary Docker project and removes it after the test.
 
-For manual integration, `goverun check` tests startup. Run `goverun check --trial` from the app root to check the saved development link, deploy a temporary copy and verify access before and after sign-in. For ORM apps choose a read-only route that queries PostgreSQL, for example `--probe /account`. The trial checks committed SQL bindings and, for automatic profiles, that two requests use the same profile. Keep Docker and your development database running. The trial covers the first local deployment without sample rows. Manual identity links, upgrades and company approvals require separate checks.
+`goverun check` tests startup. Run `goverun check --trial` from the app root to check the saved development link, deploy a temporary copy and verify access before and after sign-in. For ORM apps choose a read-only route that queries PostgreSQL, for example `--probe /account`. The trial checks committed SQL bindings and, for automatic profiles, that two requests use the same profile. Keep Docker and your development database running. The trial covers the first local deployment without sample rows. Manual identity links, upgrades and company approvals require separate checks.
 
 - `goverun init tasks` creates a Next.js task list. Run `goverun login tasks` to open it.
 - `goverun deploy` deploys an existing app. Run it from a directory with a Dockerfile for an HTTP server listening on `0.0.0.0:8080`.

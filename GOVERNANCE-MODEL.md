@@ -83,7 +83,7 @@ Run `goverun audit --server "$SERVER" --app "$APP" --trace "$TRACE"` with audit 
 - **Application code.** Users share the app process. PostgreSQL enforces the identity on the ticket it receives. A process handling concurrent requests can mix up their live tickets or redistribute data it has already received. Keep tickets in request-local state and use protected reads for records the app should never receive.
 - **Network access.** Network policies restrict pod connections. A named transfer records its approved fields. Browser traffic, separately authorized integrations and a recipient’s subsequent use of data require their own controls.
 - **Audit coverage.** Ordinary ORM queries leave request and binding evidence. They do not produce a list of every row read. Use protected reads for that requirement. A failed statement inside an app transaction may appear only as a request failure.
-- **Operations.** Tenant administrators, the identity provider, database operators and cluster controls are trusted. Code running inside Core inherits that trust. Keep third-party apps and agents in isolated workloads. Local Compose uses synthetic users and skips independent review.
+- **Operations.** Tenant administrators, the identity provider, database operators and cluster controls are trusted. Code running inside Core inherits that trust. Keep third-party apps and agents in isolated workloads. Local Compose uses native accounts and skips independent deployment review.
 - **External services.** Databases and services outside Goverun need their own access controls and audit logs.
 
 [Deploy your app](./README.md#deploy-your-app) · [Connect your ORM](./README.md#connect-your-orm) · [Install a tenant](./deploy/onprem/README.md#install-a-tenant)
