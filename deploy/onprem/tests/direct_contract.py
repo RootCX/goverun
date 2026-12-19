@@ -1,10 +1,13 @@
 """Offline operator contract. These checks do not contact Kubernetes."""
+import base64
 import json
 from pathlib import Path
 import runpy
 import subprocess
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ONPREM = Path(__file__).resolve().parents[1]
 read_policy = runpy.run_path(ONPREM.parents[1] / "crates/rootcx-cli/assets/onprem.py")["direct_policy"]
@@ -16,6 +19,22 @@ def chart(name, enabled):
     if enabled:
         values += ",directApi=true"
     return subprocess.check_output(["helm", "template", "qa", str(ONPREM / name), "--set", values], text=True)
+
+
+class BootstrapCertificates(unittest.TestCase):
+    def test_postgres_and_core_use_compatible_certificates(self):
+        assets = ONPREM.parents[1] / "crates/rootcx-cli/assets"
+        with patch.object(sys, "path", [str(assets), *sys.path]):
+            bootstrap = runpy.run_path(ONPREM / "bootstrap.py")
+        with tempfile.TemporaryDirectory() as folder:
+            ca = bootstrap["authority"](Path(folder) / "workloads", "tenant")
+            issued = bootstrap["issue"](ca, "postgres", "postgres.tenant.svc", "serverAuth", False)
+            for name in ("ca.crt", "tls.crt"):
+                info = subprocess.check_output(
+                    ["openssl", "x509", "-noout", "-text"], input=base64.b64decode(issued[name])
+                )
+                self.assertIn(b"ecdsa-with-SHA256", info)
+                self.assertIn(b"prime256v1", info)
 
 
 class OperatorPolicy(unittest.TestCase):

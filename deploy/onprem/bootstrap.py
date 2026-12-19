@@ -17,10 +17,14 @@ def openssl(*args):
     subprocess.run(["openssl", *args], check=True, stdout=subprocess.DEVNULL)
 
 
+# Keep the certificate format independent of the platform's OpenSSL defaults.
+EC_KEY = ("-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-pkeyopt", "ec_param_enc:named_curve")
+
+
 def authority(path, namespace):
     if not path.exists():
         path.mkdir(mode=0o700)
-        openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+        openssl("req", "-x509", "-sha256", *EC_KEY,
                 "-nodes", "-days", "3650", "-subj", "/CN=" + namespace + "-" + path.name,
                 "-addext", "basicConstraints=critical,CA:TRUE,pathlen:0",
                 "-addext", "keyUsage=critical,keyCertSign,cRLSign",
@@ -34,11 +38,11 @@ def authority(path, namespace):
 def issue(ca, cn, host, usage, pkcs12):
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp)
-        openssl("req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+        openssl("req", "-new", "-sha256", *EC_KEY,
                 "-nodes", "-subj", "/CN="+cn, "-keyout", path/"key", "-out", path/"csr")
         (path/"ext").write_text("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n"
                                 f"extendedKeyUsage={usage}\nsubjectAltName=DNS:{host}\n")
-        openssl("x509", "-req", "-in", path/"csr", "-CA", ca/"ca.crt", "-CAkey", ca/"ca.key",
+        openssl("x509", "-req", "-sha256", "-in", path/"csr", "-CA", ca/"ca.crt", "-CAkey", ca/"ca.key",
                 "-set_serial", "0x"+secrets.token_hex(16), "-days", "90", "-extfile", path/"ext",
                 "-out", path/"crt")
         result = {"ca.crt": (ca/"ca.crt").read_bytes()}
