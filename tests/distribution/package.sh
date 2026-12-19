@@ -24,6 +24,10 @@ trap cleanup EXIT
 cd "$state"
 npm install --global --prefix "$state/bin" --ignore-scripts --offline "$archive"
 goverun --version
+for file in Dockerfile .dockerignore server.mjs; do
+  cmp "$repo/examples/hello/$file" "$state/bin/lib/node_modules/goverun/templates/hello/$file"
+done
+test -s "$state/bin/lib/node_modules/goverun/skills/goverun/SKILL.md"
 goverun operator bootstrap --help >/dev/null
 goverun operator recover --help >/dev/null
 goverun operator --help >/dev/null

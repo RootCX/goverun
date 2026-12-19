@@ -91,13 +91,17 @@ For a forgotten password, run `goverun recover` with your recovery code and auth
 
 ## Use your own app
 
-Install the [skill](https://github.com/RootCX/goverun/tree/main/skills/goverun) from the same package as your global CLI. Open your project in a new Codex session after installation.
+Install the [Goverun skill](https://github.com/RootCX/goverun/tree/main/skills/goverun) bundled with the CLI. Choose Claude Code, Cursor, Codex, OpenCode, or [another supported agent](https://github.com/vercel-labs/skills/blob/main/docs/agents.md) when prompted.
 
 ```sh
-npx skills add "$(npm root -g)/goverun" --skill goverun -g -a codex
+npx skills add "$(npm root -g)/goverun" -g
 ```
 
-> $goverun connect my existing app to Goverun
+Open your app’s directory in a new agent session and send this prompt.
+
+```text
+Use the Goverun skill to connect my existing app.
+```
 
 Review the changes and run `goverun deploy`. The CLI starts the local server. You’ll need Bash, OpenSSL and free ports 9100 and 9101. The skill checks a fresh deployment in a temporary Docker project and removes it after the test.
 

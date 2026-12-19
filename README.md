@@ -12,25 +12,23 @@ Enforce access policies across applications, data, and tools. Manage identities,
 
 ## Getting started
 
-To run Goverun locally, you’ll need Git, Node.js 22+, Bash, OpenSSL, and Docker with Compose 2.33.1+. Ports `9100` and `9101` must be free.
+To run Goverun locally, you’ll need Node.js 22.20+, Bash, OpenSSL, and Docker with Compose 2.33.1+. Ports `9100` and `9101` must be free.
 
 ```sh
-git clone --depth 1 https://github.com/RootCX/goverun.git
-cd goverun
-npm install -g ./cli
+npm install -g goverun@0.3.0
 goverun up
 ```
 
-On first run, `goverun up` builds the server and asks for your organization name and administrator email. Create a passkey in your browser to sign in. Keep the `goverun` directory because the CLI runs from it.
+On first run, enter your organization name and administrator email. Create a passkey in your browser to sign in.
 
 Try [Hello World](#hello-world) or [connect an existing app](#deploy-your-app).
 
 ### Hello World
 
-This [Node.js app](./examples/hello/server.mjs) has no sign-in code. Deploy it, then try to open it anonymously.
+The CLI includes a [Node.js app](./examples/hello/server.mjs) with no sign-in code. Deploy it, then try to open it anonymously.
 
 ```sh
-goverun deploy examples/hello
+goverun deploy "$(npm root -g)/goverun/templates/hello"
 curl -i http://hello.localhost:9101/
 ```
 
@@ -56,21 +54,21 @@ Anonymous        Denied by Goverun · Request
 
 ## Deploy your app
 
-You can deploy an HTTP app in any language. With [Goverun running locally](#getting-started), use Codex or [connect your app manually](#connect-manually).
+You can deploy an HTTP app in any language. With [Goverun running locally](#getting-started), use a coding agent that supports Agent Skills or [connect your app manually](#connect-manually).
 
-Install the [Goverun skill](./skills/goverun/SKILL.md) from the **Goverun directory**.
+Install the [Goverun skill](./skills/goverun/SKILL.md) bundled with the CLI. Choose Claude Code, Cursor, Codex, OpenCode, or [another supported agent](https://github.com/vercel-labs/skills/blob/main/docs/agents.md) when prompted.
 
 ```sh
-npx skills add ./skills/goverun -g -a codex
+npx skills add "$(npm root -g)/goverun" -g
 ```
 
-Open a new Codex session in **your app’s directory** and send this prompt.
+Open your app’s directory in a new agent session and send this prompt.
 
 ```text
-$goverun connect my existing app to Goverun
+Use the Goverun skill to connect my existing app.
 ```
 
-Codex adapts your app, deploys a temporary copy, and tests a route before and after sign-in. For PostgreSQL apps, it also checks that the database transaction uses the signed-in user’s identity.
+Your agent adapts your app, deploys a temporary copy, and tests a route before and after sign-in. For PostgreSQL apps, it also checks that the database transaction uses the signed-in user’s identity.
 
 Review the code and access rules. Once the checks pass, deploy from **your app’s directory**.
 

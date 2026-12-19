@@ -42,6 +42,7 @@ try {
   copy('goverun',join(dist,'runtime/goverun'))
   for (const file of ['operator.ts','web.ts'])
     save('runtime/docker/'+file, read('docker/'+file).replaceAll('./goverun ', 'goverun '))
+  copyFiles('examples/hello', join(dist,'templates/hello'), ['Dockerfile', '.dockerignore', 'server.mjs'])
   const shared = ['Dockerfile', '.dockerignore', 'package.json', 'package-lock.json',
     'next.config.mjs', 'tsconfig.json', 'postcss.config.mjs', 'app/database.ts']
   copyFiles('next', join(dist,'templates/next'), [

@@ -552,13 +552,15 @@ test('the quickstart and all three source charts match the CLI release', () => {
   const read = path => readFileSync(new URL('../../' + path, import.meta.url), 'utf8')
   const { version } = JSON.parse(read('cli/package.json'))
   const quickstart = read('README.md')
-  const fromSource = quickstart.includes('npm install -g ./cli\ngoverun up')
-  assert.ok(fromSource || quickstart.includes('npx goverun@' + version + ' up'))
+  const install = version.includes('-dev.') ? './cli' : 'goverun@' + version
+  assert.ok(quickstart.includes('npm install -g ' + install + '\ngoverun up'))
   for (const [, pin] of quickstart.matchAll(/\bgoverun@([\w.-]+)/g)) {
     assert.equal(pin, version)
     assert.ok(!pin.includes('-dev.'))
   }
-  assert.ok(quickstart.includes('goverun deploy examples/hello'))
+  assert.ok(quickstart.includes('goverun deploy "$(npm root -g)/goverun/templates/hello"'))
+  const installSkill = 'npx skills add "$(npm root -g)/goverun" -g'
+  for (const doc of [quickstart, read('cli/README.md')]) assert.ok(doc.split('\n').includes(installSkill))
   assert.ok(read('examples/hello/Dockerfile').includes('COPY server.mjs'))
   assert.ok(read('examples/hello/server.mjs').includes('x-goverun-email'))
   for (const [dir, name] of [['chart', 'goverun'], ['workload', 'goverun-workload'], ['database', 'goverun-database']]) {
