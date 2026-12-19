@@ -552,10 +552,15 @@ test('the quickstart and all three source charts match the CLI release', () => {
   const read = path => readFileSync(new URL('../../' + path, import.meta.url), 'utf8')
   const { version } = JSON.parse(read('cli/package.json'))
   const quickstart = read('README.md')
-  if (version.includes('-dev.')) {
-    assert.ok(quickstart.includes('goverun up'))
-    assert.doesNotMatch(quickstart,/\b(?:npm|npx)\b[^\n]*\bgoverun@\d+\.\d+\.\d+-dev\./)
-  } else assert.ok(quickstart.includes('npx goverun@' + version + ' up'))
+  const fromSource = quickstart.includes('npm install -g ./cli\ngoverun up')
+  assert.ok(fromSource || quickstart.includes('npx goverun@' + version + ' up'))
+  for (const [, pin] of quickstart.matchAll(/\bgoverun@([\w.-]+)/g)) {
+    assert.equal(pin, version)
+    assert.ok(!pin.includes('-dev.'))
+  }
+  assert.ok(quickstart.includes('goverun deploy examples/hello'))
+  assert.ok(read('examples/hello/Dockerfile').includes('COPY server.mjs'))
+  assert.ok(read('examples/hello/server.mjs').includes('x-goverun-email'))
   for (const [dir, name] of [['chart', 'goverun'], ['workload', 'goverun-workload'], ['database', 'goverun-database']]) {
     const lines = read('deploy/onprem/' + dir + '/Chart.yaml').split('\n')
     assert.ok(lines.includes('name: ' + name), dir)
