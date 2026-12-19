@@ -10,8 +10,8 @@ pub(crate) async fn launch(
 ) -> Result<Json<Value>, ApiError> {
     let code = secure_tokens::generate();
     let issued: Option<bool> = sqlx::query_scalar(
-        "WITH opened AS (INSERT INTO pooled.web_sessions(digest, installation, subject, redeem_by, expires)
-         SELECT $1,w.installation,$2,now()+interval '90 seconds',to_timestamp($3)
+        "WITH opened AS (INSERT INTO pooled.web_sessions(digest, installation, subject, redeem_by, expires, session_id)
+         SELECT $1,w.installation,$2,now()+interval '90 seconds',to_timestamp($3),$6
          FROM pooled.workloads w JOIN rootcx_system.app_installations i ON i.id=w.installation
          WHERE i.active AND i.app_id=$4 AND rootcx_system.has_permission($2,'app:'||i.app_id||':invoke')
          RETURNING installation)
@@ -20,7 +20,14 @@ pub(crate) async fn launch(
          WHERE i.app_id=$4 AND i.active AND a.trace=$5 AND a.finished_at IS NULL RETURNING access_allowed")
         .bind(secure_tokens::hash(&code).as_slice()).bind(caller.identity.user_id)
         .bind(caller.expires_at as f64).bind(&app).bind(crate::governance::audit::trace())
-        .fetch_optional(rt.pool()).await?;
+        .bind(caller.session_id)
+        .fetch_optional(rt.pool()).await.map_err(|error| {
+            if error.as_database_error().and_then(|db| db.constraint()) == Some("web_sessions_session_id_fkey") {
+                ApiError::Unauthorized("session revoked or expired".into())
+            } else {
+                ApiError::from(error)
+            }
+        })?;
     if issued != Some(true) {
         return Err(ApiError::Forbidden("web access denied".into()));
     }
@@ -156,9 +163,11 @@ impl Principal {
 
     pub async fn ticket(&self, pool: &PgPool, trace: Uuid) -> Result<String, StatusCode> {
         let raw = secure_tokens::generate();
-        sqlx::query(
+        let issued = sqlx::query(
             "WITH issued AS (INSERT INTO pooled.requests(digest,installation,subject,trace,expires)
-             VALUES($1,$2,$3,$4,least(clock_timestamp()+interval '30 seconds',to_timestamp($5))) RETURNING trace)
+             SELECT $1,$2,$3,$4,least(clock_timestamp()+interval '30 seconds',to_timestamp($5))
+             FROM pooled.web_sessions WHERE digest=$6 AND installation=$2 AND subject=$3
+               AND redeem_by IS NULL AND expires>clock_timestamp() FOR SHARE RETURNING trace)
              INSERT INTO pooled.web_tickets(trace,session_digest) SELECT trace,$6 FROM issued",
         )
         .bind(secure_tokens::hash(&raw).as_slice())
@@ -169,7 +178,16 @@ impl Principal {
         .bind(self.digest.as_slice())
         .execute(pool)
         .await
-        .map_err(unavailable)?;
+        .map_err(|error| {
+            if error.as_database_error().and_then(|e| e.code()).as_deref() == Some("42501") {
+                StatusCode::FORBIDDEN
+            } else {
+                unavailable(error)
+            }
+        })?;
+        if issued.rows_affected() != 1 {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
         Ok(raw)
     }
 }

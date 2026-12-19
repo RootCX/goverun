@@ -12,5 +12,11 @@ for (const [table, policy] of Object.entries(config.tables)) {
   // Prisma materializes this business timestamp even when @default(now()) is present.
   if (table === "requests") { policy.select.push("requested"); policy.insert.push("requested") }
   if (!receipt) policy.update = ["status"]
+  if (table === "tickets") {
+    const fields = ["stage","created_at","updated_at"]
+    policy.select.push(...fields)
+    policy.insert.push(...fields)
+    policy.update.push("stage","updated_at")
+  }
 }
 fs.writeFileSync(file, JSON.stringify(config,null,2))

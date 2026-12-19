@@ -10,6 +10,8 @@ listen_port = 6432
 listen_addr = *
 unix_socket_dir =
 auth_type = trust
+# Keep server float formatting. Never ignore the options packet as a whole.
+ignore_startup_parameters = extra_float_digits
 auth_file = /tmp/users
 pool_mode = transaction
 server_reset_query_always = 1

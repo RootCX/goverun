@@ -226,6 +226,9 @@ pub(crate) async fn decide(
         finished_at=CASE WHEN NOT $5 THEN clock_timestamp() END,
         expires_at=least(expires_at,to_timestamp($6))
         WHERE app_id=$1 AND id=$2 AND actor<>$3 AND plan=$4 AND state='pending' AND contract IS NOT NULL
+        AND (NOT $5 OR NOT jsonb_path_exists(contract,'$.tables.*.provision')
+             OR rootcx_system.has_permission($3,'admin:workloads.identities')
+             OR rootcx_system.has_permission($3,'admin:workloads.identities:'||app_id))
         AND reviewer IS NULL AND expires_at>clock_timestamp() RETURNING state")
         .bind(app).bind(id).bind(reviewer).bind(input.plan).bind(input.approve).bind(identity.expires_at as f64)
         .fetch_optional(&mut *tx).await?.ok_or_else(||ApiError::Conflict("expected an unexpired matching plan and independent reviewer".into()))?;

@@ -74,7 +74,9 @@ function seed() {
     input+=`INSERT INTO rootcx_system.users(id,email) VALUES('${u.id}','${u.id}@orm.test');
             INSERT INTO rootcx_system.rbac_assignments(user_id,role) VALUES('${u.id}','${role(u.group)}');`
     for (const [app,table] of Object.entries(tables)) {
-      input+=`INSERT INTO ${app}.${table}(owner_id,reference,tenant) VALUES('${u.id}','${u.id}','private');`
+      const extra = app === "support"
+        ? [",stage,created_at,updated_at", ",'NEW',now(),now()"] : ["",""]
+      input+=`INSERT INTO ${app}.${table}(owner_id,reference,tenant${extra[0]}) VALUES('${u.id}','${u.id}','private'${extra[1]});`
       input+=session(u,app)
     }
   }
@@ -231,6 +233,28 @@ async function run(){
     assert.ok(reused.size<=8 && Math.max(...subjects)>1)
     console.log(app,"distinct subjects per PostgreSQL backend",subjects.join(","))
   }
+  const editor = people[0]
+  const advance = await request("support",editor,"advance")
+  assert.equal(advance.status,200)
+  assert.equal(advance.data.changed,1)
+  expectedWrites.add(advance.trace)
+  assert.equal(sql(`SELECT count(*) FROM rootcx_system.audit_log
+    WHERE table_schema='support' AND table_name='tickets' AND operation='UPDATE'
+    AND trigger_ref='${advance.trace}' AND new_record->>'stage'='ASSIGNED'
+    AND (new_record->>'created_at')::timestamptz='2001-01-01 00:00:00Z'
+    AND (new_record->>'updated_at')::timestamptz='2001-01-02 00:00:00Z'
+    AND changed_at>now()-interval '1 hour'`),"1")
+  assert.equal(sql(`SELECT count(*) FROM rootcx_system.audit_log
+    WHERE table_schema='support' AND table_name='tickets' AND operation='INSERT'
+    AND new_record->>'stage'='NEW' AND (new_record->>'created_at')::timestamptz='2001-01-01 00:00:00Z'
+    AND changed_at>now()-interval '1 hour'`),"50")
+  sql(`DO $$ BEGIN
+    UPDATE support.tickets SET stage='UNKNOWN' WHERE id=(SELECT min(id) FROM support.tickets);
+    RAISE EXCEPTION 'missing check';
+    EXCEPTION WHEN check_violation THEN NULL;
+  END $$;`)
+  assert.equal(sql("SELECT has_column_privilege('pool_support','support.tickets','created_at','UPDATE')"),"f")
+  console.log("Hibernate status constraint, immutable creation time and independent audit clock verified")
   await checkClaims()
   await reconcile()
 }

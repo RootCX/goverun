@@ -2,10 +2,18 @@ import { styleText } from 'node:util'
 
 // Escape terminal control characters even when a value comes from Core.
 export const safe = value => String(value ?? '—').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,'')
-const paint = (style,value) => process.stdout.isTTY && !('NO_COLOR' in process.env) && process.env.TERM !== 'dumb'
-  ? styleText(style,safe(value)) : safe(value)
+const paint = (style,value,stream=process.stdout) => stream.isTTY && !('NO_COLOR' in process.env) && process.env.TERM !== 'dumb'
+  ? styleText(style,safe(value),{stream}) : safe(value)
 const dim = s => paint('dim',s)
 const bold = s => paint('bold',s)
+
+export function inputPrompt(label,secret) {
+  const marker = paint('cyan','?',process.stderr)
+  const field = paint('bold',label,process.stderr)
+  const hint = secret ? paint('dim',' [hidden]',process.stderr) : ''
+  return marker+' '+field+hint+': '
+}
+
 const columns = () => process.stdout.columns || 100
 const clock = value => {
   const d = new Date(value)
@@ -93,21 +101,21 @@ function grants(user) {
   return ops.length ? ops.map(title).join(', ') : 'Open app'
 }
 
-export function accessList({app,users,needsLink,truncated},who,target) {
+export function accessList({app,users,needsLink,autoProvision,truncated},who,target) {
   const remote = target !== undefined
   console.log(bold(app)+'  '+dim(remote ? 'Company accounts' : 'Local test accounts'))
   if (truncated) console.log('Showing the first 1000 accounts. Use --user with an email or UUID.')
   if (remote && !users.length) return console.log('No matching app grants or customer links.')
   if (!users.length) return console.log('No local roles for this app.')
   const header = ['USER',remote ? 'OPEN APP' : 'ACCESS','DATA GRANTS']
-  if (needsLink) header.push('CUSTOMER')
+  if (needsLink) header.push(autoProvision ? 'PROFILE' : 'CUSTOMER')
   table(header,users.map(u => {
     const row = [u.user,u.pending ? 'Pending' : u.invoke ? 'Enabled' : 'Disabled',grants(u)]
-    if (needsLink) row.push(u.linked ? 'Linked' : 'Missing')
+    if (needsLink) row.push(u.linked ? 'Linked' : u.held ? 'Suspended' : autoProvision ? 'Pending' : 'Missing')
     return row
   }))
-  if (needsLink && users.some(u => u.invoke && !u.linked))
-    console.log('\nA customer link is required for customer rows.')
+  if (needsLink && users.some(u => u.invoke && !u.linked && !u.held))
+    console.log(autoProvision ? '\nGoverun creates private profiles on first authorized use.' : '\nA customer link is required for customer rows.')
   if (!who) {
     const example = remote && !/^[a-zA-Z0-9._+@-]+$/.test(users[0].user) ? 'EMAIL' : users[0].user
     return hint('goverun access '+app+' --user '+example+(target ?? ''))

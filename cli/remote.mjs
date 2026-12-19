@@ -98,6 +98,8 @@ export function batch(file) {
 function adoption(file, tables) {
   const {bytes, summary} = batch(file)
   const table = tables?.[summary.table]
+  if (table?.scope === 'mapped' && Object.values(tables).some(t => t.provision))
+    throw new Error('Automatic profiles cannot import mapped rows. Use manual identity links for existing data.')
   if (table?.scope === 'shared' || (table?.scope === 'mapped' && table.owner === 'id')) return summary
   if (!table?.insert?.length || !['user','mapped'].includes(table.scope ?? 'user'))
     throw new Error('Adopt only insertable user or mapped rows, a shared catalog or a mapped identity table owned by id.')

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { createHmac, randomBytes } from 'node:crypto'
 import { request } from 'node:http'
 import { existsSync, statSync, readFileSync } from 'node:fs'
@@ -23,14 +23,16 @@ function code(seed,offset=0) {
 }
 function enroll(email) {
   const seed=randomBytes(20).toString('hex')
-  return {email,password:randomBytes(24).toString('base64url'),seed,code:code(seed)}
+  return {email,password:randomBytes(4).toString('hex'),seed,code:code(seed)}
 }
 const email='member@example.org', admin='admin@example.org'
 const initial={...enroll(admin),organization:'CI'}
 const setup=JSON.parse(cli('up --stdin',initial).split('\n').at(-1))
 assert.ok(setup.recovery && !existsSync(home+'/.goverun/bootstrap.key'))
 assert.equal(statSync(setup.session).mode&0o777,0o600)
-assert.equal(JSON.parse(cli('whoami --json')).email,admin)
+const session=JSON.parse(cli('whoami --json'))
+assert.equal(session.email,admin)
+assert.equal(session.canDeployLocally,true)
 assert.equal(JSON.parse(cli('users --json')).users.length,1)
 cli('login portal member',null,{},true)
 cli('setup --stdin',{...initial,token:randomBytes(32).toString('base64url')},{},true)
@@ -40,6 +42,8 @@ staff('activate --stdin',{...enroll(email),token:cancelled},true)
 const token=JSON.parse(cli('users invite '+email+' --json')).invitation
 assert.ok(token)
 const account={...enroll(email),token}
+assert.match(staff('activate --stdin',{...account,password:account.password.slice(1)},true),/HTTP 400/)
+assert.match(staff('activate --stdin',{...account,code:'invalid'},true),/HTTP 401/)
 const activation=JSON.parse(staff('activate --stdin',account))
 assert.ok(activation.recovery)
 staff('activate --stdin',account,true)
@@ -51,7 +55,18 @@ staff('login --stdin',{...login,code:'invalid'},true)
 staff('login --stdin',login)
 staff('login --stdin',login,true)
 assert.equal(JSON.parse(staff('whoami --json')).email,email)
+assert.equal(JSON.parse(staff('whoami --json')).canDeployLocally,false)
 console.log('PASS administrator, invitation, activation, mandatory MFA, replay and admin boundary')
+if (process.env.GOVERUN_TEST_NO_WEB==='1') {
+  cli('users disable '+email)
+  staff('whoami',null,true)
+  cli('users enable '+email)
+  staff('whoami',null,true)
+  cli('logout')
+  cli('whoami',null,{},true)
+  console.log('PASS disable, reactivation without restoring sessions and logout without a web domain')
+  process.exit(0)
+}
 cli('deploy portal')
 cli('ps')
 cli('describe portal')
@@ -82,6 +97,16 @@ assert.equal(opened.status,204)
 assert.ok(opened.cookie)
 assert.notEqual((await visit()).status,204)
 assert.equal(JSON.parse((await visit(opened.cookie)).body).email,email)
+// A native web session must not outlive the session that issued it.
+const counts=execFileSync('docker',['exec','-i',project+'-postgres-1','sh','-ec',
+  'PGPASSWORD="$POSTGRES_PASSWORD" exec psql -h postgres -XqAt -U goverun -d goverun -v ON_ERROR_STOP=1'],{
+  encoding:'utf8',input:`BEGIN;
+    SELECT count(*) FROM pooled.web_sessions;
+    DELETE FROM rootcx_system.sessions WHERE user_id=(SELECT id FROM rootcx_system.users WHERE email='member@example.org');
+    SELECT count(*) FROM pooled.web_sessions;
+    ROLLBACK;`
+})
+assert.equal(counts.trim(),'1\n0')
 cli('access portal editor '+email)
 cli('access portal none '+email)
 assert.ok([401,403].includes((await visit(opened.cookie)).status))
@@ -199,3 +224,11 @@ staff('login --stdin',{email,password:finalIdentity.password,code:code(finalIden
 const failures=JSON.parse(cli('users audit --json')).filter(e=>e.account===email && e.action==='login' && !e.allowed)
 assert.ok(failures.length>=5)
 console.log('PASS five failed logins block valid credentials and leave evidence')
+
+cli('down')
+assert.ok(existsSync(home+'/.goverun/accounts.json'))
+cli('down --volumes --yes')
+for (const name of ['accounts.json','networks.json','start.log','portal','probe'])
+  assert.ok(!existsSync(home+'/.goverun/'+name))
+assert.ok(existsSync('portal/server.mjs') && existsSync('probe/server.py'))
+console.log('PASS reset after down removes deployed apps and keeps source code')

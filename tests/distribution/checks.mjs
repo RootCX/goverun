@@ -3,12 +3,26 @@ import { strict as assert } from 'node:assert'
 import { execFile, execFileSync, spawnSync } from 'node:child_process'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
-import { chmodSync, copyFileSync, mkdirSync, readdirSync, statSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, statSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { createHash } from 'node:crypto'
 import { remote } from '../../cli/remote.mjs'
+import { appId, directoryId } from '../../cli/local.mjs'
+
+test('only inferred directory IDs are normalized', () => {
+  assert.equal(directoryId('/tmp/Job-Tracker'),'job_tracker')
+  assert.equal(directoryId('/tmp/valid_id'),'valid_id')
+  for (const name of ['9-app','core','PG_Demo','東京', 'x'.repeat(32)]) {
+    const id = directoryId('/tmp/'+name)
+    assert.equal(appId(id),id)
+    assert.equal(directoryId('/elsewhere/'+name),id)
+    assert.throws(()=>appId(name))
+  }
+  assert.notEqual(directoryId('App 1'),directoryId('App.1'))
+  assert.throws(()=>appId('Job-Tracker'))
+})
 
 const cli = fileURLToPath(new URL('../../cli/bin.mjs', import.meta.url))
 const image = 'sha256:' + 'a'.repeat(64)
@@ -135,8 +149,19 @@ const column = (name, type, required = true) => ({ name, type, required, default
 const columns = [column('employee_id','uuid'), column('id','uuid'), column('title','text')]
 
 function fixture(t) {
-  const dir = mkdtempSync(join(tmpdir(), 'goverun-inspect-'))
-  t.after(() => rmSync(dir, {recursive:true, force:true}))
+  const root = mkdtempSync(join(tmpdir(), 'goverun-inspect-'))
+  t.after(() => rmSync(root, {recursive:true, force:true}))
+  const dir = join(root,'app')
+  mkdirSync(dir)
+  // Keep the test launcher outside the app and away from any developer profile.
+  const source = fileURLToPath(new URL('../..',import.meta.url))
+  const fixtureCLI = join(root,'cli','bin.mjs')
+  mkdirSync(join(root,'cli','vendor'),{recursive:true})
+  copyFileSync(join(source,'cli/vendor/uqr.mjs'),join(root,'cli/vendor/uqr.mjs'))
+  for (const name of readdirSync(join(source,'cli'))) {
+    if (name.endsWith('.mjs') || name==='package.json') copyFileSync(join(source,'cli',name),join(root,'cli',name))
+  }
+  copyFileSync(join(source,'goverun'),join(root,'goverun'))
   const file = join(dir,'governance.json')
   const env = {
     GOVERUN_TEST_FIXTURES:'1', COMPOSE_PROJECT_NAME:'gvrtest',
@@ -154,13 +179,13 @@ if (process.argv.join().includes('secret') || !process.argv.includes('source=dev
     || !sql.includes('BEGIN READ ONLY;') || !sql.includes('pg_catalog')) process.exit(1)
 process.stdout.write(fs.readFileSync('catalog.json'))
 `, {mode:0o700})
-  const run = (...args) => spawnSync(process.execPath,[cli, ...args],{cwd:dir,env,encoding:'utf8'})
+  const run = (...args) => spawnSync(process.execPath,[fixtureCLI, ...args],{cwd:dir,env,encoding:'utf8'})
   const catalog = tables => writeFileSync(join(dir,'catalog.json'), JSON.stringify(tables))
   const policy = obj => writeFileSync(file, JSON.stringify(obj))
   const inspect = () => run('inspect','--app','claims','--schema','dev')
   const read = () => JSON.parse(readFileSync(file,'utf8'))
   writeFileSync(join(dir,'Dockerfile'),'FROM scratch\n')
-  return {dir,run,catalog,inspect,read,policy}
+  return {dir,run,catalog,inspect,read,policy,fixtureCLI}
 }
 
 test('inspection reads catalog facts locally and never overwrites an existing policy', t => {
@@ -224,6 +249,81 @@ test('legacy policies stay v1 until every v2 scope is explicit', t => {
   assert.match(f.inspect().stderr,/choose scope/)
   f.policy({...v1,tables:{expenses:{...v1.tables.expenses,scope:'user'}}})
   assert.match(f.inspect().stderr,/version to 2/)
+})
+
+test('inspection accepts only closed text lists and keeps private imports out of runtime grants', async () => {
+  const {snapshot} = await import('../../cli/schema.mjs')
+  const {validateSamples} = await import('../../cli/samples.mjs')
+  const field = (name,type,def=null) => ({name,type,required:true,default:def})
+  const id = field('id','bigint','identity')
+  const created = field('created_at','timestamp(6) without time zone')
+  const updated = field('updated_at','timestamp(6) with time zone')
+  const statuses = ['NEW','PENDING','IN REVIEW','CLOSED','EXPIRED']
+  const values = labels => labels.map(v => "'"+v+"'::character varying").join(', ')
+  const expr = labels => '((status)::text = ANY ((ARRAY['+values(labels)+'])::text[]))'
+  const check = {column:'status',identifier:'status',expression:expr(statuses)}
+  const people = {scope:'mapped',owner:'id',select:['name'],importOnly:['private_value','created_at']}
+  const requests = {scope:'mapped',owner:'user_id',select:['status','created_at','updated_at'],
+    insert:['user_id','status','created_at','updated_at'],update:['status','updated_at']}
+  const catalog = {
+    people:{columns:[created,id,field('name','text'),field('private_value','text')]},
+    requests:{columns:[created,id,field('status','character varying(20)'),updated,field('user_id','bigint')],checks:[check]}
+  }
+  const read = (tables={},checks=[check]) => snapshot({version:2,tables:{people,requests,...tables}},
+    {inspect:()=>structuredClone({...catalog,requests:{...catalog.requests,checks}})},false)
+  const contract = read()
+  assert.deepEqual(contract.tables.requests.columns[2].allowedValues,statuses)
+  assert.doesNotMatch(JSON.stringify(contract), /ANY|checks|expression/)
+  const row = {id:42,name:'Example',private_value:'!disabled',created_at:'2001-01-01T00:00:00'}
+  validateSamples({people:[row]},contract)
+  for (const bad of [{...row,private_value:null},{...row,other:'value'}])
+    assert.throws(()=>validateSamples({people:[bad]},contract),/required fields/)
+  for (const expression of [check.expression+' OR true', '(status IS NOT NULL)', expr([]),
+    expr(['NEW','NEW']),expr(['A'.repeat(64)]),expr(Array.from({length:129},(_,i)=>String(i)))])
+    assert.throws(()=>read({},[{...check,expression}]),/requires review/)
+  assert.throws(()=>read({},[check,check]),/requires review/)
+  for (const grant of [{select:['private_value']},{importOnly:['id']},{importOnly:['unknown']},
+    {importOnly:['private_value','private_value']},{insert:['private_value']},{update:['private_value']}])
+    assert.throws(()=>read({people:{...people,...grant}}),/importOnly|read-only/)
+  assert.throws(()=>read({requests:{...requests,importOnly:['status']}}),/importOnly/)
+  assert.throws(()=>read({requests:{...requests,update:['created_at']}}),/immutable/)
+  assert.throws(()=>read({requests:{...requests,insert:['user_id','status']}}),/Missing created_at/)
+})
+
+test('automatic profiles require one immutable identity and compatible sources for every required field', async () => {
+  const {snapshot} = await import('../../cli/schema.mjs')
+  const {validateSamples} = await import('../../cli/samples.mjs')
+  const id = {...column('id','bigint'),default:'identity'}
+  const people = {scope:'mapped',owner:'id',select:['Email','name','active'],importOnly:['hash','created_at'],
+    provision:{Email:'email',name:'displayName',active:'false',hash:'disabled',created_at:'now'}}
+  const orders = {scope:'mapped',owner:'buyer'}
+  const source = {columns:[id,column('Email','character varying(100)'),column('name','text'),
+    column('active','boolean'),column('hash','character varying'),column('created_at','timestamp(3) without time zone')]}
+  const owner = {columns:[id,column('buyer','bigint')],references:[{column:'buyer',table:'people'}]}
+  const read = (profile={}, related=owner, fields=source) => snapshot({version:2,tables:{people:{...people,...profile},orders}},
+    {inspect:()=>structuredClone({people:fields,orders:related})},false)
+  const contract = read()
+  assert.deepEqual(contract.tables.people.provision,people.provision)
+  for (const field of ['hash','active','name'])
+    assert.throws(()=>read({},owner,{...source,indexes:[{unique:true,columns:[field]}]}),/unique profile/)
+  assert.doesNotThrow(()=>read({},owner,{...source,indexes:[{unique:true,columns:['Email']}]}))
+  assert.throws(()=>validateSamples({people:[{id:1}]},contract),/Automatic profiles/)
+  for (const provision of [null, [], true, {}, {Email:'email'},
+    ...[{id:'email'}, {Email:'custom'}, {Email:'disabled'}, {name:'now'}, {active:false}, {other:'email'},
+        {active:'true'}, {hash:'disabled()'}, {created_at:'email'}].map(overrides=>({...people.provision,...overrides}))])
+    assert.throws(()=>read({provision}),/provision|use email/)
+  for (const change of [{protectedRead:true},{select:['Email','active']},{delete:true}])
+    assert.throws(()=>read(change),/provision|read-only/)
+  assert.throws(()=>read({}, {...owner,references:[]}),/must reference/)
+  assert.throws(()=>read({}, owner, {...source,references:[{column:'Email',table:'orders'}]}),/foreign keys/)
+  for (const tweak of [{allowedValues:['one']}, {type:'boolean',default:'false'}])
+    assert.throws(()=>read({},owner,{columns:source.columns.map(c=>c.name==='name'?{...c,...tweak}:c)}),/provision/)
+  const auto = {scope:'mapped',owner:'id',provision:{}}
+  const inspect = tables => snapshot({version:2,tables},{inspect:()=>({a:{columns:[id]},b:{columns:[id]}})},false)
+  assert.deepEqual(inspect({a:auto,b:{scope:'shared'}}).tables.a.provision,{})
+  assert.throws(()=>inspect({a:auto,b:auto}),/only one/)
+  assert.throws(()=>inspect({a:auto,b:{scope:'mapped',owner:'id'}}),/must reference/)
+  assert.throws(()=>inspect({a:{...auto,scope:'user'}}),/owner/)
 })
 
 test('shop schemas keep explicit private ownership and read-only catalogs', t => {
@@ -429,6 +529,9 @@ test('only the batch commitment enters a proposal, and a mismatched release rece
     contract:{version:2,tables:{orders}}},[])
   const orders = '{"table":"orders","rows":[{"customer_id":42,"status":"private order"},{"customer_id":9223372036854775807}]}'
   writeFileSync(file,orders)
+  const users = {scope:'mapped',owner:'id',provision:{}}
+  await assert.rejects(remote('deploy','claims',{...options,image,adoption:file,
+    contract:{version:2,tables:{orders:mapped,users}}},[]),/cannot import mapped/)
   await propose(mapped)
   assert.doesNotMatch(JSON.stringify(body),/private order|9223372036854775807/)
   assert.deepEqual(Object.keys(approval).sort(),['rows','sha256','table'])
@@ -635,6 +738,45 @@ if (verb==='run') process.exit(1)
 
 const ready = fileURLToPath(new URL('../../skills/goverun/scripts/ready.mjs',import.meta.url))
 
+test('trial correlates two signed-in requests with the same profile and rejects HTTP-only ORM success', async t => {
+  const {verifyTrial} = await import('../../cli/trial.mjs')
+  const first = '00112233-4455-6677-8899-aabbccddeeff'
+  const last = '11223344-5566-7788-99aa-bbccddeeff00'
+  const users = {scope:'mapped',owner:'id'}
+  const profile = {tables:{people:{...users,provision:{}}}}
+  let visits = 0
+  const server = createServer((req,res)=>{
+    if (req.url === '/.goverun/login') return res.writeHead(204,{'set-cookie':'session=local'}).end()
+    assert.equal(req.url,'/account')
+    if (!req.headers.cookie) return res.writeHead(401).end()
+    assert.equal(req.headers.cookie,'session=local')
+    res.writeHead(200,{'x-goverun-trace':visits++ ? last : first}).end()
+  })
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
+  t.after(()=>server.close())
+  const port = server.address().port
+  const check = (schema,query) => {
+    visits=0
+    return verifyTrial(port,'test_shop','/account','http://test-shop.localhost:'+port+'/.goverun/login#fixture',schema,query)
+  }
+  await check(profile,(sql,vars)=>{
+    assert.match(sql,/pooled\.bind/)
+    assert.match(sql,/i\.customer_id::text=e\.authority->>'customer_id'/)
+    assert.match(sql,/JOIN :"app"\.:"profile"/)
+    assert.deepEqual(vars,{app:'test_shop',profile:'people',first,last,count:2})
+    return true
+  })
+  assert.equal(visits,2)
+  await assert.rejects(check(profile,()=>false),/same private profile/)
+  await assert.rejects(check({tables:{people:users}},()=>true),/Manual mapping/)
+  const direct = {tables:{rows:{scope:'user',owner:'user_id'}}}
+  await assert.rejects(check(direct,()=>false),/committed SQL binding/)
+  await assert.rejects(check({...direct,localSamples:{}},()=>true),/sample data/)
+  await check(direct,()=>true)
+  assert.equal(visits,1)
+  await check(null,()=>assert.fail('HTTP-only trial queried PostgreSQL'))
+})
+
 test('a session URL or a link in another profile cannot qualify a default deployment', t => {
   const f = fixture(t)
   const home = fixture(t).dir
@@ -652,7 +794,7 @@ test('a session URL or a link in another profile cannot qualify a default deploy
   assert.notEqual(fresh.status,0)
   assert.match(fresh.stderr,/No saved development link/)
   assert.doesNotMatch(fresh.stdout,/verified/)
-  for (const flags of [['deploy','--trial'],['check','--trial','--app','claims'],
+  for (const flags of [['deploy','--trial'],['check','--trial','--app','another'],
     ['check','--trial','--server','https://invalid.invalid'],['check','--probe','/'],
     ...['//remote','https://remote','/.goverun/login','/../admin','/a?secret'].map(path => ['check','--trial','--probe',path])])
     assert.notEqual(run(flags).status,0)
@@ -691,6 +833,34 @@ test('the skill links in the default profile and verifies it in a second clean p
   assert.ok(!readdirSync(home).includes('agent'))
   assert.notEqual(run('--server','https://invalid.invalid').status,0)
   assert.notEqual(run('--link','--compose','db').status,0)
+  assert.match(run('--link','--sample','file').stderr,/without --sample/)
+  const fake = (output,account='') => writeFileSync(launcher,[
+    '#!/bin/sh','if [ "$1" = check ]; then', 'echo "'+output+'"', 'exit 0', 'fi',
+    'if [ "$1" = whoami ]; then', "echo '"+account+"'", 'exit 0', 'fi',
+    'exec node "'+cli+'" "$@"'
+  ].join('\n'))
+  fake('HTTP 200')
+  assert.match(run().stderr,/has not been verified/)
+  fake('Local deployment verified · temporary project removed')
+  assert.match(run().stderr,/has not been verified/)
+  const verified = 'Committed SQL binding verified\nLocal deployment verified · temporary project removed'
+  fake(verified,'malformed secret')
+  assert.match(run().stdout,/Local access unverified/)
+  assert.doesNotMatch(run().stdout,/malformed|secret|Run goverun deploy/)
+  fake(verified,'{"canDeployLocally":false}')
+  assert.match(run().stdout,/administrator must sign in/)
+  assert.doesNotMatch(run().stdout,/Run goverun deploy/)
+  fake(verified,'{"canDeployLocally":true}')
+  assert.match(run().stdout,/Local administrator verified. Run goverun deploy/)
+  assert.equal(run().status,0)
+  const people = {scope:'mapped',owner:'id',select:['name'],provision:{name:'displayName'}}
+  f.policy({appId:'claims',schema:'dev',version:2,tables:{people}})
+  assert.match(run().stderr,/has not been verified/)
+  fake('Two committed SQL bindings · same private profile\nLocal deployment verified · temporary project removed')
+  assert.equal(run().status,0)
+  delete people.provision
+  f.policy({appId:'claims',schema:'dev',version:2,tables:{people}})
+  assert.match(run().stderr,/manual profile needs a verified identity link/)
 })
 
 test('console reads are scoped to a local project and never inherit credentials', t => {
@@ -753,7 +923,7 @@ test('console rejects invalid filters, remote Docker and ambiguous access comman
     ['ps','shop'],['ps','--server','https://invalid.invalid'],['describe','../shop'],
     ['logs','shop','--tail','-1'],['access','shop','--user','paul','editor'],['access','shop','editor','--json']])
     assert.notEqual(f.run(...args).status,0,args.join(' '))
-  const r=spawnSync(process.execPath,[cli,'ps'],{env:{PATH:f.dir+':'+process.env.PATH,GOVERUN_TEST_FIXTURES:'1',COMPOSE_PROJECT_NAME:'gvrtest',DOCKER_HOST:'tcp://remote.invalid'},encoding:'utf8'})
+  const r=spawnSync(process.execPath,[f.fixtureCLI,'ps'],{env:{PATH:f.dir+':'+process.env.PATH,GOVERUN_TEST_FIXTURES:'1',COMPOSE_PROJECT_NAME:'gvrtest',DOCKER_HOST:'tcp://remote.invalid'},encoding:'utf8'})
   assert.notEqual(r.status,0)
   assert.match(r.stderr,/local Docker socket/)
   assert.ok(!readdirSync(f.dir).includes('invoked'))
@@ -775,9 +945,11 @@ test('the company console shares local views and scopes requests to the signed-i
   assert.match(description.stdout,/1 of 1 tables with forced RLS/)
   assert.match(description.stdout,/goverun access sales_app --server http:\/\/127[.]0[.]0[.]1:/)
   const account = 'lea+finance@example.org'
-  const access = await run(['access',app.app,'--user',account],reply({app:app.app,users:[
+  const access = await run(['access',app.app,'--user',account],reply({app:app.app,needsLink:true,autoProvision:true,users:[
     {user:account,invoke:true,grants:['orders.read.own']}]}))
   assert.match(access.stdout,/Company accounts[\s\S]*Own rows/)
+  assert.match(access.stdout,/Pending[\s\S]*first authorized use/)
+  assert.doesNotMatch(access.stdout,/Missing|customer link is required/)
   const event = {app_id:app.app,kind:'decision',email:account,allowed:false,permission:'app:sales_app:invoke'}
   const denied = await run(['audit',app.app,'--user',account,'--denied','--since','1h','-n','3'],reply([event]),true)
   assert.match(denied.stdout,/Denied by Goverun/)
@@ -820,4 +992,259 @@ test('a company target never turns a local operation into a company grant or fal
     assert.doesNotMatch(reply.stderr,/private-token|Docker|Cannot reach/)
   }
   assert.ok(!readdirSync(f.dir).includes('invoked'))
+})
+
+test('interactive setup keeps required fields visible and retries only the password', () => {
+  const script = `
+    import { PassThrough } from 'node:stream'
+    import { accountCommand } from './accounts.mjs'
+    const input = new PassThrough()
+    Object.defineProperty(process,'stdin',{value:input})
+    input.isTTY=process.stderr.isTTY=true
+    const submissions=[]
+    globalThis.fetch=async (url,{body})=>{
+      if(url.pathname.endsWith('/status')) return Response.json({policy:'passkey-preferred'})
+      submissions.push(JSON.parse(body))
+      return {ok:false,status:401}
+    }
+    const setup=accountCommand('setup',['--totp'],null).catch(error=>error)
+    for (const answer of ['', 'Team', ' ', 'admin@example.org', 'private-key',
+      '🦀'.repeat(7), 'é'.repeat(257), 'mismatch', 'different', 'café🔐abc', 'café🔐abc', '654321']) {
+      input.write(answer+'\\r')
+      await new Promise(resolve=>setImmediate(resolve))
+    }
+    const error=await setup
+    const [data]=submissions
+    if (submissions.length!==1 || data.organization!=='Team' || data.email!=='admin@example.org' ||
+        data.token!=='private-key' || data.password!=='café🔐abc' || data.code!=='654321' ||
+        !error.message.includes('HTTP 401')) throw new Error('Unexpected enrollment request')
+  `
+  for (const env of [{TERM:'xterm-256color'},{TERM:'xterm-256color',NO_COLOR:'1'},{TERM:'dumb'}]) {
+    const {status,stderr}=spawnSync(process.execPath,['--input-type=module','-e',script],{
+      cwd:new URL('../../cli/',import.meta.url), env, encoding:'utf8',timeout:5000
+    })
+    assert.equal(status,0,stderr)
+    if (env.NO_COLOR || env.TERM==='dumb') assert.doesNotMatch(stderr,/\x1b\[[\d;]*m/)
+    // Only the last redraw of each line remains visible.
+    const lines=stderr.trimStart().split('\n').map(line=>line.split('\x1b[0J').at(-1).replace(/\x1b\[[\d;]*m/g,''))
+    for (const line of lines.slice(0,2)) assert.match(line,/^\? Organization name: /)
+    for (const line of lines.slice(2,4)) assert.match(line,/^\? Administrator email: /)
+    assert.match(lines[4],/^\? Installation key \[hidden\]: /)
+    const prompts=lines.filter(line=>line.startsWith('? '))
+    assert.equal(prompts.filter(line=>line.startsWith('? Organization name:')).length,2)
+    assert.equal(prompts.filter(line=>line.startsWith('? Administrator email:')).length,2)
+    assert.equal(prompts.filter(line=>line.startsWith('? Installation key')).length,1)
+    assert.equal(prompts.filter(line=>line.startsWith('? New password (8 characters minimum) [hidden]: ')).length,4)
+    assert.equal(prompts.filter(line=>line.startsWith('? Confirm password [hidden]: ')).length,2)
+    assert.equal(prompts.filter(line=>line.startsWith('? 6-digit code from your app')).length,1)
+    if (env.NO_COLOR || env.TERM==='dumb') {
+      assert.match(stderr,/Private setup key: [A-Z2-7]{32}\n/)
+      assert.doesNotMatch(stderr,/Scan a QR code|[▀▄█]/)
+    } else {
+      assert.match(stderr,/Scan a QR code[\s\S]+[▀▄█][\s\S]+Enter for manual setup/)
+      assert.doesNotMatch(stderr,/Private setup key|[A-Z2-7]{32}/)
+    }
+    assert.doesNotMatch(stderr,/otpauth:\/\//)
+    assert.match(stderr,/Use at least 8 characters\./)
+    assert.match(stderr,/Password is too long\./)
+    assert.match(stderr,/Passwords do not match\./)
+    assert.doesNotMatch(stderr,/private-key|🦀|é|mismatch|different|654321|512 bytes/)
+  }
+})
+
+test('authenticator manual setup uses the same key as the QR and retries malformed codes', () => {
+  const script = `
+    import assert from 'node:assert/strict'
+    import { authenticatorCode } from './authenticator.mjs'
+    import { renderUnicodeCompact } from './vendor/uqr.mjs'
+    const seed=Buffer.from('12345678901234567890')
+    const secret='GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'
+    const uri='otpauth://totp/Goverun:admin%2Btest%40example.org?secret='+secret+'&issuer=Goverun'
+    const qr=renderUnicodeCompact(uri,{border:4,boostEcc:true})
+    for (const [columns,rows,scan] of [[90,40,true],[35,40,false],[90,15,false]]) {
+      Object.assign(process.stderr,{columns,rows})
+      let output=''
+      process.stderr.write=chunk=>{output+=chunk;return true}
+      const inputs=scan ? ['', '12ab56', '012 345'] : ['12ab56', '012 345']
+      const code=await authenticatorCode('Admin+test@example.org',seed,async (label,hidden)=>{
+        assert.ok(hidden && inputs.length)
+        if (scan && inputs.length===3) {
+          assert.ok(!output.includes(secret))
+          assert.ok(output.replace(/\\x1b\\[[0-9;]*m/g,'').includes(qr))
+        } else assert.ok(output.includes(secret))
+        return inputs.shift()
+      })
+      assert.equal(code,'012345')
+      assert.equal(output.includes('Scan a QR code'),scan)
+      assert.ok(output.includes('Enter the 6 digits'))
+      assert.ok(!output.includes('otpauth://'))
+    }
+  `
+  const result=spawnSync(process.execPath,['--input-type=module','-e',script],{
+    cwd:new URL('../../cli/',import.meta.url),env:{TERM:'xterm-256color'},encoding:'utf8',timeout:5000
+  })
+  assert.equal(result.status,0,result.stderr)
+  assert.equal(result.stdout,'')
+})
+
+test('login opens the passkey page by default and keeps the verifier in the CLI', {skip:process.platform==='win32'}, async t => {
+  const {dir}=fixture(t)
+  const ticket='a'.repeat(43), verifier='b'.repeat(43), code='c'.repeat(43)
+  const server=createServer(async (req,res)=>{
+    let body=''
+    for await(const chunk of req) body+=chunk
+    const reply=data=>res.end(JSON.stringify(data))
+    switch(req.url) {
+      case '/api/v1/auth/mode': return reply({native:true})
+      case '/api/v1/auth/native/status': return reply({passkeys:true,policy:'passkey-preferred'})
+      case '/api/v1/auth/native/passkey/start':
+        assert.deepEqual(JSON.parse(body),{action:'authenticate',purpose:'login'})
+        return reply({ticket,verifier,origin:'http://localhost:'+server.address().port})
+      case '/api/v1/auth/native/passkey/finish':
+        assert.deepEqual(JSON.parse(body),{code,verifier})
+        return reply({accessToken:'private-session',email:'admin@example.org'})
+      default: res.writeHead(400).end()
+    }
+  })
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
+  t.after(()=>server.close())
+  const opener=join(dir,process.platform==='darwin'?'open':'xdg-open')
+  writeFileSync(opener,'#!'+process.execPath+'\n'+`
+    const url=new URL(process.argv[2])
+    const [ticket,port,path]=url.hash.slice(1).split('.')
+    if (url.pathname!=='/api/v1/auth/native/passkey' || url.href.includes('b'.repeat(43)) ||
+        process.env.GOVERUN_HOME || ticket!=='a'.repeat(43)) process.exit(1)
+    const base='http://127.0.0.1:'+port+'/'
+    fetch(base+'wrong?code='+'c'.repeat(43)).then(res=>{
+      if(res.status!==400) process.exit(1)
+      return fetch(base+path+'?code='+'c'.repeat(43))
+    }).then(res=>res.text())
+  `,{mode:0o700})
+  const env={GOVERUN_HOME:dir,GOVERUN_CORE_PORT:String(server.address().port),PATH:dir}
+  const result=await promisify(execFile)(process.execPath,[cli,'login'],{env,timeout:6000})
+  assert.equal(readFileSync(result.stdout.trim(),'utf8'),'private-session')
+  assert.match(result.stderr,/Continue in your browser/)
+  for(const secret of [ticket,verifier,code,'private-session']) assert.ok(!result.stderr.includes(secret))
+})
+
+function localInstallation(t) {
+  const {dir,fixtureCLI} = fixture(t)
+  const root = join(dir,'..'), profile = join(root,'.goverun')
+  const session = join(dir,'sessions',createHash('sha256').update('http://127.0.0.1:9100').digest('hex'))
+  const account = join(profile,'accounts.json')
+  const write = (name,content='test')=>writeFileSync(join(dir,name),content)
+  mkdirSync(join(profile,'shop'),{recursive:true})
+  mkdirSync(join(dir,'sessions'))
+  writeFileSync(account,'{}') // Existing installation without profile labels.
+  writeFileSync(join(root,'compose.yaml'),'')
+  writeFileSync(session,'local')
+  write('sessions/company','unrelated')
+  write('../.goverun/shop/app.yaml')
+  write('../.goverun/shop/password')
+  write('../.goverun/other.txt')
+  write('../.goverun/bootstrap.key')
+  write('../.goverun/start.log')
+  write('containers','id '+account)
+  write('db','gvrtest_postgres-data gvrtest postgres-data')
+  writeFileSync(join(dir,'docker'),`#!/usr/bin/env node
+const fs=require('node:fs')
+const [verb,...args]=process.argv.slice(2)
+process.chdir(process.env.HOME)
+if (process.env.GOVERUN_TOKEN || process.env.DOCKER_HOST!=='unix:///test.sock') process.exit(1)
+if (verb==='ps' || verb==='volume') {
+  const name=verb==='ps'?'containers':'db'
+  if (fs.existsSync(name)) process.stdout.write(fs.readFileSync(name))
+} else if (verb==='compose' && args.includes('down') && args.includes('gvrtest')) {
+  fs.writeFileSync('called',JSON.stringify(args))
+  if (fs.existsSync('fail')) process.exit(1)
+  fs.rmSync('containers',{force:true})
+  if (args.includes('--volumes') && !fs.existsSync('busy')) fs.rmSync('db',{force:true})
+} else process.exit(1)
+`,{mode:0o700})
+  const run = (args,extra={},command='down')=>spawnSync(process.execPath,[fixtureCLI,command,...args],{cwd:dir,encoding:'utf8',
+    env:{HOME:dir,PATH:dir+':'+process.env.PATH,GOVERUN_HOME:dir,COMPOSE_PROJECT_NAME:'gvrtest',
+      DOCKER_HOST:'unix:///test.sock',GOVERUN_TOKEN:'private',...extra}})
+  return {dir,profile,account,session,run,write}
+}
+
+test('down keeps data and down -v resets only the selected installation', t=>{
+  const {dir,profile,account,session,run}=localInstallation(t)
+  assert.equal(run([]).status,0)
+  assert.doesNotMatch(readFileSync(join(dir,'called'),'utf8'),/--volumes/)
+  assert.equal(readFileSync(session,'utf8'),'local')
+  assert.equal(readFileSync(account,'utf8'),'{}')
+  const result=run(['--volumes','--yes'])
+  assert.equal(result.status,0,result.stderr)
+  assert.match(result.stdout,/goverun up/)
+  assert.match(readFileSync(join(dir,'called'),'utf8'),/--volumes/)
+  assert.deepEqual(readdirSync(profile),['other.txt'])
+  assert.deepEqual(readdirSync(join(dir,'sessions')),['company'])
+  assert.equal(readFileSync(join(dir,'Dockerfile'),'utf8'),'FROM scratch\n')
+  assert.match(run(['-v','-y']).stdout,/No local installation/)
+})
+
+test('reset needs explicit consent and a matching local Docker project', t=>{
+  const {dir,account,run,write}=localInstallation(t)
+  const reset=['-v','--yes']
+  assert.match(run(['-v']).stderr,/confirmation/)
+  for (const flags of [['--yes'],['-v','--force'],['-v','shop'],['--server','https://server.example',...reset]])
+    assert.equal(run(flags).status,1)
+  assert.match(run(reset,{GOVERUN_SERVER:'https://server.example'}).stderr,/locally/)
+  assert.match(run(reset,{DOCKER_HOST:'ssh://server'}).stderr,/local Docker socket/)
+  write('containers','id /unrelated/compose.yaml')
+  assert.match(run(reset).stderr,/does not match/)
+  write('containers','')
+  write('db','gvrtest_postgres-data gvrtest postgres-data another-profile')
+  assert.match(run(reset).stderr,/does not match/)
+  writeFileSync(account,JSON.stringify({'x-goverun':{project:'other',origin:'http://127.0.0.1:9100'}}))
+  assert.match(run(reset).stderr,/does not match/)
+  writeFileSync(account,'{invalid-private-key}')
+  const invalid=run(reset)
+  assert.match(invalid.stderr,/accounts.json/)
+  assert.doesNotMatch(invalid.stderr,/invalid-private-key/)
+  assert.ok(!readdirSync(dir).includes('called'))
+  assert.equal(readFileSync(account,'utf8'),'{invalid-private-key}')
+})
+
+test('local lifecycle commands reject remote Docker and mismatched profiles', t=>{
+  const {account,run}=localInstallation(t)
+  for (const command of ['up','stop','deploy']) {
+    assert.match(run([],{DOCKER_HOST:'ssh://server'},command).stderr,/local Docker socket/)
+  }
+  writeFileSync(account,JSON.stringify({'x-goverun':{project:'other',origin:'http://127.0.0.1:9100'}}))
+  assert.match(run([],{},'up').stderr,/does not match/)
+})
+
+test('an empty Docker engine cannot replace or reset an initialized profile', t=>{
+  const {dir,profile,account,session,run,write}=localInstallation(t)
+  rmSync(join(profile,'bootstrap.key'))
+  write('containers','')
+  write('db','')
+  assert.match(run(['-v','--yes']).stderr,/does not match/)
+  assert.match(run([],{},'up').stderr,/does not match/)
+  assert.equal(readFileSync(account,'utf8'),'{}')
+  assert.equal(readFileSync(session,'utf8'),'local')
+  assert.ok(!readdirSync(dir).includes('called'))
+})
+
+test('an interrupted first setup can still be reset before Docker created a volume', t=>{
+  const {account,run,write}=localInstallation(t)
+  write('containers','')
+  write('db','')
+  assert.equal(run(['-v','--yes']).status,0)
+  assert.ok(!existsSync(account))
+})
+
+test('failed shutdown and a busy volume keep local credentials for retry', t=>{
+  const {dir,account,session,run,write}=localInstallation(t)
+  for(const name of ['fail','busy']){
+    write(name)
+    const result=run(['-v','-y'])
+    assert.equal(result.status,1)
+    assert.match(result.stderr,/credentials were kept/)
+    assert.equal(readFileSync(session,'utf8'),'local')
+    assert.equal(readFileSync(account,'utf8'),'{}')
+    rmSync(join(dir,name))
+  }
+  assert.equal(run(['-v','--yes']).status,0)
 })

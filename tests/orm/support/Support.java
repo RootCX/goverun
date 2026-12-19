@@ -5,10 +5,13 @@ import com.sun.net.httpserver.HttpServer;
 import jakarta.persistence.*;
 import java.net.*;
 import java.sql.SQLException;
+import java.time.Instant;
 import java.util.*;
 import org.hibernate.cfg.Configuration;
 
 public class Support {
+    enum Stage { NEW, ASSIGNED, WAITING, RESOLVED, CLOSED }
+
     @Entity(name = "Ticket")
     @Table(name = "tickets", schema = "support", indexes = {
         @Index(name = "ticket_status", columnList = "owner_id,status"),
@@ -17,6 +20,11 @@ public class Support {
         @Id @GeneratedValue(strategy = GenerationType.IDENTITY) Long id;
         @Column(name = "owner_id", nullable = false) UUID owner;
         @Column(nullable = false, length = 96) String reference;
+        @Enumerated(EnumType.STRING) @Column(nullable = false, length = 20) Stage stage = Stage.NEW;
+        @Column(name = "created_at", nullable = false, updatable = false) Instant created;
+        @Column(name = "updated_at") Instant updated;
+        // An imported business date must never determine the audit clock.
+        @PrePersist void created() { created = updated = Instant.parse("2001-01-01T00:00:00Z"); }
         @Column(insertable = false) String status;
         @Column(insertable = false) String tenant;
     }
@@ -61,6 +69,11 @@ public class Support {
                         case "cross" -> data.put("changed", db.createMutationQuery(
                             "update Ticket set status='changed' where owner=:target")
                             .setParameter("target", req.target).executeUpdate());
+                        case "advance" -> data.put("changed", db.createMutationQuery(
+                            "update Ticket set stage=:stage, updated=:time where reference=:reference")
+                            .setParameter("stage", Stage.ASSIGNED)
+                            .setParameter("time", Instant.parse("2001-01-02T00:00:00Z"))
+                            .setParameter("reference", "new-" + userId).executeUpdate());
                         case "create", "wrong", "rollback" -> {
                             var row = new Ticket();
                             row.owner = req.target == null ? userId : req.target;

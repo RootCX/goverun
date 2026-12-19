@@ -14,6 +14,7 @@ mod adoption;
 pub(crate) use adoption::{adopt, seed};
 mod install;
 mod physical;
+mod provision;
 mod scope;
 pub(crate) use install::{Change, apply, bootstrap, guarded, projection, revision};
 
@@ -50,6 +51,18 @@ struct Table {
     owner: String,
     #[serde(default)]
     select: BTreeSet<String>,
+    #[serde(
+        default,
+        rename = "importOnly",
+        skip_serializing_if = "BTreeSet::is_empty"
+    )]
+    import_only: BTreeSet<String>,
+    #[serde(
+        default,
+        deserialize_with = "provision::fields",
+        skip_serializing_if = "Option::is_none"
+    )]
+    provision: Option<BTreeMap<String, provision::Source>>,
     #[serde(default)]
     insert: BTreeSet<String>,
     #[serde(default)]
@@ -97,6 +110,12 @@ struct Column {
     enum_name: Option<String>,
     #[serde(default, rename = "enumValues", skip_serializing_if = "Vec::is_empty")]
     enum_values: Vec<String>,
+    #[serde(
+        default,
+        rename = "allowedValues",
+        skip_serializing_if = "Option::is_none"
+    )]
+    allowed_values: Option<Vec<String>>,
 }
 
 fn invalid(reason: impl Into<String>) -> RuntimeError {
@@ -121,8 +140,15 @@ fn timestamp(ty: &str) -> bool {
 }
 
 impl Column {
+    fn app_clock(&self) -> bool {
+        matches!(self.name.as_str(), "created_at" | "updated_at")
+            && self.default.is_none()
+            && timestamp(&self.sql_type)
+    }
+
     fn field(&self, owner: bool, sensitive: bool) -> Result<FieldContract, RuntimeError> {
         manifest::validate_new_ident(&self.name.to_ascii_lowercase(), "column")?;
+        self.validate_values()?;
         let mut field = FieldContract {
             name: self.name.clone(),
             required: self.required,
@@ -212,15 +238,31 @@ impl Table {
         self.check_scope()?;
         let mut fields = Vec::new();
         let readable = self.readable();
+        if !self.import_only.is_empty()
+            && (!self.seedable()
+                || self.import_only.iter().any(|key| {
+                    readable.contains(key)
+                        || !self
+                            .column(key)
+                            .is_ok_and(|c| c.required && c.default.is_none())
+                }))
+        {
+            return Err(invalid(
+                "importOnly requires hidden, required fields without defaults on a read-only catalog or identity table",
+            ));
+        }
         let mut names = BTreeSet::new();
         for col in &self.columns {
-            if matches!(col.name.as_str(), "created_at" | "updated_at") {
-                if col.sql_type != "timestamp with time zone"
+            if matches!(col.name.as_str(), "created_at" | "updated_at")
+                && !(self.scope.is_some() && col.app_clock())
+            {
+                if col.allowed_values.is_some()
+                    || col.sql_type != "timestamp with time zone"
                     || !col.required
                     || col.default.as_deref() != Some("now")
                 {
                     return Err(invalid(
-                        "system timestamps must be timestamptz NOT NULL DEFAULT now()",
+                        "expected a server timestamp or an ORM timestamp without a default in version 2",
                     ));
                 }
                 continue;
@@ -236,6 +278,7 @@ impl Table {
             || !self.update.is_subset(&readable)
             || self.update.contains(&self.owner)
             || self.update.contains("id")
+            || self.update.contains("created_at")
             || self.insert.contains("id")
             || (!self.insert.is_empty() && !self.insert.contains(&self.owner))
         {
@@ -268,6 +311,11 @@ impl Table {
                 "cannot remove protected reads in a schema revision",
             ));
         }
+        if self.import_only != old.import_only {
+            return Err(invalid(
+                "cannot change import-only columns in a schema revision",
+            ));
+        }
         if !old.indexes.is_subset(&self.indexes) || !old.references.is_subset(&self.references) {
             return Err(invalid(
                 "cannot drop an index or relationship during schema import",
@@ -281,6 +329,16 @@ impl Table {
         if !old.columns.iter().all(|c| self.columns.contains(c)) {
             return Err(invalid(
                 "missing, renamed or altered column. No destructive changes are inferred",
+            ));
+        }
+        // Missing timestamps on the previous contract are already server-managed.
+        if self
+            .columns
+            .iter()
+            .any(|c| c.app_clock() && !old.columns.contains(c))
+        {
+            return Err(invalid(
+                "cannot replace a server timestamp with an ORM timestamp",
             ));
         }
         if self
@@ -317,12 +375,16 @@ impl Contract {
                     "an explicit scope is required only in contract version 2",
                 ));
             }
+            if self.version != 2 && table.columns.iter().any(|col| col.allowed_values.is_some()) {
+                return Err(invalid("value lists require a version 2 contract"));
+            }
             if table.columns.windows(2).any(|p| p[0].name >= p[1].name) {
                 return Err(invalid("expected unique columns sorted by name"));
             }
             manifest.data_contract.push(table.entity(name)?);
             table.check_relations(self)?;
         }
+        self.check_profile()?;
         if let Some(batch) = &self.adoption {
             if !(1..=500).contains(&batch.rows)
                 || batch.sha256.len() != 64
@@ -331,8 +393,9 @@ impl Contract {
                     .bytes()
                     .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
                 || self.tables.get(&batch.table).is_none_or(|t| {
-                    !t.seedable()
-                        && (t.insert.is_empty() || t.scope == Some(Scope::Parent))
+                    (t.scope == Some(Scope::Mapped) && self.provisions())
+                        || (!t.seedable()
+                            && (t.insert.is_empty() || t.scope == Some(Scope::Parent)))
                 })
             {
                 return Err(invalid(
@@ -347,6 +410,13 @@ impl Contract {
     pub(crate) fn extends(&self, previous: &Self) -> Result<(), RuntimeError> {
         if self.version < previous.version {
             return Err(invalid("cannot downgrade row protection"));
+        }
+        if self.tables.iter().any(|(name, table)| {
+            table.provision.as_ref() != previous.tables.get(name).and_then(|t| t.provision.as_ref())
+        }) {
+            return Err(invalid(
+                "cannot change identity provisioning in a schema revision",
+            ));
         }
         for (name, old) in &previous.tables {
             self.tables
@@ -366,6 +436,9 @@ impl Contract {
                 item["scope"] = json!(scope);
                 if t.protected_read == Some(true) {
                     item["protectedRead"] = json!(true);
+                }
+                if let Some(fields) = &t.provision {
+                    item["provision"] = json!(fields);
                 }
                 if scope != Scope::Shared {
                     item["owner"] = json!(t.owner);
@@ -401,6 +474,116 @@ impl Contract {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn directory() -> Contract {
+        serde_json::from_value(json!({"version":2,"tables":{"people":{
+            "scope":"mapped","owner":"id","select":["State"],"importOnly":["secret","created_at"],
+            "columns":[
+                {"name":"State","type":"character varying(20)","required":true,"allowedValues":["Open","In progress"]},
+                {"name":"created_at","type":"timestamp(6) without time zone","required":true},
+                {"name":"id","type":"bigint","required":true,"default":"identity"},
+                {"name":"secret","type":"text","required":true}
+            ]
+        }}})).unwrap()
+    }
+
+    #[test]
+    fn implicit_server_clocks_cannot_be_replaced_by_nullable_orm_clocks() {
+        let old = directory();
+        let mut next = old.clone();
+        let table = next.tables.get_mut("people").unwrap();
+        table.columns.push(
+            serde_json::from_value(json!({
+                "name":"updated_at","type":"timestamp without time zone","required":false
+            }))
+            .unwrap(),
+        );
+        next.manifest("directory").unwrap();
+        assert!(next.extends(&old).is_err());
+    }
+
+    #[test]
+    fn core_validates_lists_and_refuses_to_expose_imported_fields() {
+        let approved = directory();
+        approved.manifest("directory").unwrap();
+        for labels in [
+            vec![],
+            vec!["a".into(), "a".into()],
+            vec!["A' OR true".into()],
+            vec!["-invalid".into()],
+            vec!["a".repeat(64)],
+            (0..129).map(|i| i.to_string()).collect(),
+        ] {
+            let mut bad = approved.clone();
+            let col = &mut bad.tables.get_mut("people").unwrap().columns[0];
+            col.allowed_values = Some(labels);
+            assert!(col.definition("directory").is_err());
+            assert!(bad.manifest("directory").is_err());
+        }
+        let mut next = approved.clone();
+        let col = &mut next.tables.get_mut("people").unwrap().columns[0];
+        col.allowed_values = Some(vec!["Other".into()]);
+        next.manifest("directory").unwrap();
+        assert!(next.extends(&approved).is_err());
+        next.tables.get_mut("people").unwrap().columns[0].sql_type = "integer".into();
+        assert!(next.manifest("directory").is_err());
+        for key in ["secret", "created_at"] {
+            let mut next = approved.clone();
+            next.tables
+                .get_mut("people")
+                .unwrap()
+                .select
+                .insert(key.into());
+            assert!(next.manifest("directory").is_err());
+            next.tables
+                .get_mut("people")
+                .unwrap()
+                .import_only
+                .remove(key);
+            next.manifest("directory").unwrap();
+            assert!(next.extends(&approved).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn recheck_the_deployed_list_even_when_the_constraint_name_changes() {
+        let pool = crate::extensions::test_db::pool().await;
+        let mut tx = pool.begin().await.unwrap();
+        let contract = directory();
+        let app = "orm_list_test";
+        let table = contract.tables["people"]
+            .create(app, "orm_list_test.people")
+            .unwrap();
+        sqlx::raw_sql(&format!(
+            "CREATE ROLE gv_owner_orm_list_test NOLOGIN NOINHERIT;
+            CREATE SCHEMA orm_list_test AUTHORIZATION gv_owner_orm_list_test;
+            SET LOCAL ROLE gv_owner_orm_list_test;
+            {table};
+            ALTER TABLE orm_list_test.people ENABLE ROW LEVEL SECURITY;
+            ALTER TABLE orm_list_test.people FORCE ROW LEVEL SECURITY;
+            RESET ROLE;"
+        ))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        install::verify(&mut tx, app, &contract).await.unwrap();
+        sqlx::query(
+            r#"ALTER TABLE orm_list_test.people RENAME CONSTRAINT "people_State_check" TO renamed"#,
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        install::verify(&mut tx, app, &contract).await.unwrap();
+        sqlx::query("ALTER TABLE orm_list_test.people DROP CONSTRAINT renamed")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        assert!(install::verify(&mut tx, app, &contract).await.is_err());
+        sqlx::query(r#"ALTER TABLE orm_list_test.people ADD CONSTRAINT renamed CHECK ("State" IN ('Open','Other'))"#)
+            .execute(&mut *tx).await.unwrap();
+        assert!(install::verify(&mut tx, app, &contract).await.is_err());
+        tx.rollback().await.unwrap();
+    }
+
     fn contract() -> Contract {
         serde_json::from_value(json!({"version":1,"tables":{"reports":{"owner":"employee_id","select":["title"],"update":["title"],"columns":[
             {"name":"amount","type":"numeric(12,2)","required":false},{"name":"employee_id","type":"uuid","required":true},
@@ -439,6 +622,7 @@ mod tests {
                 default: None,
                 enum_name: None,
                 enum_values: Vec::new(),
+                allowed_values: None,
             },
         );
         next.extends(&c).unwrap();
@@ -492,6 +676,7 @@ mod tests {
                 default: None,
                 enum_name: None,
                 enum_values: Vec::new(),
+                allowed_values: None,
             },
         );
         table.references.insert(Reference {

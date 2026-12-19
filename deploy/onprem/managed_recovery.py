@@ -14,7 +14,19 @@ import subprocess
 import tempfile
 import time
 
+PENDING_ENROLLMENT = (
+    "rootcx_system.native_invitations",
+    "rootcx_system.native_ceremonies",
+)
+
+# Also clean older backups and physical snapshots. Native auth is optional.
+RESET_ENROLLMENT = "\n".join(
+    f"DO $$ BEGIN IF to_regclass('{table}') IS NOT NULL THEN TRUNCATE {table}; END IF; END $$;"
+    for table in PENDING_ENROLLMENT
+)
+
 VOLATILE = (
+    *PENDING_ENROLLMENT,
     "pooled.context",
     "pooled.requests",
     "pooled.web_sessions",
@@ -184,7 +196,7 @@ def restore(op):
                     f"""COMMENT ON ROLE "{name}" IS 'RootCX native workload';""",
                 ]
             )
-        access = ["""DO $$ BEGIN IF to_regclass('rootcx_system.oci_deployments') IS NOT NULL THEN
+        access = [RESET_ENROLLMENT, """DO $$ BEGIN IF to_regclass('rootcx_system.oci_deployments') IS NOT NULL THEN
             UPDATE rootcx_system.oci_deployments SET state='expired',finished_at=now() WHERE state IN ('pending','applying');
             END IF; END $$;"""]
         for release, config in meta["apps"].items():

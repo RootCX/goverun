@@ -874,7 +874,9 @@ fn validate_stored_names(manifest: &AppManifest, orm: bool) -> Result<(), Runtim
             if !fields.insert(&field.name) {
                 return Err(RuntimeError::Invalid(format!("entity '{}': duplicate field '{}'", entity.entity_name, field.name)));
             }
-            if is_system_field(&field.name) && field.sensitive {
+            let orm_clock = orm && matches!(field.name.as_str(), "created_at" | "updated_at")
+                && field.field_type == "timestamp";
+            if is_system_field(&field.name) && field.sensitive && !orm_clock {
                 return Err(RuntimeError::Invalid(format!("entity '{}': system field '{}' cannot be sensitive", entity.entity_name, field.name)));
             }
         }

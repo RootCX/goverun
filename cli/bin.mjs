@@ -5,11 +5,13 @@ import { fileURLToPath } from 'node:url'
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { homedir, tmpdir } from 'node:os'
+import { appId, directoryId } from './local.mjs'
 import { initPolicy, policy, snapshot } from './schema.mjs'
 import { linkCandidate, linkSource, localSource } from './source.mjs'
 import { checkStartup } from './check.mjs'
 import { accountCommand, accountFile, initialize, localAdministrator, localOrigin, prepareAccounts, localMapping } from './accounts.mjs'
 import { inspectApps, consoleHelp } from './console.mjs'
+import { checkInstallation, down } from './down.mjs'
 import { withTrial } from './trial.mjs'
 import { composeSource } from './compose-source.mjs'
 import { loadSamples, validateSamples } from './samples.mjs'
@@ -39,22 +41,27 @@ Build and deploy
                                         Draft or check governance.json. Use --catalog to see metadata without writing.
                                         --link remembers a local Compose service or loopback URL including its password.
   goverun check [directory]             Check policy and isolated container startup without deployment
-  goverun check --trial [--probe PATH]  Test a fresh local deployment, sign in, check HTTP and clean up
-  goverun deploy [directory]            Deploy a Dockerfile from this directory
+  goverun check --trial [--app ID] [--probe PATH]  Test a fresh local deployment, sign-in, HTTP and committed ORM bindings
+  goverun deploy [directory] [--app ID] Deploy a Dockerfile from this directory
   goverun stop                          Pause local services
+  goverun down                          Remove local containers and networks. Keep data.
+  goverun down -v                       Reset the local installation after confirmation
+  goverun down --volumes --yes          Reset without prompting (also -v -y)
 
 Accounts and permissions
-  goverun up                            Create the organization and enroll the first administrator
-  goverun setup --server URL            Initialize a native tenant with its installation key
+  goverun up [--totp | --no-browser]    Start Goverun and create an administrator passkey
+  goverun setup --server URL [--totp]   Initialize a native tenant with its installation key
   goverun users                         List accounts and pending invitations
   goverun users audit                   Inspect the last 100 account events
   goverun users invite|cancel EMAIL      Issue or cancel a private activation code
   goverun users disable|enable EMAIL     Suspend or restore an account
-  goverun activate                      Accept an invitation and set up MFA
-  goverun login                         Sign in with your password and authenticator or company SSO
+  goverun activate [--totp]             Accept an invitation and set up MFA
+  goverun login [--totp | --no-browser] Sign in with a passkey or company SSO
+  goverun passkey add [--totp]          Add a backup passkey or upgrade a TOTP account
+  goverun auth policy [POLICY]          Show or set passkey-preferred or passkey-only
   goverun login APP                     Get a private link to the app as the signed-in user
   goverun whoami                        Show your signed-in account
-  goverun logout                        Revoke all your native sessions
+  goverun logout                        Sign out of the CLI or revoke all native sessions
   goverun recover [--lost-authenticator] Reset credentials with your recovery code and remaining factor
   goverun access APP ROLE EMAIL          Set viewer, editor, editor-delete or none
   goverun roles                         List roles and permissions
@@ -84,18 +91,12 @@ function run(cmd, args, extra = {}, input) {
   if (result.status !== 0) throw new Error(cmd + ' failed with status ' + result.status)
 }
 
-function appId(name, company = false) {
-  const id = name.replaceAll('-', '_')
-  if (id.length > (company ? 41 : 31) || !/^[a-z][a-z0-9_]*$/.test(id) || /^(core|postgres|rootcx|pooled|public|information_schema|rootcx_system|rootcx_ext|pgmq|cron|control|operator)$|^pg_/.test(id))
-    throw new Error('Use a lowercase app name starting with a letter, or pass --app <name>.')
-  return id
-}
-
 async function main([command, ...args]) {
   if (command === 'help' && args.length === 1) return main([args[0],'--help'])
   if (!command) return console.log(`Goverun ${version}
 
   goverun up         Start Goverun and set up your organization
+  goverun down       Remove local containers. Add -v to reset all local data.
   goverun login      Sign in to your account
   goverun users      Manage employees and invitations
   goverun deploy     Deploy this app locally
@@ -124,15 +125,19 @@ Run goverun --help for all commands.`)
     && !existsSync(accountFile(state))
   const explicit = args.some(a => a === '--server' || a.startsWith('--server='))
   const company = explicit || process.env.GOVERUN_SERVER !== undefined
+  if (command === 'down') {
+    if (company) throw new Error('goverun down only works locally. Remove --server or unset GOVERUN_SERVER.')
+    return down(args, runtime, state, projectName)
+  }
   const auditServer = command === 'audit' && company && args.some(a => a === '--app' || a.startsWith('--app='))
   const raw = command === 'audit' && args.length === 2 && args[1] === '--raw' && !args[0].startsWith('-')
   const accessArgs = command==='access' ? parseArgs({args,allowPositionals:true,strict:false,options:{
     server:{type:'string'},'token-file':{type:'string'},user:{type:'string'},json:{type:'boolean'}
   }}).positionals : []
   const change = accessArgs.length>=2
-  if (['whoami','logout','setup','users','activate','recover','roles'].includes(command) ||
+  if (['whoami','logout','setup','users','activate','recover','roles','passkey','auth'].includes(command) ||
       ((!fixtures || company) && (command==='login' || change)))
-    return accountCommand(command,args,appId)
+    return accountCommand(command,args,appId,state)
   if (raw && (!fixtures || company)) throw new Error('Use goverun audit APP --json.')
   if (reading && !auditServer && !raw && !change) {
     if (!company && !fixtures) {
@@ -150,8 +155,14 @@ Run goverun --help for all commands.`)
     const script = ['bootstrap', 'recover'].includes(args[0]) ? args.shift().replace(/^recover$/, 'recovery') : 'onprem'
     return run('python3', ['-B', join(root, 'operator', script + '.py'), ...args])
   }
-  const unattended = command==='up' && args.length===1 && args[0]==='--stdin'
-  if (unattended) args=[]
+  let setupOptions={}
+  if (command==='up') {
+    const flag={type:'boolean'}
+    const setup=parseArgs({args,options:{stdin:flag,totp:flag,'no-browser':flag}})
+    setupOptions=setup.values
+    if (Object.keys(setupOptions).length>1) throw new Error('Choose --totp, --no-browser or --stdin.')
+    args=[]
+  }
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
     ...(auditServer ? {json:{type:'boolean'}} : {}),
     trial: {type:'boolean'}, probe: {type:'string'}, compose: {type:'string'}, catalog: {type:'boolean'}, sample: {type:'string'},
@@ -164,8 +175,8 @@ Run goverun --help for all commands.`)
   if (company && values.server !== undefined && !values.server.trim()) throw new Error('Specify your Goverun server URL.')
   const { trial, probe = '/' } = values
   if (trial || values.probe !== undefined) {
-    if (command !== 'check' || !trial || positionals.length || Object.keys(values).some(k => !['trial','probe'].includes(k)))
-      throw new Error('Run goverun check --trial [--probe PATH] from the app directory.')
+    if (command !== 'check' || !trial || positionals.length || Object.keys(values).some(k => !['trial','probe','app'].includes(k)))
+      throw new Error('Run goverun check --trial [--app ID] [--probe PATH] from the app directory.')
     if (!/^\/(?!\/)[A-Za-z0-9._~/-]*$/.test(probe) || probe.split('/').some(s => s === '.' || s === '..' || s === '.goverun'))
       throw new Error('Use an application GET path such as / or /books.')
     delete values.trial
@@ -196,7 +207,7 @@ Run goverun --help for all commands.`)
       throw new Error('Use goverun --help for local inspection options.')
     const dir = resolve(positionals[0] ?? '.')
     const config = policy(dir)
-    const id = appId(values.app ?? config?.appId ?? basename(dir))
+    const id = appId(values.app ?? config?.appId ?? directoryId(dir))
     if (config && (config.appId !== id || (values.schema && values.schema !== (config.schema ?? 'public'))))
       throw new Error('Inspect the same app and schema as governance.json.')
     if (values.catalog && values.link) throw new Error('--catalog only reads metadata. Link after checking the policy.')
@@ -253,10 +264,14 @@ Run goverun --help for all commands.`)
     COMPOSE_PROJECT_NAME: projectName,
     GOVERUN_SQL_IMAGE: bundled ? read(join(runtime, 'images.json')).sql : undefined,
   }
+  function useLocalInstallation() {
+    const {host} = checkInstallation(runtime,state,projectName)
+    Object.assign(env,{DOCKER_HOST:host,DOCKER_CONTEXT:undefined,COMPOSE_DISABLE_ENV_FILE:'1'})
+  }
   const executeLocal = (settings, execute, ...cmd) => {
     const home = settings.GOVERUN_STATE_DIR
-    if (bundled && cmd[0] !== 'create') settings.GOVERUN_MOUNTS ??= mounts(runtime,home)
-    if (bundled && ['up','deploy'].includes(cmd[0])) localNetworks(home,cmd[1],settings.GOVERUN_SUBNET_PREFIX)
+    if ((bundled || trial) && cmd[0] !== 'create') settings.GOVERUN_MOUNTS ??= mounts(runtime,home)
+    if ((bundled || trial) && ['up','deploy'].includes(cmd[0])) localNetworks(home,cmd[1],settings.GOVERUN_SUBNET_PREFIX)
     return execute('bash',[join(runtime,'goverun'), ...cmd],settings,command === 'seed' ? batch(positionals[0]).bytes : undefined)
   }
   const invoke = (...cmd) => executeLocal(env,run,...cmd)
@@ -271,7 +286,7 @@ Run goverun --help for all commands.`)
     const manifest = join(project, 'manifest.json')
     const config = existing ? policy(project) : null
     const declared = config?.appId ?? (existing && existsSync(manifest) ? read(manifest).appId : null)
-    const id = appId(values.app ?? declared ?? basename(project))
+    const id = appId(values.app ?? declared ?? (existing ? directoryId(project) : basename(project)))
     if (declared != null && id !== declared) throw new Error('App ID must match the project configuration.')
     env.GOVERUN_PROJECT_DIR = project
     if (!existing) {
@@ -288,7 +303,6 @@ Run goverun --help for all commands.`)
     const {source, samples} = config ? localSource(project, id) : {}
     if (config && source === undefined)
       throw new Error('No saved development link for this app in the current profile. Ask the Goverun skill to reconnect this app, or run goverun inspect --compose SERVICE --link for local PostgreSQL.')
-    if (trial && !bundled) throw new Error('Use the installed Goverun CLI to run a trial.')
     const schema = config && snapshot(config,source,command !== 'deploy')
     if (schema && command === 'deploy') {
       const n = Object.keys(schema.tables).length
@@ -313,9 +327,10 @@ Run goverun --help for all commands.`)
         executeLocal(settings,execute,'up')
         return executeLocal(settings,execute,'deploy',id)
       }
-      if (trial) return await withTrial(runtime,env,id,probe,deploy)
+      if (trial) return await withTrial(runtime,env,id,probe,schema,deploy)
       if (!fixtures) {
         if (!existsSync(accountFile(state))) throw new Error('Run goverun up to create your organization first.')
+        useLocalInstallation()
         env.GOVERUN_SESSION_FILE=await localAdministrator()
       }
       return deploy(env,run)
@@ -326,10 +341,11 @@ Run goverun --help for all commands.`)
   if (values.app || !['up','stop','login','access','audit'].includes(command)) throw new Error(help)
   if (['up', 'stop'].includes(command)) {
     if (positionals.length) throw new Error(help)
+    if (!fixtures) useLocalInstallation()
     if (command==='up' && !fixtures) {
-      prepareAccounts(state)
+      prepareAccounts(state,projectName)
       invoke(command)
-      return initialize(state,unattended)
+      return initialize(state,setupOptions)
     }
     return invoke(command)
   }

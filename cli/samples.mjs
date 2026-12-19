@@ -22,17 +22,19 @@ export function validateSamples(samples, {version, tables}) {
   for (const [name, rows] of Object.entries(samples)) {
     const table = tables[name]
     const mapped = table?.scope === 'mapped' && table.owner === 'id'
+    if (mapped && table.provision)
+      throw new Error('Automatic profiles must start empty. Link the development database again without a profile sample.')
     if ((!mapped && table?.scope !== 'shared') || table.protectedRead)
       throw new Error('Samples require ordinary read-only catalogs or mapped identity tables.')
     if (!Array.isArray(rows) || rows.length < 1 || rows.length > 20)
       throw new Error('Supply 1 to 20 synthetic rows per table.')
-    const allowed = new Set(['id', ...(table.select ?? [])])
+    const allowed = new Set(['id', ...(table.select ?? []), ...(table.importOnly ?? [])])
     const ids = new Set()
     for (const row of rows) {
       if (!row || typeof row !== 'object' || Array.isArray(row) || row.id == null || ids.has(row.id)
           || Object.keys(row).some(k => !allowed.has(k))
           || table.columns.some(c => c.required && c.default === null && row[c.name] == null))
-        throw new Error(name + ': provide distinct IDs and required fields using only readable columns.')
+        throw new Error(name + ': provide distinct IDs and required fields using only readable or importOnly columns.')
       ids.add(row.id)
     }
     if (mapped) {

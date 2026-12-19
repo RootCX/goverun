@@ -251,28 +251,14 @@ impl RbacExtension {
         exec(pool,
             "CREATE OR REPLACE FUNCTION rootcx_system.expand_roles(assigned TEXT[])
              RETURNS TEXT[] AS $$
-             DECLARE
-                 expanded TEXT[] := '{}';
-                 stack TEXT[] := COALESCE(assigned, '{}');
-                 cur TEXT; parents TEXT[]; p TEXT; depth INT := 0;
-             BEGIN
-                 WHILE COALESCE(array_length(stack, 1), 0) > 0 AND depth < 64 LOOP
-                     cur := stack[array_upper(stack, 1)];
-                     stack := stack[1:array_upper(stack, 1) - 1];
-                     depth := depth + 1;
-                     IF NOT (cur = ANY(expanded)) THEN
-                         expanded := array_append(expanded, cur);
-                         SELECT inherits INTO parents FROM rootcx_system.rbac_roles WHERE name = cur;
-                         IF parents IS NOT NULL THEN
-                             FOREACH p IN ARRAY parents LOOP
-                                 IF NOT (p = ANY(expanded)) THEN stack := array_append(stack, p); END IF;
-                             END LOOP;
-                         END IF;
-                     END IF;
-                 END LOOP;
-                 RETURN expanded;
-             END;
-             $$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, rootcx_system",
+                 WITH RECURSIVE expanded(name) AS (
+                     SELECT unnest(assigned)
+                     UNION
+                     SELECT unnest(r.inherits)
+                     FROM expanded e JOIN rootcx_system.rbac_roles r ON r.name=e.name
+                 )
+                 SELECT COALESCE(array_agg(name), '{}'::text[]) FROM expanded WHERE name IS NOT NULL
+             $$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, rootcx_system",
         ).await?;
 
         exec(pool,

@@ -27,6 +27,12 @@ cleanup() {
 trap cleanup EXIT
 cd "$state"
 npm install --global --prefix "$state/bin" --ignore-scripts --offline --no-audit --no-fund "$archive"
+if [[ "${GOVERUN_TEST_NO_WEB:-0}" == 1 ]]; then
+  # Exercise the supported Core-only profile on this disposable install.
+  grep -q '^ *GOVERUN_WEB_DOMAIN:' "$config"
+  sed '/^ *GOVERUN_WEB_DOMAIN:/d' "$config" > "$state/no-web.yaml"
+  cp "$state/no-web.yaml" "$config"
+fi
 cp -Rp "$here/portal" .
 chmod 644 portal/server.mjs
 cp -Rp "$here/../web/fixture" probe
@@ -39,4 +45,8 @@ ports=$(node --input-type=module -e '
   servers.forEach(s=>s.close())')
 read -r GOVERUN_CORE_PORT GOVERUN_WEB_PORT <<< "$ports"
 export GOVERUN_CORE_PORT GOVERUN_WEB_PORT
-node "$here/accounts.mjs"
+if [[ "${GOVERUN_TEST_PASSKEYS:-0}" == 1 ]]; then
+  node "$here/../web/passkeys.cjs"
+else
+  node "$here/accounts.mjs"
+fi

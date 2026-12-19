@@ -19,6 +19,7 @@ pub struct Identity {
 pub(crate) struct ExpiringIdentity {
     pub identity: Identity,
     pub expires_at: i64,
+    pub session_id: Option<Uuid>,
 }
 
 pub struct AudienceIdentity {
@@ -79,9 +80,10 @@ async fn authenticate_expiring(parts: &Parts, state: &SharedRuntime) -> Result<E
     let claims = jwt::decode_unscoped(&auth_config(parts, state), bearer_token(parts)?)
         .map_err(|_| ApiError::Unauthorized("invalid token".into()))?;
     let expires_at = claims.exp;
+    let session_id = claims.session_id;
     let identity = identity_from_claims(state, claims).await?;
     crate::governance::request_audit::authenticated(parts, identity.user_id);
-    Ok(ExpiringIdentity { identity, expires_at })
+    Ok(ExpiringIdentity { identity, expires_at, session_id })
 }
 
 pub async fn authenticate_parts_for_audience(

@@ -37,6 +37,8 @@ delivery: false
 identitySecret: ""
 # Fresh tenant only. Secret key sha256 holds the hex digest of the installation key.
 nativeAuthSecret: ""
+# Exact HTTPS Core origin for browser passkeys. Do not use the applications domain.
+nativeAuthOrigin: ""
 # Optional Secret containing actions.json. Only Core can read this policy.
 actionsSecret: ""
 

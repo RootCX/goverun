@@ -47,8 +47,22 @@ pub(crate) struct PermissionDeclarationResponse {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RoleAssignment {
-    user_id: Uuid,
+    user_id: Option<Uuid>,
+    email: Option<String>,
     role: String,
+}
+
+impl RoleAssignment {
+    async fn target(&self, db: &mut sqlx::PgConnection, actor: Uuid, revoke: bool) -> Result<Uuid, ApiError> {
+        if self.role == "admin" && routes::accounts::enabled() {
+            routes::accounts::lock_admin_change(db, actor).await?;
+        }
+        match (self.user_id, &self.email) {
+            (Some(id), None) => Ok(id),
+            (None, Some(email)) => Ok(routes::accounts::account_by_email(db, email, revoke).await?.0),
+            _ => Err(ApiError::BadRequest("Specify either userId or email".into())),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -246,11 +260,21 @@ pub(crate) async fn assign_role(
     }
 
     let mut tx = role_change(&pool, identity.user_id).await?;
+    let target = body.target(&mut tx, identity.user_id, false).await?;
+    if body.role == "admin" && crate::routes::accounts::enabled() {
+        let eligible: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM rootcx_system.users WHERE id=$1 AND disabled_at IS NULL
+                AND rootcx_system.native_credentials_allowed(id))",
+        ).bind(target).fetch_one(&mut *tx).await?;
+        if !eligible {
+            return Err(ApiError::Conflict("Administrator must be active and able to sign in".into()));
+        }
+    }
     sqlx::query("INSERT INTO rootcx_system.rbac_assignments (user_id, role) VALUES ($1, $2) ON CONFLICT DO NOTHING")
-        .bind(body.user_id).bind(&body.role).execute(&mut *tx).await?;
+        .bind(target).bind(&body.role).execute(&mut *tx).await?;
 
     tx.commit().await?;
-    wm(&rt).invalidate_for_principal(body.user_id).await;
+    wm(&rt).invalidate_for_principal(target).await;
     Ok(Json(json!({ "message": format!("role '{}' assigned", body.role) })))
 }
 
@@ -263,28 +287,32 @@ pub(crate) async fn revoke_role(
     require_admin(&pool, identity.user_id).await?;
 
     let mut tx = role_change(&pool, identity.user_id).await?;
-    let admin_count: i64 = sqlx::query_scalar(
-        if crate::routes::accounts::enabled() {
-            "SELECT COUNT(*) FROM (SELECT 1 FROM rootcx_system.rbac_assignments r
-               JOIN rootcx_system.native_accounts a ON a.user_id=r.user_id
-               JOIN rootcx_system.users u ON u.id=r.user_id
-              WHERE r.role='admin' AND u.disabled_at IS NULL FOR UPDATE OF r) t"
+    let target = body.target(&mut tx, identity.user_id, true).await?;
+    if body.role == "admin" {
+        let remaining = if crate::routes::accounts::enabled() {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT FROM rootcx_system.rbac_assignments r
+                    JOIN rootcx_system.users u ON u.id=r.user_id
+                    WHERE r.role='admin' AND r.user_id<>$1 AND u.disabled_at IS NULL
+                    AND rootcx_system.native_credentials_allowed(r.user_id))",
+            ).bind(target).fetch_one(&mut *tx).await?
         } else {
-            "SELECT COUNT(*) FROM (SELECT 1 FROM rootcx_system.rbac_assignments WHERE role = 'admin' FOR UPDATE) t"
-        },
-    ).fetch_one(&mut *tx).await?;
-
-    if body.role == "admin" && admin_count <= 1 {
-        return Err(ApiError::BadRequest("cannot revoke the last admin".into()));
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM (SELECT 1 FROM rootcx_system.rbac_assignments WHERE role='admin' FOR UPDATE) t",
+            ).fetch_one(&mut *tx).await? > 1
+        };
+        if !remaining {
+            return Err(ApiError::BadRequest("cannot revoke the last admin".into()));
+        }
     }
 
     let r = sqlx::query("DELETE FROM rootcx_system.rbac_assignments WHERE user_id = $1 AND role = $2")
-        .bind(body.user_id).bind(&body.role).execute(&mut *tx).await?;
+        .bind(target).bind(&body.role).execute(&mut *tx).await?;
     tx.commit().await?;
 
     if r.rows_affected() == 0 { return Err(ApiError::NotFound(format!("assignment not found for role '{}'", body.role))); }
 
-    wm(&rt).invalidate_for_principal(body.user_id).await;
+    wm(&rt).invalidate_for_principal(target).await;
     Ok(Json(json!({ "message": format!("role '{}' revoked", body.role) })))
 }
 

@@ -199,9 +199,13 @@ pub(crate) fn field_types(entity: &EntityContract) -> Result<FieldTypes, String>
         .iter()
         .map(|field| Ok((field.name.clone(), Field::from_field(field)?)))
         .collect::<Result<FieldTypes, String>>()?;
-    // System fields last so a manifest can never shadow one as sensitive and
-    // hide `id` from every response.
-    types.extend(system_field_types());
+    // A native ORM can own private business timestamps. The primary key
+    // remains a system field even if the caller supplied a shadow field.
+    for (name, field) in system_field_types() {
+        if name == "id" || !types.get(&name).is_some_and(|f| f.sensitive) {
+            types.insert(name, field);
+        }
+    }
     Ok(types)
 }
 

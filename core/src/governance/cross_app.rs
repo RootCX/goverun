@@ -235,7 +235,7 @@ fn validate_requested_fields(
     // System identifiers are part of the collection contract.  They must not
     // be accidentally removed by an overly narrow administrator projection.
     for required in ["id", "created_at", "updated_at"] {
-        if types.contains_key(required) && !seen.contains(required) {
+        if types.get(required).is_some_and(|field| !field.sensitive) && !seen.contains(required) {
             result.push(required.to_string());
         }
     }

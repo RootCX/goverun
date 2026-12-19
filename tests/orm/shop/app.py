@@ -4,7 +4,7 @@ import os
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from sqlalchemy import (Boolean, Column, Enum, Float, ForeignKey, Integer, MetaData, String,
+from sqlalchemy import (Boolean, Column, DateTime, Enum, Float, ForeignKey, Integer, MetaData, String,
                         create_engine, delete, func, insert, select, text, update)
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, declarative_base
@@ -31,7 +31,8 @@ class Customer(Base):
     id = Column(Integer, primary_key=True)
     email = Column(String(100), unique=True, nullable=False)
     name = Column(String(100), nullable=False)
-    password = Column(String(255))
+    password = Column(String(255), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False)
     is_oauth_user = Column(Boolean, nullable=False)
 
 

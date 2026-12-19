@@ -1,11 +1,41 @@
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { basename } from 'node:path'
+
+const reserved = /^(core|postgres|rootcx|pooled|public|information_schema|rootcx_system|rootcx_ext|pgmq|cron|control|operator)$|^pg_/
+
+export function appId(name, company = false) {
+  const id = name.replaceAll('-', '_')
+  if (id.length > (company ? 41 : 31) || !/^[a-z][a-z0-9_]*$/.test(id) || reserved.test(id))
+    throw new Error('Use a lowercase app name starting with a letter, or pass --app <name>.')
+  return id
+}
+
+// Only infer names for undeclared local apps. Never rewrite a policy or an explicit ID.
+export function directoryId(directory) {
+  const name = basename(directory)
+  const id = name.toLowerCase().replaceAll('-', '_')
+  if (/^[a-z][a-z0-9_]{0,30}$/.test(id) && !reserved.test(id)) return id
+  const label = id.replace(/[^a-z0-9]+/g, '_').slice(0, 15).replace(/^_+|_+$/g, '')
+  const suffix = createHash('sha256').update(name).digest('hex').slice(0, 10)
+  return ['app', label, suffix].filter(Boolean).join('_')
+}
+
+export function localDocker() {
+  const { PATH, HOME, DOCKER_CONFIG, DOCKER_CONTEXT, DOCKER_HOST } = process.env
+  const env = { PATH, HOME, DOCKER_CONFIG }
+  const host = (!DOCKER_CONTEXT && DOCKER_HOST) || spawnSync('docker',
+    ['context','inspect',...(DOCKER_CONTEXT ? [DOCKER_CONTEXT] : []),'--format','{{.Endpoints.docker.Host}}'],
+    { env, encoding:'utf8', timeout:10000 }).stdout?.trim()
+  if (!host?.startsWith('unix:///')) throw new Error('Goverun requires a local Docker socket.')
+  return { ...env, DOCKER_HOST:host }
+}
 
 // Use the same local operator boundary as Compose. Never use a development
 // database, forward a session token, or run diagnostics on a remote engine.
 export function localProject(project) {
   if (!/^[a-z0-9][a-z0-9_-]*$/.test(project)) throw new Error('Invalid local project name.')
-  const { HOME, PATH, DOCKER_CONFIG, DOCKER_CONTEXT, DOCKER_HOST } = process.env
-  const env = { HOME, PATH, DOCKER_CONFIG }
+  const env = localDocker()
   function docker(args, input) {
     const result = spawnSync('docker',args,{env,input,encoding:'utf8',timeout:15000,maxBuffer:4194304})
     if (result.error?.code === 'ENOENT') throw new Error('Install Docker to inspect local apps.')
@@ -14,10 +44,6 @@ export function localProject(project) {
       : 'Could not reach Docker. Start Docker and try again.')
     return result.stdout.trim()
   }
-  const host = (!DOCKER_CONTEXT && DOCKER_HOST) || docker(['context','inspect',...(DOCKER_CONTEXT ? [DOCKER_CONTEXT] : []),
-    '--format','{{.Endpoints.docker.Host}}'])
-  if (!host.startsWith('unix:///')) throw new Error('Local app inspection requires a local Docker socket.')
-  env.DOCKER_HOST = host
   const format = '{{.ID}}\t{{.Label "com.docker.compose.service"}}\t{{.State}}\t{{.Status}}\t{{.Ports}}\t{{.Label "io.goverun.deployment"}}'
   const output = docker(['ps','--all','--no-trunc','--filter','label=com.docker.compose.project='+project,'--format',format])
   const services = new Map()
@@ -100,6 +126,7 @@ WITH roles AS (
   FROM rbac_roles WHERE starts_with(name,'local:'||:'app'||':')
 ), users AS (
   SELECT username,u.id,u.disabled_at, i.user_id IS NOT NULL AS linked,
+    EXISTS(SELECT FROM orm_profile_holds h WHERE h.app_id=:'app' AND h.user_id=u.id) AS held,
     CASE WHEN u.id IS NULL THEN permissions ELSE resolve_permissions(u.id) END AS rights
   FROM roles LEFT JOIN rootcx_system.users u ON u.email=username||'@'||:'app'||'.test'
   LEFT JOIN orm_identities i ON i.app_id=:'app' AND i.user_id=u.id
@@ -108,8 +135,9 @@ WITH roles AS (
 SELECT json_build_object(
   'needsLink', EXISTS(SELECT 1 FROM orm_contracts c JOIN orm_revisions r ON r.id=c.revision,
     jsonb_each(r.contract->'tables') t WHERE c.app_id=:'app' AND t.value->>'scope'='mapped'),
+  'autoProvision', EXISTS(SELECT FROM orm_contracts WHERE app_id=:'app' AND profile_table IS NOT NULL),
   'users', ARRAY(SELECT json_build_object(
-    'user',username, 'linked',linked, 'pending',id IS NULL, 'disabled',disabled_at IS NOT NULL,
+    'user',username, 'linked',linked, 'held',held, 'pending',id IS NULL, 'disabled',disabled_at IS NOT NULL,
     'invoke',disabled_at IS NULL AND match_permission(rights,'app:'||:'app'||':invoke'),
     'grants',ARRAY(SELECT DISTINCT substring(p FROM length('app:'||:'app'||':')+1)
       FROM unnest(rights) p WHERE starts_with(p,'app:'||:'app'||':') AND p<>'app:'||:'app'||':invoke' ORDER BY 1),

@@ -1,7 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { basename } from 'node:path'
 import { parseArgs } from 'node:util'
-import { access, activity, description, localProject } from './local.mjs'
+import { access, activity, description, directoryId, localProject } from './local.mjs'
 import { accessList, auditList, describe, listApps } from './display.mjs'
 import { companyView } from './company.mjs'
 
@@ -42,9 +41,7 @@ function currentApp(remote) {
     return id
   }
   if (remote) throw new Error('Pass an app name or run inside an app with governance.json or manifest.json.')
-  const name = basename(process.cwd())
-  if (!/^[a-z][a-z0-9_-]{0,30}$/.test(name)) throw new Error('Specify an app name or run goverun ps -a to list apps.')
-  return name
+  return directoryId(process.cwd())
 }
 
 function filters({limit='20',since,changes,denied,requests,trace='',user=''}) {

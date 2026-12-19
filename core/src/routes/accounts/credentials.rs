@@ -6,10 +6,13 @@ use sha1::Sha1;
 use subtle::ConstantTimeEq;
 
 pub fn validate(password: &str) -> Result<(), ApiError> {
-    if password.chars().count() < 15 || password.len() > 512 {
+    if password.len() > 512 {
         return Err(ApiError::BadRequest(
-            "Use 15 or more characters, up to 512 bytes.".into(),
+            "Password is too long. Try a shorter one.".into(),
         ));
+    }
+    if password.chars().count() < 8 {
+        return Err(ApiError::BadRequest("Use at least 8 characters.".into()));
     }
     Ok(())
 }
@@ -64,6 +67,15 @@ pub fn verify(seed: &str, otp: &str, previous: i64) -> Result<i64, ApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn password_length_counts_characters_and_caps_bytes() {
+        assert!(validate(&"🦀".repeat(7)).is_err());
+        assert!(validate(&"🦀".repeat(8)).is_ok());
+        assert!(validate(&"é".repeat(256)).is_ok());
+        assert!(validate(&("é".repeat(256) + "x")).is_err());
+    }
+
     #[test]
     fn rfc6238_vectors_and_replay() {
         let key = b"12345678901234567890";

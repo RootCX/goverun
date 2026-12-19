@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Goverun · Passkey</title>
+<style nonce="__NONCE__">
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100svh;display:grid;place-items:center;background:#f7f9fc;color:#141b2a;font:16px/1.5 system-ui,sans-serif}
+  main{width:min(440px,94vw);padding:clamp(24px,6vw,42px);border:1px solid #e0e5ed;background:white;border-radius:20px;box-shadow:0 12px 32px #1e395809}
+  header{display:flex;gap:10px;align-items:center;font-size:20px;font-weight:650;letter-spacing:-.7px}
+  svg{color:#145ee6}h1{font-size:26px;letter-spacing:-.9px;line-height:1.2;margin:32px 0 12px}
+  p,footer{margin:0;color:#505d72;font-size:15px;overflow-wrap:anywhere}
+  button{font:inherit;font-weight:550;cursor:pointer;border:0;border-radius:9px;padding:12px;width:100%;margin:24px 0 0;background:#145ee6;color:white}
+  button:disabled{opacity:.65;cursor:wait}#cancel{margin:4px 0 0;background:white;color:#435168}
+  footer{margin-top:22px;border-top:1px solid #e6eaf0;padding-top:18px;font-size:13px}
+</style>
+<main>
+<header><svg aria-hidden="true" width="26" height="24" viewBox="0 0 26 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M9 2H2v20h7M17 2h7v20h-7"/></svg>Goverun</header>
+<h1>Continue with a passkey</h1>
+<p role="status">Checking your request…</p>
+<button id="go" hidden></button>
+<button id="cancel" hidden>Cancel</button>
+<footer>Only continue if you started this request in your terminal.</footer>
+</main>
+<script nonce="__NONCE__">
+const title=document.querySelector('h1'), info=document.querySelector('p')
+const go=document.querySelector('#go'), cancel=document.querySelector('#cancel')
+const [ticket,port,path]=location.hash.slice(1).split('.')
+history.replaceState(null,'',location.pathname)
+const callback='http://127.0.0.1:'+port+'/'+path
+const decode=s=>Uint8Array.from(atob(s.replaceAll('-','+').replaceAll('_','/')),c=>c.charCodeAt(0))
+const encode=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replaceAll('+','-').replaceAll('/','_').replaceAll('=','')
+async function post(route,body){
+  const res=await fetch(location.pathname+'/'+route,{method:'POST',credentials:'omit',redirect:'error',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket,...body})})
+  if(!res.ok) throw new Error()
+  return res.json()
+}
+async function run(){
+  if(!/^[\w-]{43}$/.test(ticket)||!/^[\w-]{43}$/.test(path)||!/^\d{4,5}$/.test(port)||+port<1024||+port>65535) throw new Error()
+  if(!window.PublicKeyCredential || !window.isSecureContext) {
+    info.textContent='Open the link on this computer in a browser that supports passkeys.'
+    return
+  }
+  const {publicKey,purpose}=await post('options')
+  const create=purpose==='register'
+  publicKey.challenge=decode(publicKey.challenge)
+  if(create) publicKey.user.id=decode(publicKey.user.id)
+  for(const item of publicKey.excludeCredentials??[]) item.id=decode(item.id)
+  const [heading,prompt,action]={
+    register:['Create your passkey','Save a passkey for '+publicKey.user?.name+' using Touch ID, your device PIN or a security key.','Create passkey'],
+    login:['Sign in to Goverun','Use Touch ID, your device PIN or a security key to sign in to the CLI.','Sign in with a passkey'],
+    add:['Verify your identity','Use your existing passkey before adding another one.','Verify with a passkey'],
+    'passkey-only':['Require passkeys?','All users will be signed out. Passwords and authenticator codes will no longer work.','Require passkeys'],
+    'passkey-preferred':['Allow password and TOTP?','Employees can choose a password and an authenticator app instead of a passkey.','Allow password and TOTP']
+  }[purpose]
+  title.textContent=heading
+  info.textContent=prompt
+  go.textContent=action
+  go.hidden=cancel.hidden=false
+  cancel.onclick=()=>location.replace(callback+'?cancel=1')
+  go.onclick=async()=>{
+    go.disabled=true
+    let credential
+    try {
+      const c=create ? await navigator.credentials.create({publicKey}) : await navigator.credentials.get({publicKey})
+      const r=c.response
+      const response={clientDataJSON:encode(r.clientDataJSON)}
+      if(create) response.attestationObject=encode(r.attestationObject)
+      else Object.assign(response,{authenticatorData:encode(r.authenticatorData),signature:encode(r.signature),userHandle:encode(r.userHandle)})
+      credential={type:c.type,id:c.id,rawId:encode(c.rawId),response}
+    } catch (e) {
+      go.disabled=false
+      info.textContent=e.name==='InvalidStateError'?'That authenticator is already registered. Choose another device.':'Could not verify your passkey. Try again or cancel to return to the terminal.'
+      return
+    }
+    try {
+      const {code}=await post('complete',{credential})
+      location.replace(callback+'?code='+encodeURIComponent(code))
+    } catch { expired() }
+  }
+}
+function expired(){
+  go.hidden=true
+  info.textContent='This request is unavailable or has expired. Run the command again in your terminal.'
+}
+run().catch(expired)
+</script>
+</html>

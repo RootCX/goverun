@@ -259,10 +259,11 @@ async function execute() {
     if (command !== "import") await api("/apps", contract)
     const db = new SQL(process.env.LOCAL_DATABASE_URL!)
     const mapped = contract.collections?.some(t => t.scope === "mapped")
+    const automatic = contract.collections?.some(t => "provision" in t && t.provision != null)
     let linked = false
     try {
       await provision(db, contract, process.env.CONNECTOR_SECRET ?? "")
-      if (!signed && mapped && !samples) {
+      if (!signed && mapped && !automatic && !samples) {
         const [row] = await db`SELECT 1 FROM rootcx_system.orm_identities i
           JOIN rootcx_system.users u ON u.id=i.user_id WHERE i.app_id=${app} AND u.email=${email}`
         linked = Boolean(row)
@@ -272,8 +273,9 @@ async function execute() {
     }
     entities = contract.dataContract.map((t) => t.entityName)
     console.log(`Deployed ${app} · http://${app.replaceAll("_", "-")}.localhost:${process.env.GOVERUN_WEB_PORT || "9101"}`)
-    if (signed && mapped) console.log("Private rows require a verified customer link.")
-    if (!signed && mapped && !samples)
+    if (automatic) console.log("Goverun creates a private profile on first authorized use.")
+    else if (signed && mapped) console.log("Private rows require a verified customer link.")
+    else if (mapped && !samples)
       console.log(linked ? `Customer linked · ${email}` : `No customer linked to ${email}. Private customer rows are unavailable.`)
     console.log(`Inspect access    ./goverun access ${app}`)
     console.log(`View activity     ./goverun audit ${app}`)

@@ -13,6 +13,7 @@ impl Table {
     }
 
     pub(super) fn check_scope(&self) -> Result<(), RuntimeError> {
+        self.check_provision()?;
         if self.protected_read.is_some() && self.scope.is_none() {
             return Err(invalid("protectedRead requires a version 2 contract"));
         }

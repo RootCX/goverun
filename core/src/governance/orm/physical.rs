@@ -1,6 +1,6 @@
 //! Build PostgreSQL objects only from a validated, bounded catalog contract.
 //! Logical fields drive authorization. They never decide physical precision.
-use super::{Column, Contract, Index, Reference, Scope, Table, invalid};
+use super::{Column, Contract, Index, Reference, Scope, Table, invalid, varchar};
 use crate::{
     RuntimeError,
     manifest::{self, quote_ident as q, quote_literal as lit},
@@ -15,7 +15,18 @@ impl Column {
             .as_deref()
             .ok_or_else(|| invalid("missing enum name"))?;
         manifest::validate_new_ident(&name.to_ascii_lowercase(), "enum")?;
-        let labels = &self.enum_values;
+        Self::validate_labels(&self.enum_values)?;
+        if self
+            .default
+            .as_ref()
+            .is_some_and(|v| !self.enum_values.contains(v))
+        {
+            return Err(invalid("invalid enum default"));
+        }
+        Ok(())
+    }
+
+    fn validate_labels(labels: &[String]) -> Result<(), RuntimeError> {
         if !(1..=128).contains(&labels.len())
             || labels.iter().collect::<BTreeSet<_>>().len() != labels.len()
             || labels.iter().any(|label| {
@@ -25,11 +36,40 @@ impl Column {
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b' ' | b'-'))
             })
-            || self.default.as_ref().is_some_and(|v| !labels.contains(v))
         {
-            return Err(invalid("invalid enum labels or default"));
+            return Err(invalid("invalid, duplicate or excessive labels"));
         }
         Ok(())
+    }
+
+    pub(super) fn validate_values(&self) -> Result<(), RuntimeError> {
+        if let Some(labels) = &self.allowed_values {
+            if !matches!(self.sql_type.as_str(), "text" | "character varying")
+                && !varchar(&self.sql_type)
+            {
+                return Err(invalid("allowedValues requires a text or varchar column"));
+            }
+            Self::validate_labels(labels)?;
+        }
+        Ok(())
+    }
+
+    // Only bounded ASCII labels reach this template. Identifiers are quoted
+    // by the DDL builder or by PostgreSQL when comparing the live catalog.
+    pub(super) fn check_expression(&self, column: &str) -> Option<String> {
+        let values = self
+            .allowed_values
+            .as_ref()?
+            .iter()
+            .map(|v| format!("{}::text", lit(v)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let lhs = if self.sql_type == "text" {
+            column.to_owned()
+        } else {
+            format!("({column})::text")
+        };
+        Some(format!("({lhs} = ANY (ARRAY[{values}]))"))
     }
 
     pub(super) fn definition(&self, schema: &str) -> Result<String, RuntimeError> {
@@ -54,7 +94,12 @@ impl Column {
         } else {
             ""
         };
-        Ok(format!("{} {ty}{default}{required}", q(&self.name)))
+        let column = q(&self.name);
+        let check = self
+            .check_expression(&column)
+            .map(|expr| format!(" CHECK {expr}"))
+            .unwrap_or_default();
+        Ok(format!("{column} {ty}{default}{required}{check}"))
     }
 
     pub(super) fn catalog(&self) -> Value {
@@ -193,11 +238,12 @@ impl Table {
         let mut cols = self
             .columns
             .iter()
-            .filter(|c| !matches!(c.name.as_str(), "created_at" | "updated_at"))
             .map(|c| c.definition(schema))
             .collect::<Result<Vec<_>, _>>()?;
         for key in ["created_at", "updated_at"] {
-            cols.push(format!("{key} timestamptz NOT NULL DEFAULT now()"));
+            if !self.columns.iter().any(|col| col.name == key) {
+                cols.push(format!("{key} timestamptz NOT NULL DEFAULT now()"));
+            }
         }
         Ok(format!("CREATE TABLE {table} ({})", cols.join(",")))
     }

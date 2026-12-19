@@ -5,7 +5,9 @@ import { createInterface } from 'node:readline/promises'
 import { Writable } from 'node:stream'
 import { parseArgs } from 'node:util'
 import { accessToken, coreOrigin, remote, saveSession, sessionFile } from './remote.mjs'
-import { safe } from './display.mjs'
+import { passkey } from './passkeys.mjs'
+import { authenticatorCode } from './authenticator.mjs'
+import { inputPrompt, safe } from './display.mjs'
 
 export function localOrigin() {
   const port = process.env.GOVERUN_CORE_PORT ?? '9100'
@@ -18,7 +20,7 @@ const setupKey = home => join(home,'.goverun','bootstrap.key')
 
 // Docker can replace Core during deployment. Its signing and encryption
 // keys must survive recreation and must never be mounted into an app.
-export function prepareAccounts(home) {
+export function prepareAccounts(home,project) {
   const path = accountFile(home)
   if (existsSync(path)) return
   mkdirSync(dirname(path),{mode:0o700,recursive:true})
@@ -35,10 +37,14 @@ export function prepareAccounts(home) {
     ROOTCX_MASTER_KEY:randomBytes(32).toString('hex'),
     ROOTCX_JWT_SECRET:randomBytes(32).toString('hex')
   }
-  writeFileSync(path,JSON.stringify({services:{
-    core:{environment:env},postgres:{environment:{POSTGRES_PASSWORD:password}},
-    operator:{environment:{LOCAL_DATABASE_URL:database}}
-  }}),{flag:'wx',mode:0o600})
+  writeFileSync(path,JSON.stringify({
+    'x-goverun':{project,origin:localOrigin()},
+    volumes:{'postgres-data':{labels:{'io.goverun.profile':randomBytes(16).toString('hex')}}},
+    services:{
+      core:{environment:env},postgres:{environment:{POSTGRES_PASSWORD:password}},
+      operator:{environment:{LOCAL_DATABASE_URL:database}}
+    }
+  }),{flag:'wx',mode:0o600})
 }
 
 async function request(server,path,body,options) {
@@ -49,13 +55,19 @@ async function request(server,path,body,options) {
     redirect:'error',signal:AbortSignal.timeout(20000)
   }).catch(()=>{throw new Error('Cannot reach Goverun at '+server.origin+'. Check the address and TLS certificate.')})
   if (!response.ok) {
+    if (path==='auth/native/passkey/finish') {
+      if (response.status===409) throw new Error('Some active accounts still need a passkey. Run goverun users to check their sign-in methods.')
+      if (response.status===401) throw new Error('Passkey verification failed. Check the account and try again.')
+    }
     const hints={
       400:path.endsWith('/grants') ? 'Check the app policy. Deletion requires explicit permission on a private table.' :
         'Check the email, password length and supplied fields.',
       401:options ? 'Sign in again with goverun login.' : 'Check your credentials and use a fresh authenticator code. After five failures wait five minutes.',
       403:'Your account cannot perform this action.',
       404:'Account, application or feature not found. Check the server and invitation status.',
-      409:path.endsWith('/grants') ? 'Check the active data policy and other roles that grant access.' :
+      409:path==='accounts/enable' ? 'Check whether the account has a passkey required by your policy.' :
+        path.startsWith('roles/') ? 'Check that the email identifies a single account and the sign-in policy allows this change.' :
+        path.endsWith('/grants') ? 'Check that the email identifies a single account, then check the data policy and other roles.' :
         'Check the organization, existing account or administrator role.',
       503:'Core is busy or unavailable. Try again.'
     }
@@ -64,18 +76,7 @@ async function request(server,path,body,options) {
   return response.json().catch(()=>{throw new Error('Invalid reply from Core.')})
 }
 
-function base32(bytes) {
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
-  let out='',bits=0,value=0
-  for (const byte of bytes) {
-    value=(value<<8)|byte
-    bits+=8
-    while (bits>=5) { bits-=5; out+=alphabet[(value>>>bits)&31] }
-  }
-  return out
-}
-
-async function credentials(action,token,lost) {
+async function credentials(action,token,lost,createPasskey=false) {
   if (!process.stdin.isTTY || !process.stderr.isTTY)
     throw new Error('Run this command in an interactive terminal or supply the enrollment JSON with --stdin.')
   let hidden = false
@@ -86,16 +87,26 @@ async function credentials(action,token,lost) {
   const rl=createInterface({input:process.stdin,output,terminal:true,historySize:0})
   rl.on('SIGINT',()=>{rl.close();process.exit(130)})
   async function ask(message,secret=false) {
-    process.stderr.write(message+'  ')
-    hidden=secret
+    const prompt=inputPrompt(message,secret)
+    if (!secret) {
+      // readline redraws the whole line, including the prompt, when editing.
+      let answer
+      do { answer=(await rl.question(prompt)).trim() } while (!answer)
+      return answer
+    }
+    process.stderr.write(prompt)
+    hidden=true
     const text=await rl.question('')
     hidden=false
-    if (secret) process.stderr.write('\n')
-    return secret ? text : text.trim()
+    process.stderr.write('\n')
+    return text
   }
   try {
     const data={}
-    if (action==='bootstrap') data.organization=await ask('Organization')
+    if (action==='bootstrap') {
+      process.stderr.write('\n')
+      data.organization=await ask('Organization name')
+    }
     data.email=await ask(action==='bootstrap' ? 'Administrator email' : 'Email')
     if (action==='login') return {...data,password:await ask('Password',true),code:await ask('Authenticator code',true)}
     if (action==='recover') {
@@ -103,44 +114,77 @@ async function credentials(action,token,lost) {
       if (lost) data.currentPassword=await ask('Current password',true)
       else data.currentCode=await ask('Current authenticator code',true)
     } else data.token=token ?? await ask(action==='bootstrap' ? 'Installation key' : 'Invitation code',true)
-    data.password=await ask('New password (15 characters minimum)',true)
-    if ([...data.password].length<15 || Buffer.byteLength(data.password)>512)
-      throw new Error('Use 15 or more characters, up to 512 bytes.')
-    if (data.password!==await ask('Confirm password',true)) throw new Error('Passwords do not match.')
+    if (createPasskey) return data
+    for (;;) {
+      const password=await ask('New password (8 characters minimum)',true)
+      if (Buffer.byteLength(password)>512) console.error('Password is too long. Try a shorter one.')
+      else if ([...password].length<8) console.error('Use at least 8 characters.')
+      else if (password!==await ask('Confirm password',true)) console.error('Passwords do not match. Try again.')
+      else {
+        data.password=password
+        break
+      }
+    }
     const key=randomBytes(20)
     data.seed=key.toString('hex')
-    process.stderr.write('\nAdd Goverun to your authenticator. Choose a time-based code and enter this private setup key.\n'+base32(key)+'\n\n')
-    data.code=await ask('New authenticator code',true)
+    data.code=await authenticatorCode(data.email,key,ask)
     return data
   } finally {rl.close()}
 }
 
-async function signIn(server,action,v,token) {
-  let data
-  if (v.stdin) {
-    try {data=JSON.parse(readFileSync(0,'utf8'))} catch {throw new Error('Expected credentials as JSON on standard input.')}
-    if (token) data.token=token
-  } else data=await credentials(action,token,v['lost-authenticator'])
-  const result=await request(server,'auth/native/'+action,data)
+async function signIn(server,action,v,token,status) {
+  const useTotp=v.totp || v.stdin || action==='recover'
+  if (!v.stdin) {
+    status??=await request(server,'auth/native/status')
+    if (useTotp && status.policy==='passkey-only') throw new Error('Your organization requires a passkey.')
+    if ((!useTotp || action==='add') && !status.passkeys)
+      throw new Error('Passkeys are unavailable. Update Core and configure its passkey origin, or use --totp if allowed.')
+  }
+  let result
+  if (useTotp && action!=='add') {
+    let data
+    if (v.stdin) {
+      try {data=JSON.parse(readFileSync(0,'utf8'))} catch {throw new Error('Expected credentials as JSON on standard input.')}
+      if (token) data.token=token
+    } else data=await credentials(action,token,v['lost-authenticator'])
+    result=await request(server,'auth/native/'+action,data)
+  } else {
+    let data
+    if (action==='bootstrap'||action==='activate') {
+      data={action,...await credentials(action,token,false,true)}
+    } else if (action==='add' && v.totp) {
+      data={...await credentials('login'),addPasskey:true}
+    } else {
+      data={action:'authenticate',purpose:action}
+    }
+    result=await passkey(server,data,v['no-browser'],request)
+  }
   const file=saveSession(server,result.accessToken)
   if (v.stdin) console.log(JSON.stringify({email:result.email,recovery:result.recovery,session:file}))
   else {
     console.error('Signed in as '+safe(result.email)+' on '+server.origin)
     if (result.recovery) console.error('\nSave this one-time recovery code in a password manager.\n'+safe(result.recovery)+'\n')
     if (action==='login') console.log(file)
+    if (!useTotp && ['activate','bootstrap'].includes(action))
+      console.error('Keep a second way to sign in. Run goverun passkey add to register another authenticator.')
+    if (action==='add') console.error('Passkey added. Next time, run goverun login.')
+    if (action.startsWith('passkey-')) console.error('Organization policy · '+action)
   }
 }
 
-export async function initialize(home,stdin) {
+export async function initialize(home,options) {
   const server=coreOrigin(localOrigin())
   const status=await request(server,'auth/native/status')
   const path=setupKey(home)
   if (status.initialized===false) {
     if (!existsSync(path)) throw new Error('The local setup key is missing. Restore your original Goverun profile.')
-    await signIn(server,'bootstrap',{stdin},readFileSync(path,'utf8'))
+    await signIn(server,'bootstrap',options,readFileSync(path,'utf8'),status)
   } else if (status.initialized!==true) throw new Error('Could not confirm the organization on this server.')
   if (existsSync(path)) unlinkSync(path)
-  if (!stdin && status.initialized) console.log('Run goverun whoami to check your session or goverun login to sign in.')
+  if (!options.stdin && status.initialized) {
+    console.log('Run goverun whoami to check your session or goverun login to sign in.')
+    if (status.passkeys && status.policy!=='passkey-only') console.log('Already using a password and an authenticator app? Run goverun passkey add --totp.')
+  }
 }
 
 export async function localAdministrator() {
@@ -161,25 +205,38 @@ export async function localMapping(command,app,args) {
   return remote(command,app,{server:server.origin,plan:data.plan},[user.id,id])
 }
 
-export async function accountCommand(command,args,appId) {
+export async function accountCommand(command,args,appId,state) {
   const string={type:'string'},flag={type:'boolean'}
   const {values:v,positionals:a}=parseArgs({args,allowPositionals:true,options:{
-    server:string,'token-file':string,stdin:flag,'lost-authenticator':flag,json:flag,provider:string
+    server:string,'token-file':string,stdin:flag,totp:flag,'no-browser':flag,'lost-authenticator':flag,json:flag,provider:string
   }})
   const server=coreOrigin(v.server ?? process.env.GOVERUN_SERVER ?? localOrigin())
   if (v.provider && command!=='login') throw new Error('Use --provider with goverun login.')
   const [action,email,...rest]=a
   const use=()=>{throw new Error('Check goverun '+command+' --help.')}
+  if ((v.totp || v['no-browser']) && (!['setup','activate','login','passkey','auth'].includes(command) ||
+      v.stdin || v.provider || v['token-file'] || (v.totp && v['no-browser'] && command!=='passkey'))) use()
+  if (command==='passkey') {
+    if (a.length!==1 || action!=='add' || v.stdin || v['token-file'] || v['lost-authenticator']) use()
+    return signIn(server,'add',v)
+  }
+  if (command==='auth') {
+    if (action!=='policy' || rest.length || v.stdin || v.totp || v['token-file'] || v['lost-authenticator']) use()
+    const policy=a[1]
+    if (policy===undefined) return console.log((await request(server,'auth/native/status')).policy)
+    if (!['passkey-only','passkey-preferred'].includes(policy)) use()
+    return signIn(server,policy,v)
+  }
   if (v.stdin && !['setup','activate','login','recover'].includes(command)) use()
   if (v['lost-authenticator'] && command!=='recover') use()
   if (command==='login' && action) {
-    if (a.length!==1 || v.stdin || v.provider) use()
+    if (a.length!==1 || v.stdin || v.provider || v.totp || v['no-browser']) use()
     return remote('login',appId(action,true),{...v,server:server.origin},[])
   }
   if (['setup','activate','login','recover'].includes(command)) {
     if (a.length || v['token-file']) use()
     if (command==='login' && !(await request(server,'auth/mode')).native) {
-      if (v.stdin) throw new Error('Password sign-in is unavailable on this server.')
+      if (v.stdin || v.totp || v['no-browser']) throw new Error('Use goverun login with your company provider.')
       return remote('login',null,{...v,server:server.origin},[])
     }
     return signIn(server,command==='setup' ? 'bootstrap' : command,v)
@@ -189,12 +246,20 @@ export async function accountCommand(command,args,appId) {
     if (a.length) use()
     if (command==='whoami') {
       const me=await api('auth/me')
-      return console.log(v.json ? JSON.stringify(me) : safe(me.email)+'  '+server.origin)
+      if (!v.json) return console.log(safe(me.email)+'  '+server.origin)
+      // Only a signed-in local administrator can deploy from the default profile.
+      const local = !v.server && !process.env.GOVERUN_SERVER && !v['token-file'] &&
+        !process.env.GOVERUN_TOKEN && existsSync(accountFile(state))
+      const grants = local ? (await api('permissions')).permissions : []
+      return console.log(JSON.stringify({...me,canDeployLocally:Array.isArray(grants) && grants.includes('*')}))
     }
     if (v['token-file'] || process.env.GOVERUN_TOKEN) throw new Error('Use the saved CLI session for logout.')
-    await api('auth/native/logout',{})
+    const {native}=await request(server,'auth/mode')
+    if (native!==false) await api('auth/native/logout',{})
     unlinkSync(sessionFile(server))
-    return console.log('Signed out of all native sessions.')
+    return console.log(native===false
+      ? 'Signed out of this CLI. Your identity provider session is unchanged.'
+      : 'Signed out of all native sessions.')
   }
   if (command==='users') {
     if (action==='audit' && a.length===1) {
@@ -204,7 +269,7 @@ export async function accountCommand(command,args,appId) {
       for (const e of events) {
         const scope=e.app ? '  '+safe(e.app)+'  '+safe(e.role) : ''
         console.log(safe(e.at).slice(0,19)+'Z  '+(e.allowed?'Allowed':'Denied ')+'  '+safe(e.action).padEnd(10)+'  '+
-          safe(e.actor ?? 'Unverified')+' → '+safe(e.account)+scope)
+          safe(e.actor ?? 'Unverified')+' → '+safe(e.account)+scope+(e.method?' · '+safe(e.method):''))
       }
       return
     }
@@ -213,9 +278,9 @@ export async function accountCommand(command,args,appId) {
       if (v.json) return console.log(JSON.stringify({organization,users},null,2))
       console.log(safe(organization)+'  ·  '+users.length+' accounts')
       const width=users.reduce((n,u)=>Math.max(n,safe(u.email).length),5)
-      console.log('EMAIL'.padEnd(width)+'  STATUS    MFA  ROLE')
+      console.log('EMAIL'.padEnd(width)+'  STATUS    MFA           ROLE')
       for (const u of users)
-        console.log(safe(u.email).padEnd(width)+'  '+safe(u.status).padEnd(8)+'  '+(u.mfa?'On ':'—  ')+'  '+(u.admin?'Administrator':'Member'))
+        console.log(safe(u.email).padEnd(width)+'  '+safe(u.status).padEnd(8)+'  '+safe(u.method || (u.mfa?'On':'—')).padEnd(13)+'  '+(u.admin?'Administrator':'Member'))
       return
     }
     if (!['invite','cancel','disable','enable'].includes(action) || !email || rest.length) use()
@@ -243,10 +308,7 @@ export async function accountCommand(command,args,appId) {
     if (action==='create' && email && rest.length) {
       await api('roles',{name:email,permissions:rest})
     } else if (['assign','revoke'].includes(action) && email && rest.length===1) {
-      const users=await api('users')
-      const user=users.find(u=>u.email===rest[0].toLowerCase())
-      if (!user) throw new Error('No matching account.')
-      await api('roles/'+action,{role:email,userId:user.id})
+      await api('roles/'+action,{role:email,email:rest[0]})
     } else use()
     return console.log('Role updated · '+safe(email))
   }

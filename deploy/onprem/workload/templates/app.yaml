@@ -26,6 +26,8 @@ data:
     listen_port = 15432
     unix_socket_dir =
     auth_type = trust
+    # Keep server float formatting. Never ignore the options packet as a whole.
+    ignore_startup_parameters = extra_float_digits
     auth_file = /config/users
     server_tls_sslmode = verify-full
     server_tls_ca_file = /identity/ca.crt

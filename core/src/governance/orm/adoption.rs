@@ -45,8 +45,10 @@ pub(crate) async fn seed(
     let table = contract
         .tables
         .get(&batch.table)
-        .filter(|t| t.seedable())
-        .ok_or_else(|| invalid("fixtures require a read-only catalog or mapped identity table"))?;
+        .filter(|t| t.seedable() && t.provision.is_none())
+        .ok_or_else(|| {
+            invalid("fixtures require a shared catalog or manually linked identity table")
+        })?;
     let local: bool = sqlx::query_scalar("SELECT EXISTS (
         SELECT FROM rootcx_system.orm_contracts c JOIN rootcx_system.orm_revisions r ON r.id=c.revision
         JOIN rootcx_system.app_installations i ON i.app_id=c.app_id AND i.active
@@ -106,12 +108,15 @@ async fn insert_row(
 ) -> Result<(), ApiError> {
     let override_key = if table.seedable() {
         if row.get("id").is_none_or(|id| id.is_null())
-            || row.keys().any(|k| k != "id" && !table.select.contains(k))
+            || row
+                .keys()
+                .any(|k| k != "id" && !table.select.contains(k) && !table.import_only.contains(k))
             || (table.owner == "id" && !row["id"].as_i64().is_some_and(|id| id > 0))
         {
-            return Err(
-                invalid("catalog rows require id and only explicitly selected columns").into(),
-            );
+            return Err(invalid(
+                "catalog rows require id and only approved readable or import-only columns",
+            )
+            .into());
         }
         "OVERRIDING SYSTEM VALUE"
     } else {

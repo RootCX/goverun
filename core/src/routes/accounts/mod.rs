@@ -2,7 +2,9 @@
 //! a single-use invitation. No public sign-up or email-based account merging.
 mod administration;
 mod credentials;
+mod passkeys;
 
+pub(crate) use administration::account_by_email;
 use super::SharedRuntime;
 use crate::{
     RuntimeError,
@@ -43,6 +45,7 @@ pub(crate) async fn install(pool: &PgPool) -> Result<(), RuntimeError> {
         ));
     }
     if native {
+        passkeys::configuration().map_err(RuntimeError::Auth)?;
         if std::env::var("GOVERUN_BOOTSTRAP_SHA256")
             .ok()
             .and_then(|v| hex::decode(v).ok())
@@ -68,6 +71,18 @@ pub(crate) async fn install(pool: &PgPool) -> Result<(), RuntimeError> {
             .execute(&mut *tx)
             .await
             .map_err(RuntimeError::Schema)?;
+        if !passkeys::configured()
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT FROM rootcx_system.native_passkeys)",
+            )
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(RuntimeError::Schema)?
+        {
+            return Err(RuntimeError::Auth(
+                "Restore GOVERUN_PASSKEY_ORIGIN to sign in with existing passkeys".into(),
+            ));
+        }
     }
     tx.commit().await.map_err(RuntimeError::Schema)
 }
@@ -92,7 +107,7 @@ pub(crate) fn register(router: Router<SharedRuntime>) -> Router<SharedRuntime> {
         .route("/api/v1/accounts/{action}", post(administration::manage))
         .layer(DefaultBodyLimit::max(4096))
         .layer(axum::middleware::from_fn(private));
-    router.merge(accounts)
+    router.merge(accounts).merge(passkeys::routes())
 }
 
 async fn private(
@@ -165,7 +180,11 @@ async fn status(State(rt): State<SharedRuntime>) -> Reply {
         sqlx::query_scalar("SELECT EXISTS(SELECT FROM rootcx_system.native_organization)")
             .fetch_one(rt.pool())
             .await?;
-    Ok(Json(json!({"initialized":ready})))
+    let strict = passkeys::required(rt.pool()).await?;
+    Ok(Json(
+        json!({"initialized":ready, "passkeys":passkeys::configured(),
+        "policy":if strict {"passkey-only"} else {"passkey-preferred"}}),
+    ))
 }
 
 // Limit memory spent on Argon2 independently of the size of the SQL pool.
@@ -197,66 +216,128 @@ async fn activate(State(rt): State<SharedRuntime>, bytes: Bytes) -> Reply {
 async fn enroll(rt: SharedRuntime, input: Enrollment, first: bool) -> Reply {
     let _slot = slot()?;
     let email = address(&input.email)?;
-    let digest = tokens::hash(&input.token);
+    let proof = EnrollmentProof::new(first, email.clone(), &input.token, input.organization)?;
+    let id = proof.id;
     let mut tx = rt.pool().begin().await?;
-    let issuer = if first {
-        let expected = std::env::var("GOVERUN_BOOTSTRAP_SHA256")
-            .ok()
-            .and_then(|v| hex::decode(v).ok())
-            .ok_or_else(denied)?;
-        if !tokens::is_well_formed(&input.token) || !tokens::verify(&expected, &digest) {
-            return Err(denied());
-        }
-        let org = input.organization.as_deref().unwrap_or("").trim();
-        if org.is_empty() || org.len() > 120 || org.chars().any(char::is_control) {
-            return Err(bad());
-        }
-        let created = sqlx::query(
-            "INSERT INTO rootcx_system.native_organization(name) VALUES($1) ON CONFLICT DO NOTHING",
-        )
-        .bind(org)
-        .execute(&mut *tx)
-        .await?;
-        if created.rows_affected() != 1 {
-            return Err(ApiError::Conflict(
-                "Organization already initialized".into(),
-            ));
-        }
-        None
-    } else {
-        let uid:Uuid=sqlx::query_scalar("DELETE FROM rootcx_system.native_invitations i USING rootcx_system.users u
-            WHERE i.email=$1 AND i.digest=$2 AND i.expires_at>now() AND u.id=i.issuer
-            AND u.disabled_at IS NULL AND rootcx_system.has_permission(u.id,'*') RETURNING i.issuer")
-            .bind(&email).bind(digest.as_slice()).fetch_optional(&mut *tx).await?.ok_or_else(denied)?;
-        Some(uid)
-    };
-    let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO rootcx_system.users(email) VALUES($1) ON CONFLICT DO NOTHING RETURNING id",
-    )
-    .bind(&email)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(denied)?;
+    passkeys::allow_totp(&mut tx).await?;
+    proof.create(&mut tx, "totp").await?;
     let recovery =
         set_credentials(&rt, &mut tx, id, input.password, &input.seed, &input.code).await?;
-    audit::set_context(&mut tx, Some(issuer.unwrap_or(id)), None, "").await?;
-    sqlx::query("INSERT INTO rootcx_system.rbac_assignments(user_id,role) VALUES($1,$2)")
-        .bind(id)
-        .bind(if first { "admin" } else { "base" })
-        .execute(&mut *tx)
-        .await?;
-    record(
-        &mut tx,
-        Some(id),
-        Some(id),
-        if first { "bootstrap" } else { "activate" },
-        true,
-        json!({"issuer":issuer}),
-    )
-    .await?;
     let response = session(&rt, &mut tx, id, &email, Some(recovery)).await?;
     tx.commit().await?;
     Ok(response)
+}
+
+#[derive(serde::Serialize, Deserialize)]
+struct EnrollmentProof {
+    id: Uuid,
+    email: String,
+    digest: [u8; 32],
+    organization: Option<String>,
+}
+
+impl EnrollmentProof {
+    fn new(
+        first: bool,
+        email: String,
+        token: &str,
+        organization: Option<String>,
+    ) -> Result<Self, ApiError> {
+        if !tokens::is_well_formed(token) {
+            return Err(denied());
+        }
+        if first != organization.is_some() {
+            return Err(bad());
+        }
+        let proof = Self {
+            id: Uuid::new_v4(),
+            email,
+            digest: tokens::hash(token),
+            organization,
+        };
+        proof.validate()?;
+        Ok(proof)
+    }
+
+    fn validate(&self) -> Result<(), ApiError> {
+        if let Some(org) = &self.organization {
+            let expected = std::env::var("GOVERUN_BOOTSTRAP_SHA256")
+                .ok()
+                .and_then(|v| hex::decode(v).ok())
+                .ok_or_else(denied)?;
+            if !tokens::verify(&expected, &self.digest) {
+                return Err(denied());
+            }
+            if org.trim().is_empty() || org.len() > 120 || org.chars().any(char::is_control) {
+                return Err(bad());
+            }
+        }
+        Ok(())
+    }
+
+    // Consume the invitation or initialize the tenant only after the ceremony succeeds.
+    async fn create(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        method: &str,
+    ) -> Result<(), ApiError> {
+        self.validate()?;
+        let Self {
+            id,
+            email,
+            digest,
+            organization,
+        } = self;
+        let id = *id;
+        let first = organization.is_some();
+        let issuer = if let Some(org) = organization {
+            let created = sqlx::query(
+                "INSERT INTO rootcx_system.native_organization(name) VALUES($1)
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(org.trim())
+            .execute(&mut **tx)
+            .await?;
+            if created.rows_affected() != 1 {
+                return Err(ApiError::Conflict(
+                    "Organization already initialized".into(),
+                ));
+            }
+            None
+        } else {
+            let uid:Uuid=sqlx::query_scalar("DELETE FROM rootcx_system.native_invitations i USING rootcx_system.users u
+            WHERE i.email=$1 AND i.digest=$2 AND i.expires_at>now() AND u.id=i.issuer
+            AND u.disabled_at IS NULL AND rootcx_system.has_permission(u.id,'*') RETURNING i.issuer")
+            .bind(email).bind(digest.as_slice()).fetch_optional(&mut **tx).await?.ok_or_else(denied)?;
+            Some(uid)
+        };
+        let created = sqlx::query(
+            "INSERT INTO rootcx_system.users(id,email) VALUES($1,$2) ON CONFLICT DO NOTHING",
+        )
+        .bind(id)
+        .bind(email)
+        .execute(&mut **tx)
+        .await?;
+        if created.rows_affected() != 1 {
+            return Err(denied());
+        }
+        audit::set_context(tx, Some(issuer.unwrap_or(id)), None, "").await?;
+        sqlx::query("INSERT INTO rootcx_system.rbac_assignments(user_id,role) VALUES($1,$2)")
+            .bind(id)
+            .bind(if first { "admin" } else { "base" })
+            .execute(&mut **tx)
+            .await?;
+        record(
+            tx,
+            Some(id),
+            Some(id),
+            if first { "bootstrap" } else { "activate" },
+            true,
+            json!({"issuer":issuer,"method":method}),
+        )
+        .await?;
+        Ok(())
+    }
 }
 
 async fn set_credentials(
@@ -298,6 +379,8 @@ async fn session(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Login {
+    #[serde(default, rename = "addPasskey")]
+    add_passkey: bool,
     email: String,
     password: String,
     code: String,
@@ -325,6 +408,7 @@ async fn recover(State(rt): State<SharedRuntime>, bytes: Bytes) -> Reply {
         return Err(bad());
     }
     let request = Login {
+        add_passkey: false,
         email: r.email.clone(),
         password: r.current_password.clone().unwrap_or_default(),
         code: r.current_code.clone().unwrap_or_default(),
@@ -336,11 +420,13 @@ async fn authenticate(rt: SharedRuntime, input: Login, reset: Option<Recovery>) 
     let _slot = slot()?;
     let email = address(&input.email)?;
     let mut tx = rt.pool().begin().await?;
-    let row: Option<(Uuid, String, Vec<u8>, Vec<u8>, i64, Vec<u8>, bool)> = sqlx::query_as(
+    passkeys::allow_totp(&mut tx).await?;
+    type TotpAccount = (Uuid, String, Vec<u8>, Vec<u8>, i64, Vec<u8>, bool);
+    let row: Option<TotpAccount> = sqlx::query_as(
         "SELECT u.id,a.password_hash,a.nonce,a.encrypted_seed,a.last_step,a.recovery_hash,
             coalesce(a.locked_until>now(),false)
          FROM rootcx_system.native_accounts a JOIN rootcx_system.users u ON u.id=a.user_id
-         WHERE u.email=$1 AND u.disabled_at IS NULL FOR UPDATE OF a,u",
+         WHERE u.email=$1 AND u.disabled_at IS NULL AND a.password_hash IS NOT NULL FOR UPDATE OF a,u",
     )
     .bind(&email)
     .fetch_optional(&mut *tx)
@@ -380,7 +466,15 @@ async fn authenticate(rt: SharedRuntime, input: Login, reset: Option<Recovery>) 
         .bind(id)
         .execute(&mut *tx)
         .await?;
-        record(&mut tx, None, Some(id), action, false, json!({})).await?;
+        record(
+            &mut tx,
+            None,
+            Some(id),
+            action,
+            false,
+            json!({"method":"totp"}),
+        )
+        .await?;
         tx.commit().await?;
         return Err(denied());
     }
@@ -392,13 +486,48 @@ async fn authenticate(rt: SharedRuntime, input: Login, reset: Option<Recovery>) 
             .bind(id).bind(step).execute(&mut *tx).await?;
         None
     };
-    record(&mut tx, Some(id), Some(id), action, true, json!({})).await?;
-    let result = session(&rt, &mut tx, id, &email, replacement).await?;
+    record(
+        &mut tx,
+        Some(id),
+        Some(id),
+        action,
+        true,
+        json!({"method":"totp"}),
+    )
+    .await?;
+    let result = if input.add_passkey {
+        passkeys::additional(&mut tx, id, &email, true).await?
+    } else {
+        session(&rt, &mut tx, id, &email, replacement).await?
+    };
     tx.commit().await?;
     Ok(result)
 }
 
+// Serialize changes to admin eligibility with passkey policy updates. Acquire
+// this before any user or assignment lock, then recheck the caller.
+pub(crate) async fn lock_admin_change(db: &mut PgConnection, actor: Uuid) -> Result<(), ApiError> {
+    sqlx::query("SELECT 1 FROM rootcx_system.native_organization FOR UPDATE")
+        .fetch_one(&mut *db)
+        .await?;
+    let allowed: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM rootcx_system.users WHERE id=$1 AND disabled_at IS NULL
+            AND rootcx_system.has_permission(id,'*'))",
+    )
+    .bind(actor)
+    .fetch_one(db)
+    .await?;
+    if !allowed {
+        return Err(ApiError::Forbidden("Administrator required".into()));
+    }
+    Ok(())
+}
+
 async fn revoke(db: &mut PgConnection, id: Uuid) -> Result<(), ApiError> {
+    sqlx::query("DELETE FROM rootcx_system.native_ceremonies WHERE subject=$1")
+        .bind(id)
+        .execute(&mut *db)
+        .await?;
     sqlx::query("DELETE FROM rootcx_system.sessions WHERE user_id=$1")
         .bind(id)
         .execute(&mut *db)

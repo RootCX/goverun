@@ -24,6 +24,13 @@ pub(crate) async fn bootstrap(pool: &PgPool) -> Result<(), RuntimeError> {
       CREATE TABLE IF NOT EXISTS rootcx_system.orm_contracts (
         app_id text PRIMARY KEY, revision uuid NOT NULL, enabled boolean NOT NULL DEFAULT false,
         FOREIGN KEY (app_id,revision) REFERENCES rootcx_system.orm_revisions(app_id,id));
+      ALTER TABLE rootcx_system.orm_contracts ADD COLUMN IF NOT EXISTS profile_table text;
+      CREATE TABLE IF NOT EXISTS rootcx_system.orm_profile_holds (
+        app_id text NOT NULL REFERENCES rootcx_system.orm_contracts(app_id) ON DELETE CASCADE,
+        user_id uuid NOT NULL REFERENCES rootcx_system.users(id) ON DELETE CASCADE,
+        customer_id bigint NOT NULL CHECK(customer_id>0),
+        PRIMARY KEY(app_id,user_id), UNIQUE(app_id,customer_id));
+      REVOKE ALL ON TABLE rootcx_system.orm_profile_holds FROM PUBLIC;
       CREATE TABLE IF NOT EXISTS rootcx_system.orm_identities (
         app_id text NOT NULL REFERENCES rootcx_system.orm_contracts(app_id) ON DELETE CASCADE,
         user_id uuid NOT NULL REFERENCES rootcx_system.users(id) ON DELETE CASCADE,
@@ -172,18 +179,22 @@ pub(super) async fn verify(
         }
 
         for key in ["created_at", "updated_at"] {
-            columns[key] = json!(["timestamp with time zone", true, "now()"]);
+            if columns.get(key).is_none() {
+                columns[key] = json!(["timestamp with time zone", true, "now()"]);
+            }
         }
         expected[name] = columns;
     }
-    let actual_keys: Vec<String> = sqlx::query_scalar(include_str!("keys.sql"))
-        .bind(app)
-        .fetch_all(&mut *conn)
-        .await
-        .map_err(RuntimeError::Schema)?;
+    let mut checks = json!({});
     let mut keys = Vec::new();
     for (name, t) in &contract.tables {
         keys.push(format!("{name}:p:id"));
+        for col in &t.columns {
+            if let Some(expr) = col.check_expression("%I") {
+                checks[name][&col.name] = json!(expr);
+                keys.push(format!("{name}:c:{}", col.name));
+            }
+        }
         for i in t.physical_indexes(name, contract) {
             keys.push(format!(
                 "{name}:{}:{}",
@@ -195,6 +206,12 @@ pub(super) async fn verify(
             keys.push(r.key(name, t, contract));
         }
     }
+    let actual_keys: Vec<String> = sqlx::query_scalar(include_str!("keys.sql"))
+        .bind(app)
+        .bind(checks)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(RuntimeError::Schema)?;
     keys.sort();
     if bad || expected != actual || keys != actual_keys || json!(contract.enums()?) != actual_enums
     {
@@ -490,11 +507,13 @@ pub(crate) async fn apply(
         .bind(change.id).bind(app).bind(change.parent).bind(change.actor).bind(change.reviewer)
         .bind(change.executor).bind(&change.digest).bind(&change.plan).bind(json!(c)).execute(&mut *tx).await?;
     sqlx::query(
-        "INSERT INTO rootcx_system.orm_contracts(app_id,revision) VALUES($1,$2)
-         ON CONFLICT(app_id) DO UPDATE SET revision=excluded.revision,enabled=false",
+        "INSERT INTO rootcx_system.orm_contracts(app_id,revision,profile_table) VALUES($1,$2,$3)
+         ON CONFLICT(app_id) DO UPDATE SET revision=excluded.revision,
+             profile_table=excluded.profile_table,enabled=false",
     )
     .bind(app)
     .bind(change.id)
+    .bind(c.profile().map(|(name, _)| name))
     .execute(&mut *tx)
     .await?;
     manifest::register_app_tx(&mut tx, &m).await?;
@@ -524,7 +543,11 @@ pub(crate) async fn apply(
 async fn check_authority(conn: &mut PgConnection, change: &Change) -> Result<(), ApiError> {
     let allowed: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM rootcx_system.oci_deployments d
-         WHERE d.id=$1 AND d.expires_at>clock_timestamp() AND NOT EXISTS (
+         WHERE d.id=$1 AND d.expires_at>clock_timestamp()
+           AND (NOT jsonb_path_exists(d.contract,'$.tables.*.provision')
+                OR rootcx_system.has_permission(d.reviewer,'admin:workloads.identities')
+                OR rootcx_system.has_permission(d.reviewer,'admin:workloads.identities:'||d.app_id))
+           AND NOT EXISTS (
            SELECT FROM (VALUES(d.actor,'admin:workloads.deploy'),(d.reviewer,'admin:workloads.approve'),
              ($2::uuid,'*')) p(uid,perm)
            WHERE NOT EXISTS (SELECT FROM rootcx_system.users u

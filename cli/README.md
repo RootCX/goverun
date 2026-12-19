@@ -9,9 +9,48 @@ goverun up
 goverun whoami
 ```
 
-On first start, enter your organization name and administrator email. Choose a password of at least 15 characters. Enter the private setup key in a TOTP authenticator and confirm the six-digit code. Save the single-use recovery code separately. The CLI saves a private session for that server. Run `goverun login` again when it expires.
+On first start, enter your organization name and administrator email. In the browser, choose **Create passkey** and confirm with Touch ID, your device PIN or a security key. Return to the terminal to check your account. The CLI saves a private session for that server.
 
 Keep the local profile and database volume together. The profile contains the encryption keys needed after a restart. Start with a new profile and Compose project if you previously used test identities. Docker access is administrative access. Use [Kubernetes](https://github.com/RootCX/goverun/tree/main/deploy/onprem) for a shared installation.
+
+## Stop or reset a local installation
+
+`goverun stop` pauses services. `goverun down` removes containers and networks. Both keep your data. Run `goverun up` to resume.
+
+To start over, run `goverun down -v` and confirm with `y`. This permanently deletes the local organization, accounts, deployments, app data, audit history and saved session. Your source files, development databases and sessions on other servers stay intact. For unattended resets, use `goverun down --volumes --yes`.
+
+The next `goverun up` creates a new organization and prompts you to register a new passkey. Your device may still list the old passkey.
+
+## Sign-in options
+
+Run `goverun login` to sign in with a passkey. To add a backup, run `goverun passkey add`. Verify with your existing passkey, then choose a different authenticator. Keep a backup before you lose access to your device. A passkey account has no password or TOTP recovery code.
+
+If the browser doesn’t open, append `--no-browser` and open the private link on the same computer within three minutes. The CLI receives a one-time code through a temporary loopback port. Only the CLI can exchange that code for a session. Keep the link out of chat and logs.
+
+### Use a password and an authenticator app
+
+When your organization allows this option, append `--totp` to `goverun up`, `goverun setup`, `goverun activate` or `goverun login`. At enrollment, set a password of at least eight characters. Scan the QR code with your authenticator app and enter the six-digit code. Press Enter for manual setup if you can’t scan. Keep the setup key private and store the one-time recovery code separately.
+
+To add a passkey to an existing TOTP account, update the server and CLI, then run the following commands. For a local installation, run `goverun up` first to start the updated Core.
+
+```sh
+goverun passkey add --totp
+goverun login
+goverun whoami
+```
+
+The first command verifies your password and a fresh authenticator code. You keep the same account, roles and app access. TOTP remains available while your organization permits it.
+
+### Set the organization policy
+
+`goverun auth policy` shows the current policy. The default, `passkey-preferred`, offers passkeys first and allows explicit TOTP sign-in for enrolled accounts. An administrator can require passkeys after every active account has one.
+
+```sh
+goverun users
+goverun auth policy passkey-only
+```
+
+Confirm with an administrator passkey. Switching to `passkey-only` ends existing native sessions and app sessions, signs you back in, and blocks password and TOTP enrollment, sign-in and recovery at Core. Accounts without a passkey cannot be reactivated under this policy. At least one active administrator must retain a supported sign-in method. To allow TOTP again, run `goverun auth policy passkey-preferred` and confirm with an administrator passkey. Check changes with `goverun users audit`.
 
 ## Manage employees
 
@@ -46,17 +85,23 @@ Use `goverun users audit` to see the last 100 account events, including refused 
 
 ## Recover access
 
-For a forgotten password, run `goverun recover` with your recovery code and authenticator. For a lost authenticator, run `goverun recover --lost-authenticator` with your recovery code and password. Both flows end previous sessions, replace your password and authenticator, and issue a new recovery code. With neither factor left, self-service recovery is unavailable. Keep a second enrolled administrator. Use `goverun logout` to close all your native sessions.
+For passkeys, sign in with a backup and add another authenticator. Keep a second enrolled administrator. There is no self-service reset if you lose all passkeys and have no allowed TOTP alternative.
+
+For a forgotten password, run `goverun recover` with your recovery code and authenticator. For a lost authenticator, run `goverun recover --lost-authenticator` with your recovery code and password. Both flows end previous sessions, replace your password and authenticator, and issue a new recovery code. With neither factor left, self-service recovery is unavailable. Use `goverun logout` to close all your native sessions. With company SSO, this removes the saved CLI token for this server. Your identity provider session stays active.
 
 ## Use your own app
 
-With the matching [skill](https://github.com/RootCX/goverun/tree/main/skills/goverun) installed, open the project in Codex.
+Install the [skill](https://github.com/RootCX/goverun/tree/main/skills/goverun) from the same package as your global CLI. Open your project in a new Codex session after installation.
+
+```sh
+npx skills add "$(npm root -g)/goverun" --skill goverun -g -a codex
+```
 
 > $goverun connect my existing app to Goverun
 
 Review the changes and run `goverun deploy`. The CLI starts the local server. You’ll need Bash, OpenSSL and free ports 9100 and 9101. The skill checks a fresh deployment in a temporary Docker project and removes it after the test.
 
-For manual integration, `goverun check` tests startup. Run `goverun check --trial` from the app root to check the saved development link, deploy a temporary copy and verify access before and after sign-in. Use `--probe /books` if the app opens on a different GET route. Keep Docker and your development database running. The trial covers the first local deployment. Upgrades and company approvals require separate checks.
+For manual integration, `goverun check` tests startup. Run `goverun check --trial` from the app root to check the saved development link, deploy a temporary copy and verify access before and after sign-in. For ORM apps choose a read-only route that queries PostgreSQL, for example `--probe /account`. The trial checks committed SQL bindings and, for automatic profiles, that two requests use the same profile. Keep Docker and your development database running. The trial covers the first local deployment without sample rows. Manual identity links, upgrades and company approvals require separate checks.
 
 - `goverun init tasks` creates a Next.js task list. Run `goverun login tasks` to open it.
 - `goverun deploy` deploys an existing app. Run it from a directory with a Dockerfile for an HTTP server listening on `0.0.0.0:8080`.
@@ -66,7 +111,32 @@ For PostgreSQL running in a local Compose service named `db`, run `goverun inspe
 1. Run `goverun inspect` to draft or check `governance.json`. On numeric loopback addresses, `--link` saves the development URL including its password in a private user file outside the project. Remote deployments never read this link.
 2. Review every table's scope and allowed fields. New policies distinguish UUID/text owners (`user`), linked integer owners (`mapped`), read-only catalogs (`shared`) and private children (`parent`). Existing version 1 policies still work.
 3. Use the injected `DATABASE_URL` and schema from `GOVERUN_APP`. In a READ COMMITTED transaction bind `X-Goverun-Ticket` as a parameter to `SELECT pooled.bind($1)` before any business query. For mapped rows, call `SELECT rootcx_system.orm_customer_id($1)` with the app ID on that connection. A null result means no private customer access. Commit before sending the response.
-4. Run `goverun deploy`. No development rows are copied. For mapped rows, verify the existing customer and use `goverun link-user --app shop "$EMAIL" "$CUSTOMER_ID"`. In a company tenant identity links and row imports require separate authority.
+4. Choose how to handle private profiles before the first deployment, then run `goverun deploy`. No development rows are copied.
+
+Version 2 detects supported text and varchar value lists from PostgreSQL. Leave those checks in the database. If the ORM supplies timestamps without defaults, grant `insert` on those fields and `update` only on `updated_at`. Audit time comes from the server.
+
+### Private profiles
+
+For a fresh database where every authorized person should start with a new private profile, add `provision` to one read-only identity table in `governance.json`. For example, the following rule can be used for a `users` table with a generated integer or bigint `id`.
+
+```json
+{
+  "scope": "mapped",
+  "owner": "id",
+  "select": ["email", "full_name"],
+  "importOnly": ["password_hash", "created_at"],
+  "provision": {
+    "email": "email",
+    "full_name": "displayName",
+    "password_hash": "disabled",
+    "created_at": "now"
+  }
+}
+```
+
+Goverun creates the profile and link on first authorized use. The app can read only the ID and selected fields. The profile table must have no outgoing foreign keys or protected reads. Each other `mapped` owner must directly reference its `id`. Cover every required field without a default except the ID. See the [PostgreSQL guide](https://github.com/RootCX/goverun/blob/main/skills/goverun/references/postgresql.md#automatic-private-profiles) for supported sources and types.
+
+For existing customer records, omit `provision`. Verify the employee and customer before using `goverun link-user --app shop "$EMAIL" "$CUSTOMER_ID"`. In a company tenant identity links and row imports require separate authority. A reviewed import can initialize hidden `importOnly` fields. Automatic profiles exclude mapped imports. Redeploying cannot change the provisioning policy.
 
 See [Connect your ORM](https://github.com/RootCX/goverun#connect-your-orm).
 
@@ -84,7 +154,7 @@ goverun audit shop --changes -n 10
 goverun logs shop --tail 50 --follow
 ```
 
-Omit the app name in its directory. Goverun uses the app ID in `governance.json` or `manifest.json`, then falls back to the directory name. A customer link is required for mapped rows. The deployed policy can further restrict a grant.
+Omit the app name in its directory. Goverun uses the app ID in `governance.json` or `manifest.json`, then falls back to the directory name. For automatic profiles, `Pending` means the person has no linked profile yet. The deployed policy can further restrict a grant.
 
 The local timeline shows recent events first. A committed change replaces its successful HTTP response. A denial by Goverun replaces the matching 401 or 403. Apps can return those codes themselves. Use `--requests` for HTTP responses or `--trace UUID` for the individual events in a request and its direct children. `--since` accepts minutes, hours or days. `--limit` accepts 1–200 events.
 

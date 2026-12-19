@@ -136,20 +136,33 @@ async fn identity_link(
         ));
     }
     audit::set_context(&mut tx, Some(actor), None, &trace.trace.to_string()).await?;
+    // A held profile must never be recreated by JIT or transferred to another user.
+    // Only the exact previous pair can be restored by an identity administrator.
     let statement = match input.action {
-        Action::Link => "INSERT INTO rootcx_system.orm_identities(app_id,user_id,customer_id)
+        Action::Link => "WITH linked AS (
+            INSERT INTO rootcx_system.orm_identities(app_id,user_id,customer_id)
             SELECT $1,u.id,$3 FROM rootcx_system.users u
             WHERE u.id=$2 AND u.kind='human' AND u.disabled_at IS NULL AND NOT u.is_system
+              AND (NOT $4 OR EXISTS (SELECT FROM rootcx_system.orm_profile_holds
+                                      WHERE app_id=$1 AND user_id=$2 AND customer_id=$3))
               AND rootcx_system.has_permission(u.id,'app:'||$1||':invoke')
               AND NOT EXISTS (SELECT FROM rootcx_system.public_execution_principals WHERE user_id=u.id)
-            ON CONFLICT DO NOTHING",
-        Action::Unlink => "DELETE FROM rootcx_system.orm_identities
-            WHERE app_id=$1 AND user_id=$2 AND customer_id=$3",
+            ON CONFLICT DO NOTHING RETURNING app_id,user_id,customer_id),
+            restored AS (DELETE FROM rootcx_system.orm_profile_holds h USING linked l
+              WHERE h.app_id=l.app_id AND h.user_id=l.user_id AND h.customer_id=l.customer_id)
+            SELECT 1 FROM linked",
+        Action::Unlink => "WITH removed AS (
+            DELETE FROM rootcx_system.orm_identities
+            WHERE app_id=$1 AND user_id=$2 AND customer_id=$3 RETURNING *),
+            held AS (INSERT INTO rootcx_system.orm_profile_holds(app_id,user_id,customer_id)
+              SELECT app_id,user_id,customer_id FROM removed WHERE $4)
+            SELECT 1 FROM removed",
     };
     let changed = sqlx::query(statement)
         .bind(&app)
         .bind(input.user)
         .bind(id)
+        .bind(contract.provisions())
         .execute(&mut *tx)
         .await?
         .rows_affected()

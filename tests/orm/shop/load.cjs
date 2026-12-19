@@ -12,7 +12,14 @@ const link = (action,customer) => cli(action+"-user","--app","shop","paul",Strin
 const send = (u,op,target) => request("shop",u,op,target)
 
 function setup() {
-  assert.equal(sql("SELECT count(*) FROM shop.users"),"200")
+  assert.equal(sql("SELECT count(*) FROM shop.users WHERE password='!disabled'"),"200")
+  assert.equal(sql(`SELECT count(*) FROM rootcx_system.audit_log
+    WHERE table_schema='shop' AND table_name='users' AND operation='INSERT'
+    AND NOT (new_record ?| array['password','created_at'])`),"200")
+  for (const role of ["pool_shop","rootcx_app_executor","goverun_protected_reader"]) {
+    assert.equal(sql(`SELECT has_column_privilege('${role}','shop.users','password','SELECT,INSERT,UPDATE')`),"f")
+  }
+  console.log("200 import-only values initialized, hidden from runtime roles and redacted in audit")
   assert.equal(sql("SELECT count(*) FROM shop.product_information"),"2")
   access("editor-delete")
   link("link",42)

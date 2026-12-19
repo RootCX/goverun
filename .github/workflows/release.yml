@@ -161,7 +161,9 @@ jobs:
           npm ci --prefix tests/web --ignore-scripts
           tests/web/node_modules/.bin/playwright-core install --with-deps chromium
           tests/distribution/package.sh "$PWD/dist/goverun-cli-$VERSION.tgz"
-          bash tests/distribution/accounts.sh "$PWD/dist/goverun-cli-$VERSION.tgz"
+          GOVERUN_TEST_SCALE=1 bash tests/distribution/accounts.sh "$PWD/dist/goverun-cli-$VERSION.tgz"
+          GOVERUN_TEST_PASSKEYS=1 bash tests/distribution/accounts.sh "$PWD/dist/goverun-cli-$VERSION.tgz"
+          GOVERUN_TEST_NO_WEB=1 bash tests/distribution/accounts.sh "$PWD/dist/goverun-cli-$VERSION.tgz"
           bash tests/distribution/identity.sh "$PWD/dist/goverun-cli-$VERSION.tgz"
           tests/orm/run.sh "$PWD/dist/goverun-cli-$VERSION.tgz"
           helm template goverun "dist/goverun-$VERSION.tgz" --set delivery=true >/dev/null
@@ -200,13 +202,13 @@ jobs:
           sha256sum -c SHA256SUMS
           version="${GITHUB_REF_NAME#v}"
           cat > notes.md <<'END'
-          Create your organization and enroll your first administrator with a password and an authenticator. You’ll need Node.js 22+ and Docker Compose 2.33.1+.
+          Create your organization and sign in with a passkey. You can also use a password and authenticator app if your organization allows it. You’ll need Node.js 22+ and Docker Compose 2.33.1+.
 
           ```sh
           npx goverun@VERSION up
           ```
 
-          To deploy your own app, install the CLI with `npm install -g goverun@VERSION`. For an existing PostgreSQL app, review the supported schemas and bind each transaction to the request identity before deploying. Schema inspection leaves development data in place.
+          To deploy your own app, install the CLI with `npm install -g goverun@VERSION`. For Codex, run `npx skills add "$(npm root -g)/goverun" --skill goverun -g -a codex`. For an existing PostgreSQL app, review the supported schemas and bind each transaction to the request identity before deploying. Schema inspection leaves development data in place.
 
           [Deploy your app](https://github.com/RootCX/goverun/tree/vVERSION#deploy-your-app) · [Connect your ORM](https://github.com/RootCX/goverun/tree/vVERSION#connect-your-orm) · [Kubernetes](https://github.com/RootCX/goverun/blob/vVERSION/deploy/onprem/README.md)
 

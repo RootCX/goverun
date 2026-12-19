@@ -11,7 +11,7 @@ const tables = {
     scope:"shared",
     ...readOnly(["product_name","product_info","product_category","product_img_url","discount_product_price","mrp_product_price"])
   },
-  users: {scope:"mapped",owner:"id", ...readOnly(["email","name","is_oauth_user"])},
+  users: {scope:"mapped",owner:"id", importOnly:["password","created_at"], ...readOnly(["email","name","is_oauth_user"])},
   cart: privateTable(["product_id","quantity"], ["quantity"], true),
   orders: privateTable(["status","payment_id","order_date","order_total_price"]),
   order_item: {
@@ -36,6 +36,7 @@ seed("products.json","product_information",["Notebook","Pencil"].map((name,i)=>(
   product_img_url:"/fixture.png",discount_product_price:10+i,mrp_product_price:12+i
 })))
 seed("users.json","users",Array.from({length:200},(_,i)=>({
+  password:"!disabled", created_at:"2001-01-01T00:00:00Z",
   id:i+1, name:i===41?"Paul":"Customer "+(i+1), email:"customer"+(i+1)+"@example.test", is_oauth_user:false
 })))
 fs.writeFileSync(file,JSON.stringify({...draft,tables},null,2)+"\n")

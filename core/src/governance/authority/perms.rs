@@ -1,14 +1,10 @@
 use std::collections::{HashMap, HashSet};
 
-const MAX_ROLE_DEPTH: usize = 64;
-
 pub fn expand_roles(assigned: &[String], role_map: &HashMap<String, Vec<String>>) -> HashSet<String> {
     let mut expanded = HashSet::new();
     let mut stack: Vec<&str> = assigned.iter().map(|s| s.as_str()).collect();
-    let mut depth = 0usize;
+    // Visit each role once, regardless of how many apps grant direct roles.
     while let Some(role) = stack.pop() {
-        depth += 1;
-        if depth > MAX_ROLE_DEPTH { break; }
         if expanded.insert(role.to_string())
             && let Some(parents) = role_map.get(role) {
                 for parent in parents {
@@ -137,6 +133,18 @@ mod tests {
 
     fn roles(entries: &[(&str, &[&str])]) -> HashMap<String, Vec<String>> {
         entries.iter().map(|(k, v)| (k.to_string(), v.iter().map(|s| s.to_string()).collect())).collect()
+    }
+
+    #[test]
+    fn expand_all_direct_and_inherited_roles_once() {
+        let assigned: Vec<_> = (0..200).map(|i| format!("app_{i}")).collect();
+        let mut hierarchy: HashMap<_, _> = assigned.iter()
+            .map(|r| (r.clone(), vec!["common".to_owned()])).collect();
+        hierarchy.insert("common".into(), vec![assigned[0].clone()]);
+        let result = expand_roles(&assigned, &hierarchy);
+        assert_eq!(result.len(), 201);
+        assert!(assigned.iter().all(|role| result.contains(role)));
+        assert!(result.contains("common"));
     }
 
     #[test]

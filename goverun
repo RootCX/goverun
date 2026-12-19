@@ -3,8 +3,13 @@ set -euo pipefail
 bundle=$(cd "$(dirname "$0")" && pwd)
 cd "$bundle"
 packaged=false
+source_trial=false
 if [[ -f images.json ]]; then
   packaged=true
+elif [[ "${GOVERUN_CLI_INTERNAL:-}" == 1 && "${COMPOSE_PROJECT_NAME:-}" =~ ^gvrcheck[0-9a-f]{20}$ ]]; then
+  source_trial=true
+fi
+if $packaged || $source_trial; then
   umask 077
   mkdir -p "${GOVERUN_STATE_DIR:?}"
   cd "$GOVERUN_STATE_DIR"
@@ -31,6 +36,7 @@ if ! $packaged && [[ "${1:-}" == inspect || ( "${1:-}" == deploy && -z "${GOVERU
 fi
 if ! $packaged; then
   case "${1:-}" in
+    down) exec node cli/bin.mjs "$@" ;;
     ps|ls|describe|logs) if [[ "${GOVERUN_CLI_INTERNAL:-}" != 1 ]]; then exec node cli/bin.mjs "$@"; fi ;;
     audit) if [[ "${GOVERUN_LEGACY_AUDIT:-}" != 1 ]]; then exec node cli/bin.mjs "$@"; fi ;;
     access) if [[ $# -le 2 || "${3:-}" == -* ]]; then exec node cli/bin.mjs "$@"; fi ;;
@@ -59,6 +65,7 @@ usage() {
 ./goverun audit APP                  Inspect requests and committed changes
 ./goverun logs APP [-f]              Show or follow application logs
 ./goverun stop                       Pause the local environment
+./goverun down [-v]                  Remove local containers. Add -v to reset local data.
 HELP
 }
 
@@ -68,7 +75,8 @@ compose() {
     if [[ -f "$file" ]]; then files+=(-f "$file"); fi
   done
   if [[ -f .goverun/accounts.json ]]; then files+=(-f .goverun/accounts.json); fi
-  if $packaged && [[ -f .goverun/networks.json ]]; then files+=(-f .goverun/networks.json); fi
+  if $source_trial; then files+=(-f .goverun/trial.yaml); fi
+  if { $packaged || $source_trial; } && [[ -f .goverun/networks.json ]]; then files+=(-f .goverun/networks.json); fi
   docker compose "${files[@]}" "$@"
 }
 
@@ -76,6 +84,11 @@ case "${1:-}" in
   up)
     mkdir -p .goverun
     echo "Starting Goverun…"
+    if $source_trial; then
+      # Keep the working tree's containers, images and credentials out of the trial.
+      printf 'services:\n  core:\n    image: %s-core:local\n  operator:\n    image: %s-core:local\n' \
+        "$COMPOSE_PROJECT_NAME" "$COMPOSE_PROJECT_NAME" > .goverun/trial.yaml
+    fi
     build=--build
     if $packaged; then build=--no-build; fi
     # A previous app image may have failed to boot. Start the server first
@@ -87,9 +100,6 @@ case "${1:-}" in
       exit 1
     fi
     echo "Goverun is ready at http://127.0.0.1:${GOVERUN_CORE_PORT:-9100}/ready"
-    if $packaged || [[ -n "${GOVERUN_PROJECT_DIR:-}" ]]; then exit; fi
-    if [[ -d apps/tasks ]]; then echo "Run ./goverun login tasks or ./goverun deploy tasks."
-    else echo "Run ./goverun create tasks and ./goverun deploy tasks."; fi
     exit ;;
   stop) compose stop; exit ;;
   help|-h|--help|'') usage; exit ;;
@@ -149,7 +159,8 @@ YAML
       sql=${GOVERUN_SQL_IMAGE:?}
       pull=missing
     else
-      docker build -q -f docker/Sql.Dockerfile -t "$sql" docker >/dev/null
+      if $source_trial; then sql="$COMPOSE_PROJECT_NAME-sql:local"; fi
+      docker build -q -f "$bundle/docker/Sql.Dockerfile" -t "$sql" "$bundle/docker" >/dev/null
     fi
     openssl rand -hex 32 > "$state/password"
     export CONNECTOR_SECRET

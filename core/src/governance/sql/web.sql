@@ -1,11 +1,3 @@
-CREATE TABLE IF NOT EXISTS pooled.web_sessions (
-    digest bytea PRIMARY KEY,
-    installation uuid NOT NULL REFERENCES pooled.workloads ON DELETE CASCADE,
-    subject uuid NOT NULL REFERENCES rootcx_system.users ON DELETE CASCADE,
-    redeem_by timestamptz,
-    expires timestamptz NOT NULL
-);
-CREATE INDEX IF NOT EXISTS web_sessions_expire ON pooled.web_sessions(expires);
 CREATE TABLE IF NOT EXISTS pooled.web_tickets (
     trace uuid PRIMARY KEY,
     session_digest bytea NOT NULL REFERENCES pooled.web_sessions ON DELETE CASCADE

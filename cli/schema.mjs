@@ -16,7 +16,10 @@ SELECT coalesce(jsonb_object_agg(c.relname, jsonb_build_object(
     OR EXISTS (SELECT FROM pg_constraint f LEFT JOIN pg_class p ON p.oid=f.confrelid
       LEFT JOIN pg_attribute a ON a.attrelid=p.oid AND a.attnum=f.confkey[1]
       WHERE f.conrelid=c.oid AND (f.condeferrable OR NOT f.convalidated
-        OR f.contype NOT IN ('p','n','u','f') OR (f.contype='f' AND (
+        OR f.contype NOT IN ('p','n','u','f','c')
+        OR (f.contype='c' AND (cardinality(f.conkey) IS DISTINCT FROM 1 OR f.connoinherit OR NOT f.conislocal
+          OR f.coninhcount<>0 OR EXISTS (SELECT FROM pg_depend d WHERE d.classid='pg_constraint'::regclass
+            AND d.objid=f.oid AND (d.refclassid<>'pg_class'::regclass OR d.refobjid<>c.oid OR d.refobjsubid<>f.conkey[1])))) OR (f.contype='f' AND (
           p.relnamespace<>n.oid OR cardinality(f.conkey)<>1 OR a.attname IS DISTINCT FROM 'id'
           OR f.confmatchtype<>'s' OR f.confdeltype NOT IN ('a','r') OR f.confupdtype NOT IN ('a','r')))))
     OR EXISTS (
@@ -34,6 +37,10 @@ SELECT coalesce(jsonb_object_agg(c.relname, jsonb_build_object(
     OR NOT EXISTS (SELECT FROM pg_index i JOIN pg_attribute a
       ON a.attrelid=c.oid AND a.attnum=i.indkey[0]
       WHERE i.indrelid=c.oid AND i.indisprimary AND i.indnatts=1 AND a.attname='id'),
+  'checks', (SELECT coalesce(jsonb_agg(jsonb_build_object(
+      'column',a.attname,'identifier',quote_ident(a.attname),'expression',pg_get_expr(f.conbin,c.oid))), '[]'::jsonb)
+      FROM pg_constraint f LEFT JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum=f.conkey[1]
+      WHERE f.conrelid=c.oid AND f.contype='c'),
   'indexes', (SELECT coalesce(jsonb_agg(jsonb_build_object('unique',i.indisunique,'columns',ARRAY(
       SELECT a.attname FROM unnest(i.indkey) WITH ORDINALITY k(num,pos)
       JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum=k.num ORDER BY k.pos))), '[]'::jsonb)
@@ -75,7 +82,7 @@ FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
 WHERE n.nspname=:'source' AND c.relkind IN ('r','p','v','m','f');
 COMMIT;`
 
-function inspect(schema, url = process.env.GOVERUN_DEV_DATABASE_URL) {
+function readCatalog(schema, url = process.env.GOVERUN_DEV_DATABASE_URL) {
   if (!/^[a-z][a-z0-9_]{0,62}$/.test(schema)) throw new Error('Invalid source schema.')
   if (typeof url?.inspect === 'function') return url.inspect(schema, catalog)
   if (!url || !/^postgres(ql)?:\/\//.test(url)) throw new Error('Set GOVERUN_DEV_DATABASE_URL to your migrated development or CI database, or use inspect --compose SERVICE --link.')
@@ -114,19 +121,58 @@ const identifier = name => typeof name === 'string' && /^[a-zA-Z][a-zA-Z0-9_]{0,
 const scopes = ['user', 'mapped', 'shared', 'parent']
 const column = (table, name) => table.columns.find(c => c.name === name)
 
+const timestamp = type => /^timestamp(\([0-6]\))? (with|without) time zone$/.test(type)
+const systemClock = c => ['created_at','updated_at'].includes(c.name) && c.default === 'now'
+const labels = values => Array.isArray(values) && values.length > 0 && values.length <= 128
+  && new Set(values).size === values.length
+  && values.every(v => typeof v === 'string' && /^[A-Za-z0-9_][A-Za-z0-9_ -]{0,62}$/.test(v))
+
+// Match the complete PostgreSQL representation, never just tokens inside it.
+// Expressions stay local. The wire contract contains only validated labels.
+function inspect(schema, url) {
+  const tables = readCatalog(schema,url)
+  for (const table of Object.values(tables)) {
+    const {checks = []} = table
+    delete table.checks
+    if (table.unsupported) continue
+    for (const {column:name,identifier:id,expression:expr} of checks) {
+      const field = column(table,name)
+      if (!field || field.allowedValues || typeof expr !== 'string' || expr.length > 16384
+          || (id !== name && id !== '"'+name+'"')) {
+        table.unsupported = true
+        break
+      }
+      const values = Array.from(expr.matchAll(/'([A-Za-z0-9_][A-Za-z0-9_ -]{0,62})'/g), m=>m[1])
+      const list = type => values.map(v=>"'"+v+"'::"+type).join(', ')
+      const text = field.type === 'text'
+      const left = text ? id : '('+id+')::text'
+      const valid = expr === '('+left+' = ANY (ARRAY['+list('text')+']))'
+        || (!text && expr === '('+left+' = ANY ((ARRAY['+list('character varying')+'])::text[]))')
+        || (values.length === 1 && expr === '('+left+' = '+list('text')+')')
+      if (!valid || !labels(values)) {
+        table.unsupported = true
+        break
+      }
+      field.allowedValues = values
+    }
+  }
+  return tables
+}
+
 function supported(column, version) {
   const {name, type, required, default: value, enumName, enumValues} = column
   if (!(version === 2 ? identifier : safe)(name) || typeof required !== 'boolean') return false
+  if (column.allowedValues !== undefined && (version !== 2 || !labels(column.allowedValues)
+      || (type !== 'text' && !/^character varying(?:\(\d+\))?$/.test(type)))) return false
   if (name === 'id') return required && ((type === 'uuid' && (value === 'uuid' || value === null))
     || (['integer','bigint'].includes(type) && value === 'identity'))
   if (['created_at','updated_at'].includes(name))
-    return type === 'timestamp with time zone' && required && value === 'now'
+    return (required && type === 'timestamp with time zone' && value === 'now')
+      || (version === 2 && timestamp(type) && value === null)
   if (type === 'enum') return version === 2 && identifier(enumName)
-    && Array.isArray(enumValues) && enumValues.length > 0 && enumValues.length <= 128
-    && new Set(enumValues).size === enumValues.length
-    && enumValues.every(v => typeof v === 'string' && /^[A-Za-z0-9_][A-Za-z0-9_ -]{0,62}$/.test(v))
+    && labels(enumValues)
     && (value === null || enumValues.includes(value))
-  if (/^timestamp(\([0-6]\))? (with|without) time zone$/.test(type)) return value === null || value === 'now'
+  if (timestamp(type)) return value === null || value === 'now'
   if (value !== null && !(type === 'boolean' && ['true','false'].includes(value))) return false
   const varchar = /^character varying\(([1-9]\d*)\)$/.exec(type)
   const numeric = /^numeric\(([1-9]\d*),(0|[1-9]\d*)\)$/.exec(type)
@@ -148,23 +194,31 @@ function unsupported(table, version) {
 // Fail before rotating the local connector. Core revalidates the contract
 // independently because a deployment need not come from this CLI.
 function validatePolicy(name, grants, source, version) {
-  if (!object(grants) || Object.keys(grants).some(k => !['scope','owner','select','insert','update','delete','protectedRead'].includes(k))
+  if (!object(grants) || Object.keys(grants).some(k => !['scope','owner','select','insert','update','delete','protectedRead','importOnly','provision'].includes(k))
       || ('delete' in grants && typeof grants.delete !== 'boolean'))
-    throw new Error(name + ': only scope, owner, select, insert, update, delete and protectedRead belong in governance.json.')
+    throw new Error(name + ': only scope, owner, select, insert, update, delete, protectedRead, importOnly and provision belong in governance.json.')
   if ('protectedRead' in grants && (version !== 2 || typeof grants.protectedRead !== 'boolean'))
     throw new Error(name + ': protectedRead requires a boolean in a version 2 policy.')
   if (version === 1 && 'scope' in grants) throw new Error(name + ': set version to 2 in governance.json and specify a scope for every table.')
   if (version === 2 && !scopes.includes(grants.scope))
     throw new Error(name + ': choose scope user (UUID/text), mapped (linked integer), parent (private foreign key) or shared (read-only, omit owner).')
   const { scope = 'user', owner, select = [], insert = [], update = [] } = grants
-  const fields = source.columns.filter(c => !['created_at','updated_at'].includes(c.name))
+  const fields = source.columns.filter(c => !systemClock(c))
   const key = fields.find(c => c.name === owner)
+  if ('importOnly' in grants) {
+    const names = grants.importOnly
+    if (version !== 2 || !(scope === 'shared' || scope === 'mapped' && owner === 'id')
+        || !Array.isArray(names) || new Set(names).size !== names.length || names.some(field =>
+          field === 'id' || !fields.some(c=>c.name === field && c.required && c.default === null)
+          || !Array.isArray(select) || select.includes(field)))
+      throw new Error(name + ': importOnly requires unreadable, required fields without defaults on a read-only catalog or identity table.')
+  }
   if (scope === 'shared' && 'owner' in grants)
     throw new Error(name + ': omit owner for a shared table.')
   if (scope === 'user' && (!key?.required || owner === 'id' || !['uuid','text'].includes(key.type)))
     throw new Error(name + ': confirm a non-null UUID or text row owner. Integer customer IDs require version 2 and scope mapped.')
   if (scope === 'mapped' && (!key?.required || !['integer','bigint'].includes(key.type)))
-    throw new Error(name + ': mapped ownership requires a non-null integer or bigint owner linked by a trusted administrator.')
+    throw new Error(name + ': mapped ownership requires a non-null integer or bigint owner.')
   if (scope === 'parent' && (!key?.required || owner === 'id' || !source.references?.some(r => r.column === owner)))
     throw new Error(name + ': parent ownership requires a non-null foreign key to a user or mapped table.')
   for (const list of [select, insert, update]) {
@@ -176,17 +230,38 @@ function validatePolicy(name, grants, source, version) {
   if (grants.protectedRead && (insert.length || update.length || grants.delete))
     throw new Error(name + ': protectedRead requires a read-only table.')
   const visible = new Set(['id', owner, ...select])
-  if ([...insert, ...update].some(field => field === 'id' || !visible.has(field)) || update.includes(owner))
-    throw new Error(name + ': writes require readable columns. The id and owner are immutable.')
+  if ([...insert, ...update].some(field => field === 'id' || !visible.has(field)) || update.includes(owner) || update.includes('created_at'))
+    throw new Error(name + ': writes require readable columns. The id, owner and created_at are immutable.')
   if (insert.length) {
     const missing = fields.filter(c => c.name !== 'id' && c.required && c.default === null && !insert.includes(c.name))
     if (missing.length) throw new Error(name + ': include the owner and all required columns in insert. Missing ' + missing.map(c => c.name).join(', '))
   }
+  if ('provision' in grants) {
+    const {provision, importOnly = []} = grants
+    if (version !== 2 || !object(provision) || scope !== 'mapped' || owner !== 'id' || grants.protectedRead || source.references?.length)
+      throw new Error(name + ': provision requires a version 2 mapped identity table owned by id without protectedRead or foreign keys.')
+    for (const [field, value] of Object.entries(provision)) {
+      const target = column(source,field)
+      if (field === 'id' || target?.default !== null || target.allowedValues || !(select.includes(field) || importOnly.includes(field)))
+        throw new Error(name + ': provision targets must be selected or importOnly fields without an id, default or list constraint.')
+      const text = target.type === 'text' || target.type.startsWith('character varying')
+      if (!(text && (value === 'email' || value === 'displayName' || value === 'disabled' && importOnly.includes(field))
+          || value === 'now' && timestamp(target.type) || value === 'false' && target.type === 'boolean'))
+        throw new Error(name + '.' + field + ': use email or displayName for text, disabled for importOnly text, now for timestamps or "false" for booleans.')
+    }
+    const missing = fields.filter(c => c.name !== 'id' && c.required && c.default === null && !Object.hasOwn(provision,c.name))
+    if (missing.length) throw new Error(name + ': provision is missing required fields ' + missing.map(c => c.name).join(', '))
+  }
 }
 
-function validateKeys(name, table, tables) {
+function validateKeys(name, table, tables, profile) {
   const {owner, scope = 'user', indexes, references} = table
+  if (profile && scope === 'mapped' && name !== profile &&
+      !references.some(r => r.column === owner && r.table === profile))
+    throw new Error(name + ': the mapped owner must reference ' + profile + '.id for automatic profiles.')
   for (const index of indexes) {
+    if (index.unique && table.provision && !index.columns.some(k => k === 'id' || table.provision[k] === 'email'))
+      throw new Error(name + ': unique profile keys must include id or a provisioned email.')
     if (index.unique && scope !== 'shared' && owner !== 'id' && !index.columns.includes(owner))
       throw new Error(name + ': unique keys must include the row owner.')
   }
@@ -273,7 +348,10 @@ export function snapshot(input, url, verbose = true) {
   }
   if (!Object.keys(tables).length || Object.keys(tables).length > 40) throw new Error('Choose 1 to 40 tables in governance.json.')
   if (enums.size > 64) throw new Error('Use at most 64 native enums in the governed schema.')
-  for (const [name, table] of Object.entries(tables)) validateKeys(name,table,tables)
+  const profiles = Object.keys(tables).filter(name => tables[name].provision)
+  if (profiles.length > 1) throw new Error('Use provision on only one mapped identity table.')
+  for (const [name, table] of Object.entries(tables)) validateKeys(name,table,tables,profiles[0])
+  if (verbose && profiles.length) console.log('Automatic private profiles on first authorized use · ' + profiles[0])
   for (const name of Object.keys(found)) {
     if (!Object.hasOwn(tables,name) && !history.has(name))
       console.warn('Excluded from deployment ' + JSON.stringify(name))

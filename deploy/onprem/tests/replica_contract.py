@@ -26,6 +26,14 @@ def render(chart, *settings):
 
 
 class Recovery(unittest.TestCase):
+    def test_pending_enrollment_is_excluded_and_cleared_on_restore(self):
+        for table in ("rootcx_system.native_invitations", "rootcx_system.native_ceremonies"):
+            self.assertIn(table, recovery["VOLATILE"])
+            self.assertIn(f"TRUNCATE {table};", recovery["RESET_ENROLLMENT"])
+        for table in ("rootcx_system.native_accounts", "rootcx_system.native_passkeys"):
+            self.assertNotIn(table, recovery["VOLATILE"])
+            self.assertNotIn(table, recovery["RESET_ENROLLMENT"])
+
     def test_only_active_roles_match_releases(self):
         apps = {"rx-expenses": {"appId": "expenses"}}
         check_roles({"pool_expenses": True, "pool_ledger": False}, apps)

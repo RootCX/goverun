@@ -1,3 +1,17 @@
+-- Account revocation must also work before web ingress is enabled or after it is removed.
+CREATE TABLE IF NOT EXISTS pooled.web_sessions (
+    digest bytea PRIMARY KEY,
+    installation uuid NOT NULL REFERENCES pooled.workloads ON DELETE CASCADE,
+    subject uuid NOT NULL REFERENCES rootcx_system.users ON DELETE CASCADE,
+    redeem_by timestamptz,
+    expires timestamptz NOT NULL
+);
+-- A concurrent launch must not re-create browser access after native logout.
+ALTER TABLE pooled.web_sessions ADD COLUMN IF NOT EXISTS session_id uuid
+    REFERENCES rootcx_system.sessions(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS web_sessions_session ON pooled.web_sessions(session_id) WHERE session_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS web_sessions_expire ON pooled.web_sessions(expires);
+
 -- Freeze the subject's grants and customer mapping before the request reaches the app.
 -- A grant, revocation or remapping invalidates the ticket rather than expanding it.
 ALTER TABLE pooled.requests ADD COLUMN IF NOT EXISTS ceiling text[],
@@ -7,14 +21,18 @@ ALTER TABLE pooled.context ADD COLUMN IF NOT EXISTS ceiling text[],
 
 CREATE OR REPLACE FUNCTION pooled.authority_at_issue() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE app text; profile text;
 BEGIN
-    NEW.ceiling := ARRAY(SELECT p FROM unnest(rootcx_system.resolve_permissions(NEW.subject)) p ORDER BY p COLLATE "C");
-    SELECT m.customer_id, c.revision INTO NEW.customer_id, NEW.revision
+    SELECT i.app_id,c.profile_table,m.customer_id,c.revision INTO app,profile,NEW.customer_id,NEW.revision
       FROM rootcx_system.app_installations i
       LEFT JOIN rootcx_system.orm_contracts c ON c.app_id=i.app_id AND c.enabled
       LEFT JOIN rootcx_system.orm_identities m ON m.app_id=c.app_id AND m.user_id=NEW.subject
      WHERE i.id=NEW.installation AND i.active;
     IF NOT FOUND THEN RAISE EXCEPTION 'inactive installation' USING ERRCODE='42501'; END IF;
+    IF profile IS NOT NULL AND NEW.customer_id IS NULL THEN
+        NEW.customer_id := pooled.provision_profile(app,profile,NEW);
+    END IF;
+    NEW.ceiling := ARRAY(SELECT p FROM unnest(rootcx_system.resolve_permissions(NEW.subject)) p ORDER BY p COLLATE "C");
     RETURN NEW;
 END $$;
 REVOKE ALL ON FUNCTION pooled.authority_at_issue() FROM PUBLIC;

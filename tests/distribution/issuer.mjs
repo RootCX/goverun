@@ -23,7 +23,7 @@ createServer(async (req,res) => {
   }]})
   if (pathname === '/authorize') {
     const sub = req.headers['x-test-user']
-    if (!['director','paul','replacement'].includes(sub) || query.get('client_id') !== 'trial' ||
+    if (!['director','paul','replacement','Renard','renard'].includes(sub) || query.get('client_id') !== 'trial' ||
         query.get('code_challenge_method') !== 'S256' || !query.get('nonce') ||
         query.get('redirect_uri') !== 'http://control:9100/api/v1/auth/oidc/callback') return reply(400)
     const code = randomUUID()

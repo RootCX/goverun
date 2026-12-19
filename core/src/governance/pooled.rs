@@ -43,6 +43,7 @@ pub(crate) async fn bootstrap(pool: &PgPool) -> Result<(), sqlx::Error> {
         CREATE TABLE IF NOT EXISTS pooled.direct_policies (
             installation uuid PRIMARY KEY REFERENCES pooled.workloads ON DELETE CASCADE,
             revision uuid NOT NULL DEFAULT gen_random_uuid(), routes jsonb NOT NULL)").execute(&mut *tx).await?;
+    sqlx::raw_sql(include_str!("sql/provision_profile.sql")).execute(&mut *tx).await?;
     sqlx::raw_sql(include_str!("sql/request_lifetime.sql")).execute(&mut *tx).await?;
     if crate::replica::enabled() {
         sqlx::raw_sql(include_str!("sql/direct_leases.sql")).execute(&mut *tx).await?;

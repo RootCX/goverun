@@ -6,7 +6,8 @@ pub(super) async fn list(State(rt): State<SharedRuntime>, identity: Identity) ->
     let mut users=sqlx::query_scalar::<_,Value>(
         "SELECT json_build_object('email',u.email,'id',u.id,'status',
             CASE WHEN u.disabled_at IS NULL THEN 'Active' ELSE 'Disabled' END,
-            'mfa',true,'admin',rootcx_system.has_permission(u.id,'*'))
+            'mfa',true,'method', CASE WHEN EXISTS(SELECT 1 FROM rootcx_system.native_passkeys p WHERE p.user_id=u.id)
+            THEN CASE WHEN a.password_hash IS NULL OR (SELECT passkey_only FROM rootcx_system.native_organization) THEN 'Passkey' ELSE 'Passkey+TOTP' END ELSE 'TOTP' END,'admin',rootcx_system.has_permission(u.id,'*'))
          FROM rootcx_system.native_accounts a JOIN rootcx_system.users u ON a.user_id=u.id
          UNION ALL SELECT json_build_object('email',i.email,'status','Invited','mfa',false,'admin',false)
          FROM rootcx_system.native_invitations i JOIN rootcx_system.users inviter ON inviter.id=i.issuer
@@ -27,7 +28,7 @@ pub(super) async fn history(State(rt): State<SharedRuntime>, identity: Identity)
         "SELECT json_strip_nulls(json_build_object(
             'id',e.id::text, 'at',e.at, 'action',e.action, 'allowed',e.allowed,
             'actor',a.email, 'account',coalesce(s.email,e.details->>'user'),
-            'app',e.app_id,'role',e.details->>'operation'))
+            'app',e.app_id,'method',e.details->>'method','role',e.details->>'operation'))
          FROM rootcx_system.governance_evidence e
          LEFT JOIN rootcx_system.users a ON a.id=e.actor
          LEFT JOIN rootcx_system.users s ON s.id=e.subject
@@ -81,6 +82,7 @@ pub(super) async fn manage(
             }
         }
         "disable" | "enable" => {
+            lock_admin_change(&mut tx, actor).await?;
             let id: Uuid = sqlx::query_scalar(
                 "SELECT u.id FROM rootcx_system.users u JOIN rootcx_system.native_accounts a
                 ON a.user_id=u.id WHERE u.email=$1 FOR UPDATE OF u",
@@ -92,6 +94,16 @@ pub(super) async fn manage(
             if id == actor {
                 return Err(ApiError::Forbidden(
                     "Cannot change your own account status".into(),
+                ));
+            }
+            if action == "enable"
+                && !sqlx::query_scalar::<_, bool>("SELECT rootcx_system.native_credentials_allowed($1)")
+                    .bind(id)
+                    .fetch_one(&mut *tx)
+                    .await?
+            {
+                return Err(ApiError::Conflict(
+                    "This account needs a passkey. Restore passkey-preferred before enabling it.".into(),
                 ));
             }
             if action == "disable"
@@ -193,6 +205,28 @@ fn permissions(
     Ok(keys)
 }
 
+// OIDC preserves provider spelling. An email must identify exactly one human,
+// even when one of the matching accounts is disabled.
+pub(crate) async fn account_by_email(
+    db: &mut PgConnection,
+    email: &str,
+    include_disabled: bool,
+) -> Result<(Uuid, String), ApiError> {
+    let accounts: Vec<(Uuid, String, bool)> = sqlx::query_as(
+        "SELECT id, email, disabled_at IS NULL FROM rootcx_system.users
+         WHERE lower(email)=lower($1) AND NOT is_system AND kind='human'
+         ORDER BY id LIMIT 2 FOR UPDATE",
+    )
+    .bind(email.trim())
+    .fetch_all(db)
+    .await?;
+    match accounts.as_slice() {
+        [(id, email, active)] if *active || include_disabled => Ok((*id, email.clone())),
+        [_, _] => Err(ApiError::Conflict("Ambiguous account email".into())),
+        _ => Err(missing()),
+    }
+}
+
 pub(super) async fn access(
     State(rt): State<SharedRuntime>,
     identity: Identity,
@@ -205,15 +239,7 @@ pub(super) async fn access(
     let email = address(&grant.email)?;
     let mut lifecycle = crate::governance::cross_app::lock_app_lifecycle(rt.pool(), &app).await?;
     let mut tx = lifecycle.begin().await?;
-    let user: Uuid = sqlx::query_scalar(
-        "SELECT id FROM rootcx_system.users WHERE email=$1 AND NOT is_system
-        AND kind='human' AND (disabled_at IS NULL OR $2) FOR UPDATE",
-    )
-    .bind(&email)
-    .bind(grant.role == "none")
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(missing)?;
+    let (user, email) = account_by_email(&mut tx, &email, grant.role == "none").await?;
     let (manifest, contract, enabled): (Value, Option<Value>, Option<bool>) = sqlx::query_as(
         "SELECT coalesce(a.manifest,'{}'),r.contract,c.enabled FROM rootcx_system.apps a
          LEFT JOIN rootcx_system.orm_contracts c ON c.app_id=a.id

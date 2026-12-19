@@ -64,25 +64,49 @@ async function signIn(subject,denial) {
   }
 }
 
-function inventory() {
+function cli(...args) {
   const {GOVERUN_HOME,PATH} = process.env
-  return spawnSync('goverun',['ps','--json'],{encoding:'utf8',timeout:20000,
+  return spawnSync('goverun',args,{encoding:'utf8',timeout:20000,
     env:{GOVERUN_HOME,PATH,GOVERUN_SERVER:core}})
 }
 
 await signIn('paul',403)
 const director = await signIn('director')
 assert.equal((await director('users')).status,200)
-const apps = inventory()
+const apps = cli('ps','--json')
 assert.equal(apps.status,0,apps.stderr)
 assert.deepEqual(JSON.parse(apps.stdout),[])
 assert.equal((await director('auth/magic-link/generate',{method:'POST',body:'{"email":"paul@trial.invalid"}'})).status,404)
 const paul = await signIn('paul')
 assert.equal((await paul('users')).status,403)
-const denied = inventory()
+const denied = cli('ps','--json')
 assert.equal(denied.status,1)
 assert.equal(denied.stdout,'')
 assert.match(denied.stderr,/403.*admin:workloads.read/)
 await signIn('replacement',400)
 assert.equal((await (await director('users')).json()).length,2)
+const post=(path,body)=>director(path,{method:'POST',body:JSON.stringify(body)})
+assert.ok((await post('roles',{name:'reviewmarker',description:'No permissions',inherits:[],permissions:[]})).ok)
+await signIn('Renard')
+await signIn('director')
+const role=(action,email)=>cli('roles',action,'reviewmarker',email)
+assert.equal(role('assign','renard@trial.invalid').status,0)
+assert.equal(role('revoke','Renard@trial.invalid').status,0)
+await signIn('renard')
+await signIn('director')
+for (const email of ['Renard@trial.invalid','renard@trial.invalid']) {
+  assert.match(role('assign',email).stderr,/409/)
+  assert.match(role('revoke',email).stderr,/409/)
+  assert.equal((await post('console/apps/portal/grants',{email,role:'viewer'})).status,409)
+}
+const assignments=await (await director('roles/assignments')).json()
+assert.ok(!assignments.some(row=>row.role==='reviewmarker'))
+const {id:userId}=(await (await director('users')).json()).find(user=>user.email==='Renard@trial.invalid')
+const target={role:'reviewmarker',userId}
+assert.equal((await post('roles/assign',{...target,email:'renard@trial.invalid'})).status,400)
+assert.ok((await post('roles/assign',target)).ok)
+assert.ok((await post('roles/revoke',target)).ok)
+assert.equal(cli('logout').status,0)
+assert.equal(cli('ps','--json').status,1)
+console.log('PASS OIDC role assignment, ambiguous email protection and local logout')
 console.log('OIDC verified: designated administrator, PKCE, signed callback, single-use nonce, private CLI session, employee directory, invitation and email boundaries')

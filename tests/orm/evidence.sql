@@ -2,6 +2,14 @@
 -- transactions, ticket binding, audit triggers and the callback verifier.
 \set ON_ERROR_STOP on
 SET plpgsql.check_asserts = on;
+DO $$
+DECLARE assigned text[];
+BEGIN
+  SELECT array_agg('scope_' || i) INTO assigned FROM generate_series(1,200) i;
+  IF cardinality(rootcx_system.expand_roles(assigned || assigned)) IS DISTINCT FROM 200 THEN
+    RAISE EXCEPTION 'role expansion dropped or duplicated an assigned role';
+  END IF;
+END $$;
 CREATE ROLE pool_evidence NOLOGIN;
 CREATE SCHEMA evidence;
 CREATE TABLE evidence.notes(id uuid PRIMARY KEY, body text, secret text);

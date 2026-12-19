@@ -31,6 +31,9 @@ npx -y --offline --package="$archive" goverun init tasks | sed 's/#.*/#redacted/
 test -s tasks/package-lock.json
 test -s tasks/.dockerignore
 cp -R "$repo/tests/distribution/portal" .
+cp -R portal Job-Tracker
+(cd Job-Tracker && goverun check --trial --app portal)
+test ! -e "$GOVERUN_HOME/.goverun/job_tracker"
 (cd portal && goverun check --trial)
 test ! -e "$GOVERUN_HOME/.goverun/portal"
 (cd portal && goverun deploy) | sed 's/#.*/#redacted/'

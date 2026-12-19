@@ -25,7 +25,7 @@ The reviewer decides whether a table can be shared. Goverun checks that the appr
 
 ### Identity
 
-Goverun verifies the caller before forwarding a request. Web apps receive the user’s identity and a short-lived request ticket. An identity administrator can [link an existing customer ID](./deploy/onprem/README.md#link-an-existing-customer) to a verified employee. The app cannot create that link by sending an ID or email address.
+Goverun verifies the caller before forwarding a request. Web apps receive the user’s identity and a short-lived request ticket. For apps with integer user IDs, choose [automatic profiles](./deploy/onprem/README.md#create-private-profiles-on-first-use) for a fresh start or [verified links](./deploy/onprem/README.md#link-an-existing-customer) to preserve existing accounts. The app cannot choose a profile by sending an ID or email address. Creating a profile grants no permissions.
 
 Your app [binds the ticket](./deploy/onprem/README.md#bind-an-orm-transaction) to a database transaction. When the connection pool reuses a connection, the next transaction needs its own binding to access governed rows.
 
@@ -46,6 +46,20 @@ When a table needs a record of every disclosure, enable [protected reads](./depl
 Your app defines its business rules. For [delegated tool calls](./deploy/onprem/README.md#agents-and-background-work), Goverun checks the person’s permissions and those of every agent in the chain. Each delegation can narrow access. An agent cannot use its own permissions to grant the caller more access.
 
 For a [controlled transfer](./deploy/onprem/README.md#protect-a-read-or-transfer), an administrator fixes the destination, table and fields for the approved revision. The employee supplies a record key and a request ID. Core reads the record under the employee’s permissions and sends the selected fields over HTTPS. An app session alone cannot authorize the transfer.
+
+## App integration contract
+
+Use your framework’s authentication and transaction hooks. The contract is the same across runtimes. Your app does not need a provisioning endpoint, a privileged database connection or a Goverun SDK.
+
+| Boundary | What the app implements | What Goverun enforces |
+| --- | --- | --- |
+| HTTP | Listen on `0.0.0.0:8080`. Use the identity supplied through the governed ingress. Keep standalone sign-in separate. | Verify the caller and check app access before forwarding the request. |
+| PostgreSQL | Use the injected connection. Start a `READ COMMITTED` transaction. Pass `X-Goverun-Ticket` as a bound parameter to `SELECT pooled.bind($1)` on the same connection before business queries. | Bind one transaction to the subject, app, access rights and active policy revision. |
+| Current user | Read the Goverun UUID from `current_setting('rootcx.user_id')::uuid`. For integer ownership, read `rootcx_system.orm_customer_id($1)` with the injected app ID. | Resolve the identity. An absent mapping grants no private rows. The app cannot supply a fallback ID. |
+| Profile creation | For new integer profiles, declare permitted initial values with [`provision`](./skills/goverun/references/postgresql.md#automatic-private-profiles) in policy version 2. | Create and link one new profile before issuing the first eligible ticket. Reject conflicting data and keep suspended links closed. |
+| Completion | Commit before sending success. Roll back failures and release the connection. Keep private results out of shared caches. | Apply row and column restrictions and record committed writes with their request trace. |
+
+Use `goverun check --trial --probe /api/profile` with a read-only route from your app. For automatic profiles, the trial verifies two committed bindings for the same profile in a fresh installation. Test the response contents, cross-user access and revoked permissions separately. A successful probe covers that route only.
 
 ## Audit trail
 

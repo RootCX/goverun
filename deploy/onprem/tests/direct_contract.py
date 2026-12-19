@@ -39,6 +39,8 @@ class OperatorPolicy(unittest.TestCase):
         self.assertNotIn("OR id=(SELECT pooled.target())", calls[0])
         self.assertIn("Unexpected workload role or membership", calls[0])
         self.assertIn("orm_customer_id(text)", calls[0])
+        self.assertIn("$.tables.*.provision", calls[0])
+        self.assertIn("admin:workloads.identities:", calls[0])
         with self.assertRaises(ValueError):
             module["activate"](*args, {"update":("issues","title")}, {}, revision)
         module["activate"](*args, {}, {})
@@ -51,7 +53,12 @@ class OperatorPolicy(unittest.TestCase):
         manifest = {"dataContract":[{"entityName":"customers","fields":fields}]}
         base = {"entity":"customers","select":["id","First_Name"]}
         mapped = dict(base,scope="mapped",owner="id")
-        for rule in (mapped,dict(base,scope="shared")):
+        automatic = dict(mapped,provision={"First_Name":"displayName","password":"disabled"})
+        self.assertEqual(project(manifest,[automatic],reviewed=True),project(manifest,[mapped],reviewed=True))
+        for patch in ({"protectedRead": True},{"provision":"sql"},{"owner":"customer_id"}):
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                project(manifest,[dict(automatic,**patch)],reviewed=True)
+        for rule in (mapped,automatic,dict(base,scope="shared")):
             with self.assertRaises(ValueError):
                 project(manifest,[rule])
             self.assertEqual(project(manifest,[rule],reviewed=True)["customers"][0],base["select"])
@@ -64,6 +71,27 @@ class OperatorPolicy(unittest.TestCase):
                 project(manifest,[dict(private,**patch)],reviewed=True)
         protected = project(manifest,[dict(private,protectedRead=True)],reviewed=True)
         self.assertEqual(protected["customers"],([],[],[],False))
+
+    def test_only_reviewed_orm_clocks_are_writable(self):
+        project = runpy.run_path(ONPREM.parents[1] / "crates/rootcx-cli/assets/onprem.py")["projections"]
+        owner = {"name":"owner_id", "type":"number", "required":True}
+        created = {"name":"created_at", "type":"timestamp", "required":True}
+        updated = dict(created, name="updated_at")
+        grant = {"entity":"tickets", "owner":"owner_id", "scope":"mapped",
+                 "select":["id","owner_id","created_at","updated_at"],
+                 "insert":["owner_id","created_at","updated_at"], "update":["updated_at"]}
+        def review(rule, field):
+            data = {"dataContract":[{"entityName":"tickets","fields":[owner,created,field]}]}
+            return project(data, [rule], reviewed=True)["tickets"]
+        self.assertEqual(review(grant,updated)[1:3], (grant["update"],grant["insert"]))
+        optional = dict(grant,insert=["owner_id","created_at"])
+        self.assertEqual(review(optional,dict(updated,required=False))[2], optional["insert"])
+        for patch in ({"default_value":"now()"}, {"type":"text"}, {"sensitive":True}):
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                review(grant,dict(updated,**patch))
+        for patch in ({"update":["created_at"]}, {"insert":["owner_id","created_at"]}):
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                review(dict(grant,**patch),updated)
 
     def test_exact_route_with_read_and_invoke(self):
         value = {"POST reports/view": {"permissions": ["tool:describe_app", "app:assistant:invoke"],
@@ -83,6 +111,14 @@ class OperatorPolicy(unittest.TestCase):
         for route in ("POST *", "POST /services", "post services", "GET x//y", "GET x?q=y"):
             with self.subTest(route=route), self.assertRaises(ValueError):
                 self.parse({route: {"files": True}})
+
+    def test_only_the_app_connector_ignores_the_float_format_hint(self):
+        def ignored(config):
+            return [line.strip() for line in config.splitlines()
+                    if line.strip().startswith("ignore_startup_parameters")]
+        self.assertEqual(ignored(chart("workload", False)),
+                         ["ignore_startup_parameters = extra_float_digits"])
+        self.assertEqual(ignored(chart("chart", False)), [])
 
     def test_port_and_credentials_are_opt_in(self):
         for name, markers in [("chart", ("9443", "core-direct", "ROOTCX_DIRECT_API")),

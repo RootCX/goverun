@@ -85,6 +85,10 @@ def projections(manifest, collections, *, reviewed=False):
         scoped = reviewed and "scope" in item
         allowed_keys = {"entity","select","update","insert","delete"}
         if scoped: allowed_keys.update(("scope","owner","protectedRead"))
+        # Core alone provisions profiles. The recipe never expands SQL grants.
+        if (scoped and item["scope"]=="mapped" and item.get("owner")=="id"
+                and not item.get("protectedRead") and isinstance(item.get("provision"),dict)):
+            allowed_keys.add("provision")
         if item.keys()-allowed_keys: raise ValueError("unknown projection field")
         entity = checked(item["entity"], COLUMN)
         table = tables[entity]
@@ -108,9 +112,18 @@ def projections(manifest, collections, *, reviewed=False):
         if reviewed and inserted and (owner not in inserted or set(inserted)-set(selected)):
             raise ValueError("insert requires readable columns and owner")
         allowed = {n for n,f in fields.items() if not f.get("sensitive")}
-        if set(selected) - (allowed|{"id"}) or set(updated) - (set(selected)&allowed-{owner,"id","created_at","updated_at"}):
+        # Only Core-reviewed v2 ORM projections may grant business timestamps.
+        # Server timestamps are absent from this contract and stay read-only.
+        clocks = {"created_at", "updated_at"}
+        writable_clocks = {name for name in clocks if scoped and name in allowed
+                           and fields[name]["type"] == "timestamp"
+                           and fields[name].get("default_value") is None}
+        writable = allowed - (clocks - writable_clocks) - {"id"}
+        if set(selected) - (allowed | {"id"}) or set(updated) - ((set(selected) & writable) - {owner, "created_at"}):
             raise ValueError("invalid column grant")
-        if set(inserted)-allowed or set(inserted)&{"id","created_at","updated_at"}: raise ValueError("invalid insert column")
+        required_clocks = {name for name in writable_clocks if fields[name].get("required")}
+        if set(inserted) - writable or (inserted and required_clocks - set(inserted)):
+            raise ValueError("invalid insert column")
         grants[entity]=([] if protected else selected,updated,inserted,deleted)
     if not grants and tables:
         raise ValueError("a data contract requires at least one approved projection")
@@ -336,7 +349,11 @@ def direct_policy(path):
     return routes
 
 
-LIVE_REVIEW = """d.actor<>d.reviewer AND NOT EXISTS (
+LIVE_REVIEW = """d.actor<>d.reviewer
+    AND (NOT jsonb_path_exists(d.contract,'$.tables.*.provision')
+        OR rootcx_system.has_permission(d.reviewer,'admin:workloads.identities')
+        OR rootcx_system.has_permission(d.reviewer,'admin:workloads.identities:'||d.app_id))
+    AND NOT EXISTS (
     SELECT FROM (VALUES(d.actor,'admin:workloads.deploy'),(d.reviewer,'admin:workloads.approve')) p(uid,perm)
     WHERE NOT EXISTS (SELECT FROM rootcx_system.users u
         WHERE u.id=p.uid AND u.disabled_at IS NULL AND u.kind='human' AND NOT u.is_system

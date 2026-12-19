@@ -80,6 +80,16 @@ Sign in as an administrator and select the Core origin with `GOVERUN_SERVER`. Us
 
 Replace `EMPLOYEE_UUID` with the verified ID. Assign and revoke roles in separate requests. An employee can hold several roles. Check the remaining grants after a revocation.
 
+### Create private profiles on first use
+
+Choose this mode before the first deployment when employees should start with empty accounts. Update Core, CLI and the operator together. Declare [`provision`](../../skills/goverun/references/postgresql.md#automatic-private-profiles) on one read-only identity table in `governance.json`. The app supplies no SQL or user IDs. The reviewer must hold both `admin:workloads.approve:shop` and `admin:workloads.identities:shop` through activation. Check which directory attributes will be copied, which fields the app can read and that local credentials cannot be used.
+
+For a profile table named `customers`, grant `app:shop:invoke` and `app:shop:customers.read.own`. On the first authorized request, Core creates a row with a new database ID and records the link before the app receives its ticket. A concurrent first visit reuses the same ID. The row, link and audit evidence commit together. This copies initial values once. It does not synchronize later directory edits or grant access to orders.
+
+A conflicting unique email stops profile creation. Goverun never claims an existing record. Use `goverun access shop` to check profile status. Removing app access preserves the profile. To suspend a link, use `unlink-user` with the exact pair and approved plan. A suspended profile stays suspended across new sessions and deployments. An identity administrator can restore only that original pair with `link-user`.
+
+The profile recipe is fixed for this app. Private imports into `mapped` tables require manual linking. Choose the next option if employees need their previous records.
+
 ### Link an existing customer
 
 Keep the employee directory separate from the app. A shop can use integer customer IDs, a shared catalog and private orders. In `governance.json`, use `shared` for the catalog, `mapped` with `owner: "customer_id"` for orders and `parent` with `owner: "order_id"` for order lines. If the shop has a customer table, use `mapped` with `owner: "id"` to keep it read-only.
@@ -145,7 +155,7 @@ goverun audit --server https://core.example.com --app shop --trace "$TRACE"
 
 New tables start empty. A compatible change preserves existing rows. An ORM migration can change development data without changing the catalog. Goverun never infers data changes from a schema comparison.
 
-For a small, insert-only transfer, prepare one JSON file outside the source tree and image. Use at most 500 rows in one table and 1 MiB per approved release. For private rows use approved insert columns and canonical employee UUIDs or linked integer customer IDs. PostgreSQL generates new primary keys. For a read-only catalog or a mapped identity table owned by `id`, include the original key and explicitly selected fields. These rows require operator review because they supply shared reference data. Parent-scoped imports, cross-table ID remapping, updates, deletes, arbitrary SQL and bulk restores are outside this path.
+For a small, insert-only transfer, prepare one JSON file outside the source tree and image. Use at most 500 rows in one table and 1 MiB per approved release. For private rows use approved insert columns and canonical employee UUIDs or linked integer customer IDs. PostgreSQL generates new primary keys. For a read-only catalog or a mapped identity table owned by `id`, include the original key and explicitly selected fields. In version 2, required fields without defaults can also be marked `importOnly` on these read-only tables. Their values stay out of app grants and audit row images. Check the original file privately during review. Never copy production credentials into a trial. These rows require operator review because they supply shared reference data. Parent-scoped imports, cross-table ID remapping, updates, deletes, arbitrary SQL and bulk restores are outside this path.
 
 ```json
 {"table":"expenses","rows":[{"employee_id":"b7d234d0-13ee-4bc6-bd5a-8d27451817d9","title":"Train to Brussels"}]}
@@ -185,7 +195,7 @@ printf %s "$key" | openssl dgst -sha256 -binary | xxd -p -c 32 | tr -d '\n' |
   kubectl "${tenant[@]}" create secret generic goverun-enrollment --from-file=sha256=/dev/stdin
 ```
 
-Keep the original key in a password manager until enrollment. Set `nativeAuthSecret: goverun-enrollment` in your tenant values. Omit `identitySecret` and the provider settings. Configure the HTTPS ingress and install Core as described below. Once Core is reachable, run `goverun setup --server https://core.example.com` and enter the original installation key privately. Complete MFA enrollment and save the recovery code. Clear the shell variable with `unset key`. Core accepts one bootstrap per database. Keep the digest Secret available for restarts. See [Manage employees](../../cli/README.md#manage-employees).
+Keep the original key in a password manager until enrollment. Set `nativeAuthSecret: goverun-enrollment` and `nativeAuthOrigin: https://core.example.com` in your tenant values. Use the exact public HTTPS origin of Core with no trailing slash. Reserve this host for Core and keep it stable. Passkeys are bound to its domain. Omit `identitySecret` and the provider settings. Configure the HTTPS ingress and install Core as described below. Once Core is reachable, run `goverun setup --server https://core.example.com` and enter the original installation key privately. Create your administrator passkey in the browser. Run `goverun passkey add --server https://core.example.com` to register a backup. Existing password and TOTP users can add their first passkey with `goverun passkey add --totp --server https://core.example.com`. Clear the shell variable with `unset key`. Core accepts one bootstrap per database. Keep the digest Secret available for restarts. See [Manage employees](../../cli/README.md#manage-employees).
 
 ### Connect your identity provider
 

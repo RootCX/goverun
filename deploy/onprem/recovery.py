@@ -197,8 +197,8 @@ class Operations:
         return ["openssl","cms","-decrypt","-binary","-inform","DER","-in",str(path),"-recip",str(self.a.certificate),"-inkey",str(self.a.key)]
 
     def restore(self):
+        import managed_recovery
         if self.values.get("cloudNativePG"):
-            import managed_recovery
             return managed_recovery.restore(self)
         a=self.a; t0=time.monotonic()
         meta=json.loads(subprocess.check_output(self.decrypt(a.directory/"manifest.cms")))
@@ -231,7 +231,7 @@ class Operations:
                 self.kube("patch","secret",name,"--type=merge","--patch-file=/dev/stdin",body=json.dumps({"data":meta["secrets"][name]}))
             self.scale("postgres",1)
             gateway=str(ipaddress.ip_address(self.kube("get","svc","core","-o","jsonpath={.spec.clusterIP}")))
-            sql=["BEGIN;", """DO $$ BEGIN
+            sql=["BEGIN;", managed_recovery.RESET_ENROLLMENT, """DO $$ BEGIN
                    IF to_regclass('rootcx_system.oci_deployments') IS NOT NULL THEN
                        UPDATE rootcx_system.oci_deployments SET state='expired',finished_at=now() WHERE state IN ('pending','applying');
                    END IF;

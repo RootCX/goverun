@@ -49,6 +49,10 @@ spec:
             {{- with .Values.nativeAuthSecret }}
             {{- if $.Values.identitySecret }}{{ fail "Choose native authentication or OIDC" }}{{ end }}
             - {name: GOVERUN_NATIVE_AUTH, value: "1"}
+            {{- with $.Values.nativeAuthOrigin }}
+            {{- if not (hasPrefix "https://" .) }}{{ fail "nativeAuthOrigin requires an HTTPS Core origin" }}{{ end }}
+            - {name: GOVERUN_PASSKEY_ORIGIN, value: {{ . | quote }}}
+            {{- end }}
             - name: GOVERUN_BOOTSTRAP_SHA256
               valueFrom: {secretKeyRef: {name: {{ . | quote }}, key: sha256}}
             {{- end }}
