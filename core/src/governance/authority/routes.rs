@@ -59,6 +59,11 @@ impl RoleAssignment {
         }
         match (self.user_id, &self.email) {
             (Some(id), None) => Ok(id),
+            (None, Some(email)) if email.starts_with("agent+mcp.") && email.ends_with("@localhost") => {
+                sqlx::query_scalar("SELECT id FROM rootcx_system.users WHERE email=$1 AND is_system AND kind='agent' AND ($2 OR disabled_at IS NULL)")
+                    .bind(email).bind(revoke).fetch_optional(db).await?
+                    .ok_or_else(|| ApiError::BadRequest("Unknown MCP agent".into()))
+            }
             (None, Some(email)) => Ok(routes::accounts::account_by_email(db, email, revoke).await?.0),
             _ => Err(ApiError::BadRequest("Specify either userId or email".into())),
         }
@@ -261,11 +266,18 @@ pub(crate) async fn assign_role(
 
     let mut tx = role_change(&pool, identity.user_id).await?;
     let target = body.target(&mut tx, identity.user_id, false).await?;
-    if body.role == "admin" && crate::routes::accounts::enabled() {
-        let eligible: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM rootcx_system.users WHERE id=$1 AND disabled_at IS NULL
-                AND rootcx_system.native_credentials_allowed(id))",
-        ).bind(target).fetch_one(&mut *tx).await?;
+    if body.role == "admin" {
+        let eligible: bool = if crate::routes::accounts::enabled() {
+            sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM rootcx_system.users WHERE id=$1 AND disabled_at IS NULL
+                    AND rootcx_system.native_credentials_allowed(id))",
+            ).bind(target).fetch_one(&mut *tx).await?
+        } else {
+            sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM rootcx_system.users WHERE id=$1 AND disabled_at IS NULL
+                    AND NOT is_system AND kind='human')",
+            ).bind(target).fetch_one(&mut *tx).await?
+        };
         if !eligible {
             return Err(ApiError::Conflict("Administrator must be active and able to sign in".into()));
         }

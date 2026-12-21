@@ -308,6 +308,20 @@ pub(crate) async fn authorize(
     axum::extract::Path(provider_id): axum::extract::Path<String>,
     Query(params): Query<AuthorizeParams>,
 ) -> Result<Response, ApiError> {
+    if params.token_delivery.as_deref() == Some("mcp") {
+        return Err(ApiError::BadRequest("invalid delivery".into()));
+    }
+    start(rt, provider_id, params, None).await
+}
+
+pub(crate) async fn authorize_mcp(rt: SharedRuntime, browser: &[u8]) -> Result<Response, ApiError> {
+    let params = AuthorizeParams { redirect_uri: None, token_delivery: Some("mcp".into()) };
+    start(rt, "rootcx".into(), params, Some(browser)).await
+}
+
+async fn start(
+    rt: SharedRuntime, provider_id: String, params: AuthorizeParams, browser: Option<&[u8]>,
+) -> Result<Response, ApiError> {
     let (pool, secrets) = routes::pool_and_secrets(&rt);
     let provider = load_provider(&pool, &secrets, &provider_id).await?;
 
@@ -358,6 +372,11 @@ pub(crate) async fn authorize(
     .execute(&pool)
     .await?;
 
+    if let Some(browser) = browser {
+        crate::mcp_oauth::bind_oidc(&pool, browser, state.secret()).await?;
+        // Never replay the browser's POST to the external provider.
+        return Ok(Redirect::to(auth_url.as_str()).into_response());
+    }
     Ok(Redirect::temporary(auth_url.as_str()).into_response())
 }
 
@@ -371,6 +390,7 @@ pub(crate) struct CallbackParams {
 pub(crate) async fn callback(
     State(rt): State<SharedRuntime>,
     axum::Extension(auth_config): axum::Extension<Arc<AuthConfig>>,
+    headers: axum::http::HeaderMap,
     Query(params): Query<CallbackParams>,
 ) -> Result<Response, ApiError> {
     let (pool, secrets) = routes::pool_and_secrets(&rt);
@@ -397,6 +417,9 @@ pub(crate) async fn callback(
         validate_tenant_delivery(&client_redirect_uri, &token_delivery)?;
     }
 
+    if token_delivery == "mcp" {
+        crate::mcp_oauth::verify_oidc(&pool, &headers, &params.state).await?;
+    }
     let provider = load_provider(&pool, &secrets, &provider_id).await?;
 
     let issuer = IssuerUrl::new(provider.issuer_url.clone())
@@ -457,10 +480,13 @@ pub(crate) async fn callback(
         .execute(&pool)
         .await?;
 
+    if token_delivery == "mcp" {
+        return crate::mcp_oauth::oidc_return(&pool, &headers, &params.state, session_id).await;
+    }
     let mode = token_delivery::Delivery::from_param(&token_delivery);
 
     if client_redirect_uri.is_empty() {
-        let access_token = jwt::encode_access(&auth_config, user_id, &email)?;
+        let access_token = jwt::encode_session(&auth_config, user_id, &email, Some(session_id))?;
         let refresh_token = jwt::encode_refresh(&auth_config, user_id, session_id)?;
         return Ok(Json(json!({
             "accessToken": access_token,
@@ -622,7 +648,7 @@ fn build_oidc_client(
 > {
     let client_id = ClientId::new(provider.client_id.clone());
     let client_secret = provider.client_secret.as_ref().map(|s| ClientSecret::new(s.clone()));
-    let callback_url = format!("{}/api/v1/auth/oidc/callback", core_public_url());
+    let callback_url = format!("{}/api/v1/auth/oidc/callback", core_public_url().trim_end_matches('/'));
     openidconnect::core::CoreClient::from_provider_metadata(metadata, client_id, client_secret)
         .set_redirect_uri(openidconnect::RedirectUrl::new(callback_url).expect("invalid callback URL"))
 }

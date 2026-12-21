@@ -82,6 +82,16 @@ spec:
             - name: ROOTCX_OIDC_BOOTSTRAP_SUB
               valueFrom: {secretKeyRef: {name: {{ $.Values.identitySecret | quote }}, key: ROOTCX_OIDC_BOOTSTRAP_SUB, optional: true}}
             {{- end }}
+            {{- with .Values.mcpSecret }}
+            {{- if not $.Values.identitySecret }}
+            {{- if not (and $.Values.nativeAuthSecret $.Values.nativeAuthOrigin) }}{{ fail "mcpSecret requires identitySecret or nativeAuthSecret with nativeAuthOrigin" }}{{ end }}
+            - {name: ROOTCX_PUBLIC_URL, value: {{ $.Values.nativeAuthOrigin | quote }}}
+            {{- end }}
+            {{- range $key := list "GOVERUN_MCP_CLIENTS" "GOVERUN_MCP_OPERATIONS" "GOVERUN_MCP_AGENTS" }}
+            - name: {{ $key }}
+              valueFrom: {secretKeyRef: {name: {{ $.Values.mcpSecret | quote }}, key: {{ $key }}}}
+            {{- end }}
+            {{- end }}
             {{- if .Values.replicatedCore }}
             - {name: GOVERUN_REPLICATED_CORE, value: "1"}
             {{- end }}

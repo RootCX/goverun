@@ -51,6 +51,9 @@ identitySecret: ""
 nativeAuthSecret: ""
 # Exact HTTPS Core origin for browser passkeys. Do not use the applications domain.
 nativeAuthOrigin: ""
+# Optional operator-owned Secret with the complete MCP policy. Use a new
+# Secret name when rotating the policy so every Core gets the same version.
+mcpSecret: ""
 # Optional Secret containing actions.json. Only Core can read this policy.
 actionsSecret: ""
 

@@ -2,7 +2,7 @@
 
 Run one tenant per namespace. Each app has its own Kubernetes Deployment. Users share the app’s pods and connection pools. Add replicas for availability as needed.
 
-[Install a tenant](#install-a-tenant) · [OpenShift](#openshift) · [Separate build cluster](#separate-build-cluster) · [Deploy an app](#deploy-an-app) · [Helm values](./chart/values.yaml) · [Operations](#operations) · [Test on kind](#test-on-kind)
+[Install a tenant](#install-a-tenant) · [OpenShift](#openshift) · [Separate build cluster](#separate-build-cluster) · [Deploy an app](#deploy-an-app) · [Connect an assistant](#connect-an-assistant) · [Helm values](./chart/values.yaml) · [Operations](#operations) · [Test on kind](#test-on-kind)
 
 ```mermaid
 flowchart LR
@@ -394,6 +394,144 @@ coreHttpsCidrs: ["192.0.2.1/32"]
 ```
 
 Continue with [Configure HTTPS](#configure-https). Sign in as the designated administrator. Core checks both the issuer and the subject (`sub`) for this client. Managed OIDC tenants disable magic-link sign-in. Before an upgrade, reconcile duplicate issuer and subject pairs and provision identities for accounts that only have an email address.
+
+## Connect an assistant
+
+Use the managed MCP endpoint when employees need to work with their own records from an assistant. Each employee signs in to Core and approves a separate connection. The assistant gets access to the operations you publish for that connection. It never needs a database credential or a Core administrator token.
+
+### Register the client
+
+Use a private directory outside the repository. Create three JSON files and use a new Secret name for each policy revision. Start with one personal client and one read operation.
+
+1. In `clients.json`, replace the example client ID and redirect URI with the exact values registered for the client. A public client must support authorization code with PKCE S256 and the MCP resource parameter. For a confidential client add `client_secret_sha256` with the lowercase SHA-256 hex digest of its high-entropy secret. Configure the secret itself only in the client.
+
+```json
+[{
+  "client_id": "expenses_client",
+  "name": "Expenses assistant",
+  "redirect_uris": ["https://assistant.example.com/oauth/callback"],
+  "scopes": ["mcp:read"],
+  "policy": "pilot"
+}]
+```
+
+2. In `operations.json`, select an installed app, an entity with a direct UUID owner and the fields allowed to leave Core. This example requires a governed `mcp_expenses.expense` entity. Adapt it to your app. A limit rejects the entire read if more rows match.
+
+```json
+[{
+  "policy": "pilot",
+  "operation": "expenses",
+  "appId": "mcp_expenses",
+  "entity": "expense",
+  "fields": ["amount"],
+  "maxRows": 100
+}]
+```
+
+3. Save `[]` in `agents.json` until you have an approved execution endpoint. Create the Secret in the tenant namespace.
+
+```sh
+kubectl -n "$NAMESPACE" create secret generic assistant-policy-1 \
+  --from-file=GOVERUN_MCP_CLIENTS=clients.json \
+  --from-file=GOVERUN_MCP_OPERATIONS=operations.json \
+  --from-file=GOVERUN_MCP_AGENTS=agents.json
+```
+
+4. Add `mcpSecret: assistant-policy-1` to the [tenant values](#configure-https) and run the [Helm upgrade](#install-and-verify). Use native accounts with an HTTPS `nativeAuthOrigin` or the [OIDC configuration](#connect-your-identity-provider). Keep the policy, signing keys and public origin identical across Core replicas. A change to any of the three JSON strings, including whitespace, invalidates existing authorizations. Wait for rollout to finish before reconnecting.
+
+5. As an administrator, grant the connection, app and operation permissions to the pilot group. These example commands target one employee.
+
+```sh
+goverun roles create expense_assistant mcp:connect:pilot app:mcp_expenses:invoke \
+  app:mcp_expenses:expense.read.own app:mcp_expenses:mcp:expenses.read
+goverun roles assign expense_assistant "$EMAIL"
+```
+
+Add `https://core.example.com/mcp` as a remote Streamable HTTP server in the assistant. Choose the registered OAuth client and sign in. Call `list_operations` and then `list_own` with `{"operation":"expenses"}`. Core selects the owner from the authorization. Clients cannot supply a user, filter or SQL statement.
+
+Managed mode replaces the workspace tools on `/mcp`. Leave `mcpSecret` unset to retain the existing workspace endpoint. Only pre-registered client IDs and redirects are accepted. For a Client ID Metadata Document, verify its HTTPS URL, client name and redirect URIs out of band and register them together. Core resolves only these local entries. There is no dynamic registration or fetching of client documents.
+
+A public client ID identifies a configuration. It does not attest a particular device, process or person at the keyboard. Do not share a personal connection across users.
+
+Your reverse proxy must preserve the public origin and the authorization header. Restrict externally reachable routes to `/mcp`, `/.well-known/oauth-protected-resource`, `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server`, and the required `/oauth/` routes. Make the browser sign-in and OIDC callback reachable from the employee’s browser. Keep administrative APIs private. Apply TLS and request limits at the ingress and exclude authorization headers, cookies, request bodies and query strings from logs. A cloud assistant needs an approved network path to the endpoint.
+
+### Control writes and approvals
+
+Add `mcp:write` to the client's scopes and `createFields` to a permitted operation. Grant both the app’s `create.own` and the operation’s `create` permission. Request a new authorization with both scopes. For a separate reimbursement request, use the following operation.
+
+```json
+{
+  "policy": "pilot",
+  "operation": "reimbursement",
+  "appId": "mcp_expenses",
+  "entity": "reimbursement",
+  "fields": [],
+  "createFields": ["amount"],
+  "approvalRequired": true
+}
+```
+
+```sh
+goverun roles create expense_requester app:mcp_expenses:reimbursement.create.own \
+  app:mcp_expenses:mcp:reimbursement.create
+goverun roles assign expense_requester "$EMAIL"
+goverun roles create expense_reviewer app:mcp_expenses:mcp:reimbursement.approve
+goverun roles assign expense_reviewer "$REVIEWER"
+```
+
+The client calls `create_own` with `operation`, a fresh UUID `requestId` and `values` such as `{"amount":"42.00"}`. Use the same ID on retries. A pending result includes the request ID and `mandateId`. Your trusted review flow submits those IDs, the same operation and values, and `approve` as a boolean to `POST /api/v1/mcp/approvals` using the reviewer's own interactive Core session. The reviewer must be a different person. The request expires after 15 minutes or when the mandate expires, whichever comes first.
+
+Approval creates one record. It does not execute a payment or approve a pre-existing row. The approval policy covers that MCP operation. Review other permissions separately, including direct application writes. Core stores a binding to the request, so your review flow must supply the original values.
+
+Only directly owned entities with supported scalar fields qualify. For ORM contracts use active user scope and explicit selectable or insertable columns. Shared, mapped, parent-owned and protected fields require a different policy. A read limit is a count, never a selector for a particular document version.
+
+### Run a delegated task
+
+An operator can register a workload that accepts Responses function calls. Core sends a fixed instruction to an approved endpoint, validates each proposed call, executes the authorized operation and returns only a configured outcome to the assistant. This example allows Finance to ask Travel for a check. Only Travel receives the permitted amounts.
+
+```json
+[
+  {
+    "policy": "pilot", "agent": "finance", "entry": true,
+    "endpoint": "https://finance.example.com/v1/responses", "model": "finance",
+    "instructions": "Ask travel for a policy check.",
+    "children": ["travel"], "outcomes": ["review", "compliant"]
+  },
+  {
+    "policy": "pilot", "agent": "travel",
+    "endpoint": "https://travel.example.com/v1/responses", "model": "travel",
+    "instructions": "Check the employee's expenses against the travel policy.",
+    "operations": ["expenses"], "outcomes": ["review", "compliant"]
+  }
+]
+```
+
+Replace the example endpoints and models. For bearer-authenticated endpoints supply a separate workload-only `token` in each entry of the private Secret. Restrict network access to the approved destinations. Disable independent tools, downloads, credentials, persistent history and cross-user memory on the workload. Qualify its storage and model provider before sending any data. Core does not police a provider's internal actions or guarantee that its verdict is correct.
+
+Each workload has a separate principal with no roles by default. Allow invocation through the chain and grant each participant only the underlying rights it can delegate.
+
+```sh
+goverun roles create finance_check app:mcp.pilot.finance:invoke app:mcp.pilot.travel:invoke
+goverun roles assign finance_check "$EMAIL"
+goverun roles create finance_delegate app:mcp.pilot.travel:invoke app:mcp_expenses:invoke \
+  app:mcp_expenses:expense.read.own app:mcp_expenses:mcp:expenses.read
+goverun roles assign finance_delegate agent+mcp.pilot.finance@localhost
+goverun roles create travel_read app:mcp_expenses:invoke \
+  app:mcp_expenses:expense.read.own app:mcp_expenses:mcp:expenses.read
+goverun roles assign travel_read agent+mcp.pilot.travel@localhost
+```
+
+Call `invoke_agent` with `{"agent":"finance"}`. The endpoint must return a single proposed function call or an allowed final message per turn. Core supplies function outputs on the next request. Hosted tasks are read-only and bounded to four levels, twelve turns and sixty seconds. An interrupted task must be started again. A new task has no access to the old conversation. Native internal tools or subagents inside a provider do not acquire a Goverun identity.
+
+### Review a connection
+
+```sh
+goverun connections
+goverun connections revoke "$ID"
+goverun connections trace "$TRACE" --json
+```
+
+The first two commands manage your own authorizations. Disconnect in Core even if you already signed out of the assistant. Trace lookup requires `admin:audit.read`. Use the trace from the HTTP response to inspect the subject, grant, policy, execution chain and decisions. A valid grant proves which authorization was used. Only a committed write proves a data change.
 
 ## Review an ORM deployment
 

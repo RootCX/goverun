@@ -11,6 +11,9 @@ mod ipc;
 mod jobs;
 mod manifest;
 pub mod mcp;
+mod mcp_agents;
+mod mcp_business;
+mod mcp_oauth;
 mod mcp_server;
 mod principal;
 mod platform_frontend;
@@ -186,6 +189,9 @@ impl Runtime {
         crate::governance::delegation::migrate_existing_triggers(&pool).await?;
 
         routes::accounts::install(&pool).await?;
+        mcp_business::validate()?;
+        mcp_agents::install(&pool).await?;
+        mcp_oauth::install(&pool).await?;
         extensions::oidc::seed_from_env(&pool, &secret_manager).await?;
 
         let apps_dir = self.data_dir.join("apps");

@@ -47,11 +47,11 @@ export function prepareAccounts(home,project) {
   }),{flag:'wx',mode:0o600})
 }
 
-async function request(server,path,body,options) {
+async function request(server,path,body,options,method=body ? 'POST' : 'GET') {
   const headers = {'content-type':'application/json'}
   if (options) headers.authorization='Bearer '+accessToken(server,options['token-file'])
   const response = await fetch(new URL('/api/v1/'+path,server),{
-    method:body ? 'POST' : 'GET',body:body && JSON.stringify(body),headers,
+    method,body:body && JSON.stringify(body),headers,
     redirect:'error',signal:AbortSignal.timeout(20000)
   }).catch(()=>{throw new Error('Cannot reach Goverun at '+server.origin+'. Check the address and TLS certificate.')})
   if (!response.ok) {
@@ -73,6 +73,7 @@ async function request(server,path,body,options) {
     }
     throw new Error('HTTP '+response.status+' · '+(hints[response.status] ?? 'Check Core status.'))
   }
+  if (method==='DELETE' && response.status===204) return
   return response.json().catch(()=>{throw new Error('Invalid reply from Core.')})
 }
 
@@ -242,6 +243,35 @@ export async function accountCommand(command,args,appId,state) {
     return signIn(server,command==='setup' ? 'bootstrap' : command,v)
   }
   const api=(path,body)=>request(server,path,body,v)
+  if (command==='connections') {
+    const id=a[1]
+    if (!a.length) {
+      const grants=await api('mcp/grants')
+      if (v.json) return console.log(JSON.stringify(grants,null,2))
+      if (!grants.length) return console.log('No active MCP connections.')
+      for (const g of grants) console.log([g.id,g.client_id,g.scope,'expires '+g.expires_at].map(safe).join('  '))
+      return
+    }
+    if (a.length!==2 || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) use()
+    if (action==='revoke') {
+      if (!(await api('mcp/grants')).some(g=>g.id===id)) throw new Error('No active connection with that ID on your account.')
+      await request(server,'mcp/grants/'+id,undefined,v,'DELETE')
+      return console.log(v.json ? JSON.stringify({id,active:false}) : 'Disconnected · '+id)
+    }
+    if (action==='trace') {
+      const events=await api('audit/evidence?trace='+id+'&limit=500')
+      if (v.json) return console.log(JSON.stringify(events,null,2))
+      if (!events.length) return console.log('No events for this trace.')
+      for (const e of events) {
+        const status=e.allowed==null ? '' : e.allowed ? 'allowed' : 'denied'
+        const path=e.authority?.chain
+        const target=Array.isArray(path) ? path.join(' → ') : e.app_id
+        console.log([e.at,e.kind,e.action,status,target,e.details?.outcome,e.subject].filter(Boolean).map(safe).join('  '))
+      }
+      return
+    }
+    use()
+  }
   if (command==='logout' || command==='whoami') {
     if (a.length) use()
     if (command==='whoami') {

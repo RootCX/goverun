@@ -69,7 +69,7 @@ pub(crate) async fn observe(
         .get::<MatchedPath>()
         .map(MatchedPath::as_str)
         .unwrap_or("");
-    if !(path.starts_with("/api/") || path.starts_with("/mcp")) {
+    if !(path.starts_with("/api/") || path.starts_with("/mcp") || path.starts_with("/oauth/")) {
         return next.run(req).await;
     }
     let record = RequestAudit {

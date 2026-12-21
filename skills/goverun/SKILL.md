@@ -1,9 +1,11 @@
 ---
 name: goverun
-description: Build a new Goverun app or connect an existing one for goverun deploy. Prepare HTTP containers, PostgreSQL ORM access, private profiles and permissions in the project's own stack. Also use for deployment checks and agent delegation.
+description: Build a new Goverun app or connect an existing one for goverun deploy. Prepare HTTP containers, PostgreSQL ORM access, private profiles and permissions in the project's own stack. Also use for deployment checks, personal MCP connections and agent delegation.
 ---
 
 # Connect an app to Goverun
+
+For a personal assistant, remote MCP server or hosted agent, start with [assistant connections](references/assistants.md). Do not apply the application deployment workflow to a client connection.
 
 Treat “connect my existing app” as a request to implement and check the integration in this project. The developer's next command should be `goverun deploy`. Perform the technical steps yourself. Preserve the existing app, stack, schema, standalone development and unrelated changes. Use only a disposable local trial for verification. Never deploy into the developer's running project, publish, migrate existing data, approve permissions or assign real identities on a connection request.
 

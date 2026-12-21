@@ -225,3 +225,14 @@ goverun audit --server https://core.example.com --app shop --trace "$TRACE"
 Set `TRACE` to a trace UUID from the first result to include that request and its direct children in this app. For the next page, repeat the query with the printed `--after ID`. A `decision` describes an access check. A `write` confirms a committed change. Use `--json` for structured output. Pipes keep the existing JSON format. The JSON summary omits record contents and full permission snapshots. Keep the remaining identifiers private.
 
 See the [examples](https://github.com/RootCX/goverun#examples) and the [Kubernetes guide](https://github.com/RootCX/goverun/tree/main/deploy/onprem).
+
+## Personal MCP connections
+
+On a [managed server](../deploy/onprem/README.md#connect-an-assistant), use your normal Goverun session to review and revoke authorizations. A client logout can leave its server-side grant active.
+
+```sh
+goverun connections
+goverun connections revoke "$ID"
+```
+
+Auditors with `admin:audit.read` can run `goverun connections trace "$TRACE" --json` to follow an HTTP request through the agent calls and business decisions.

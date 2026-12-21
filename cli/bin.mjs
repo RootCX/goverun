@@ -69,6 +69,9 @@ Accounts and permissions
   goverun roles                         List roles and permissions
   goverun roles create ROLE PERM...     Create a custom role
   goverun roles assign|revoke ROLE EMAIL
+  goverun connections [--json]          List your personal MCP authorizations
+  goverun connections revoke ID         Disconnect one authorization
+  goverun connections trace TRACE       Inspect a request with audit access
   goverun link-user|unlink-user --app APP EMAIL CUSTOMER_ID
   Use --server URL or GOVERUN_SERVER for a remote account.
 
@@ -148,7 +151,7 @@ Run goverun --help for all commands.`)
     server:{type:'string'},'token-file':{type:'string'},user:{type:'string'},json:{type:'boolean'}
   }}).positionals : []
   const change = accessArgs.length>=2
-  if (['whoami','logout','setup','users','activate','recover','roles','passkey','auth'].includes(command) ||
+  if (['whoami','logout','setup','users','activate','recover','roles','passkey','auth','connections'].includes(command) ||
       ((!fixtures || company) && (command==='login' || change)))
     return accountCommand(command,args,appId,state)
   if (raw && (!fixtures || company)) throw new Error('Use goverun audit APP --json.')

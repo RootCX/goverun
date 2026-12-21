@@ -145,6 +145,37 @@ impl Contract {
             .is_some_and(|t| t.protected_read == Some(true))
     }
 
+    /// A direct user collection may expose only explicit ORM projections.
+    /// The implicit ID and owner grants are for internal use. Recorded write
+    /// effects require a UUID key, and fixed inputs cannot omit required data.
+    pub(crate) fn allows_user_operation(
+        &self,
+        table: &str,
+        owner: &str,
+        fields: &[String],
+        insert: &[String],
+    ) -> bool {
+        let Some(t) = self.tables.get(table) else {
+            return false;
+        };
+        self.version == 2
+            && t.scope == Some(Scope::User)
+            && !self.protected_read(table)
+            && t.owner == owner
+            && fields.iter().all(|f| t.select.contains(f))
+            && (insert.is_empty()
+                || t.column("id").is_ok_and(|c| c.sql_type == "uuid")
+                    && t.insert.contains(owner)
+                    && insert.iter().all(|f| t.insert.contains(f))
+                    && t.columns.iter().all(|c| {
+                        c.name == "id"
+                            || c.name == owner
+                            || !c.required
+                            || c.default.is_some()
+                            || insert.contains(&c.name)
+                    }))
+    }
+
     pub(crate) fn accepts_customer_id(&self, id: i64) -> bool {
         let mut mapped = false;
         for table in self

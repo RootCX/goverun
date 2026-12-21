@@ -2,7 +2,7 @@
 //! a single-use invitation. No public sign-up or email-based account merging.
 mod administration;
 mod credentials;
-mod passkeys;
+pub(crate) mod passkeys;
 
 pub(crate) use administration::account_by_email;
 use super::SharedRuntime;
@@ -398,7 +398,7 @@ struct Recovery {
     code: String,
 }
 
-async fn login(State(rt): State<SharedRuntime>, bytes: Bytes) -> Reply {
+pub(crate) async fn login(State(rt): State<SharedRuntime>, bytes: Bytes) -> Reply {
     let request: Login = parse(&bytes)?;
     authenticate(rt, request, None).await
 }

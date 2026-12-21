@@ -29,6 +29,8 @@ use crate::api_error::ApiError;
 use crate::auth::identity::{Identity, authenticate_parts, authenticate_parts_for_audience};
 use crate::routes::SharedRuntime;
 
+mod managed;
+
 const MAX_MCP_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Clone)]
@@ -260,20 +262,13 @@ impl ServerHandler for RootCxMcp {
 }
 
 pub(crate) fn router(runtime: SharedRuntime) -> Router<SharedRuntime> {
-    let handler = RootCxMcp::new(runtime.clone());
-    let service: StreamableHttpService<RootCxMcp, LocalSessionManager> = StreamableHttpService::new(
-        move || Ok(handler.clone()),
-        Default::default(),
-        mcp_config(),
-    );
-
-    let auth_runtime = runtime.clone();
-    let protected = Router::new()
-        .nest_service("/mcp", service)
-        .route_layer(middleware::from_fn(move |request, next| {
-            let runtime = auth_runtime.clone();
-            authenticate_mcp_request(runtime, request, next)
-        }));
+    let protected = if crate::mcp_oauth::issuer().is_some() {
+        managed::routes(runtime)
+            .merge(crate::mcp_oauth::router())
+            .merge(crate::mcp_business::router())
+    } else {
+        workspace_routes(runtime)
+    };
     Router::new()
         .route(
             "/.well-known/oauth-protected-resource",
@@ -286,6 +281,23 @@ pub(crate) fn router(runtime: SharedRuntime) -> Router<SharedRuntime> {
         .merge(protected)
 }
 
+fn workspace_routes(runtime: SharedRuntime) -> Router<SharedRuntime> {
+    let handler = RootCxMcp::new(runtime.clone());
+    let service: StreamableHttpService<RootCxMcp, LocalSessionManager> = StreamableHttpService::new(
+        move || Ok(handler.clone()),
+        Default::default(),
+        mcp_config(),
+    );
+
+    let auth_runtime = runtime.clone();
+    Router::new()
+        .nest_service("/mcp", service)
+        .route_layer(middleware::from_fn(move |request, next| {
+            let runtime = auth_runtime.clone();
+            authenticate_mcp_request(runtime, request, next)
+        }))
+}
+
 fn mcp_resource_url() -> String {
     format!(
         "{}/mcp",
@@ -296,15 +308,19 @@ fn mcp_resource_url() -> String {
 }
 
 async fn protected_resource_metadata() -> impl IntoResponse {
-    let authorization_servers = std::env::var("ROOTCX_OIDC_ISSUER")
-        .ok()
+    let managed = crate::mcp_oauth::issuer();
+    // Resource discovery requests minimal access. The authorization server
+    // separately advertises mcp:write for clients allowed to request it.
+    let scopes = if managed.is_some() { vec!["mcp:read"] } else { vec!["mcp:read", "mcp:write"] };
+    let authorization_servers = managed
+        .or_else(|| std::env::var("ROOTCX_OIDC_ISSUER").ok())
         .filter(|value| !value.is_empty())
         .into_iter()
         .collect::<Vec<_>>();
     AxumJson(json!({
         "resource": mcp_resource_url(),
         "authorization_servers": authorization_servers,
-        "scopes_supported": ["mcp:read", "mcp:write"],
+        "scopes_supported": scopes,
         "bearer_methods_supported": ["header"]
     }))
 }
