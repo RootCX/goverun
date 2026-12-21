@@ -1,3 +1,4 @@
+{{- if ne .Values.components "builder" }}
 {{- range $name, $size := dict "core" .Values.coreStorage "postgres" .Values.postgresStorage }}
 {{- if not (or (and (eq $name "postgres") $.Values.cloudNativePG) (and (eq $name "core") $.Values.replicatedCore)) }}
 ---
@@ -12,5 +13,6 @@ spec:
   storageClassName: {{ . | quote }}
   {{- end }}
   resources: {requests: {storage: {{ $size | quote }} }}
+{{- end }}
 {{- end }}
 {{- end }}

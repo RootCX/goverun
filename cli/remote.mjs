@@ -192,7 +192,7 @@ export async function remote(command, app, options, args) {
   async function send(path, body) {
     const response = await fetch(endpoint + path, {
       method: body ? 'POST' : 'GET', body: Buffer.isBuffer(body) ? body : body && JSON.stringify(body),
-      redirect: 'error', signal: AbortSignal.timeout(15000),
+      redirect: 'error', signal: AbortSignal.timeout(path.startsWith('/builds/') && body ? 65000 : 15000),
       headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }
     })
     if (command === 'action') {
@@ -205,6 +205,10 @@ export async function remote(command, app, options, args) {
         const hints = {401:'. Sign in with goverun login --server ' + server.origin,403:'. Check access to ' + permission}
         throw new Error('Core request returned HTTP ' + response.status + (hints[response.status] ?? ''))
       }
+      if (command === 'deploy' && options.source && body && path.startsWith('/builds/') && response.status === 404)
+        throw new Error('Source builds are unavailable. Ask your platform team to enable builds on this server.')
+      if (command === 'deploy' && response.status === 401)
+        throw new Error('Sign in again with goverun login --server ' + server.origin)
       const details = await response.json().catch(() => ({}))
       throw new Error('Core request returned HTTP ' + response.status + (details.error ? ' · ' + details.error : ''))
     }
@@ -238,12 +242,39 @@ export async function remote(command, app, options, args) {
     }
     return
   } else if (command === 'deploy' && !args.length) {
+    const requestId = options['request-id'] || randomUUID()
+    if (options.source && (!uuid.test(requestId) || requestId === '00000000-0000-0000-0000-000000000000'))
+      throw new Error('Supply a non-nil UUID with --request-id.')
+    console.error('Request ID ' + requestId)
+    let buildId
+    if (options.source) {
+      const hash = createHash('sha256').update(options.source).digest('hex')
+      const submitted = await send('/builds/'+requestId, options.source)
+      buildId = submitted.id
+      if (!uuid.test(buildId) || submitted.sha256 !== hash) throw new Error('Build context mismatch.')
+      console.error('Build ' + buildId)
+      const deadline = Date.now()+900000
+      let previous
+      for (;;) {
+        const job = await send('/builds/'+buildId)
+        if (job.id !== buildId || job.sha256 !== hash) throw new Error('Build context mismatch.')
+        if (job.state === 'ready') {
+          if (!/^sha256:[a-f0-9]{64}$/.test(job.digest)) throw new Error('Missing image digest.')
+          options.image = job.digest
+          console.error('Built ' + job.digest)
+          break
+        }
+        if (!['queued','building'].includes(job.state) || Date.now()>deadline)
+          throw new Error('Build did not complete. Ask your platform team to check build '+buildId+'.')
+        if (previous !== job.state) console.error(job.state==='queued' ? 'Waiting for a build worker…' : 'Building on Goverun…')
+        previous = job.state
+        await sleep(2000)
+      }
+    }
     const digest = options.image?.match(/^(?:[a-z0-9._:/-]+@)?(sha256:[a-f0-9]{64})$/)?.[1]
     if (!digest) throw new Error('Use --image with an immutable sha256 digest.')
     if (options.adoption !== undefined) options.contract.adoption = adoption(options.adoption, options.contract?.tables)
-    const requestId = options['request-id'] || randomUUID()
-    console.error('Request ID ' + requestId)
-    result = await send('', { digest, requestId, contract: options.contract })
+    result = await send('', { digest, requestId, buildId, contract: options.contract })
     if (result.plan) console.log('Review plan ' + result.plan)
   } else if (['link-user','unlink-user'].includes(command)) {
     if (args.length !== 2 || !uuid.test(args[0]))
@@ -272,6 +303,8 @@ export async function remote(command, app, options, args) {
   } else throw new Error('Use deploy --image or status <deployment-id>.')
   const deadline = Date.now() + 1200000
   console.log(result.id, result.state)
+  if (options.wait && result.state === 'pending')
+    console.error(options.contract ? 'Waiting for independent review and rollout.' : 'Waiting for the operator to apply the approved image.')
   while (options.wait && ['pending','applying'].includes(result.state)) {
     if (Date.now() >= deadline) throw new Error('Still waiting. Check the deployment ID with goverun status.')
     await sleep(3000)
@@ -279,5 +312,7 @@ export async function remote(command, app, options, args) {
     result = await send('/' + result.id)
     if (result.state !== previous) console.log(result.id, result.state)
   }
+  if (command === 'deploy' && result.state === 'denied')
+    console.error('Ask your platform team to check the approved image digest and your deployment permission.')
   if (['denied','failed','expired'].includes(result.state)) process.exitCode = 1
 }

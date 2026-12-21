@@ -1,17 +1,22 @@
+{{- if ne .Values.components "builder" }}
 {{- with .Values.webIngress }}
 {{- $domain := required "web ingress domain required" .domain }}
 {{- if not (regexMatch "^([a-z0-9]([a-z0-9-]*[a-z0-9])?[.])+[a-z]{2,}$" $domain) }}
 {{- fail "web ingress needs a DNS suffix without a wildcard or port" }}
 {{- end }}
+{{- if and (hasKey . "perApp") (not (kindIs "bool" .perApp)) }}{{ fail "webIngress.perApp must be boolean" }}{{ end }}
+{{- $class := required "web ingress class required" .className }}
+{{- $tls := required "wildcard TLS secret required" .tlsSecret }}
+{{- if not .perApp }}
 {{- $host := printf "*.%s" $domain }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata: {name: goverun-apps}
 spec:
-  ingressClassName: {{ required "web ingress class required" .className | quote }}
+  ingressClassName: {{ $class | quote }}
   tls:
     - hosts: [{{ $host | quote }}]
-      secretName: {{ required "wildcard TLS secret required" .tlsSecret | quote }}
+      secretName: {{ $tls | quote }}
   rules:
     - host: {{ $host | quote }}
       http:
@@ -22,4 +27,39 @@ spec:
               service:
                 name: core
                 port: {name: web}
+{{- end }}
+{{- end }}
+{{- with .Values.coreIngress }}
+{{- $host := required "Core ingress host required" .host }}
+{{- if not (regexMatch "^([a-z0-9]([a-z0-9-]*[a-z0-9])?[.])+[a-z]{2,}$" $host) }}
+{{- fail "Core ingress needs a DNS name without a wildcard or port" }}
+{{- end }}
+{{- if empty $.Values.ingressPeer }}{{ fail "coreIngress requires ingressPeer" }}{{ end }}
+{{- if not (or $.Values.nativeAuthSecret $.Values.identitySecret) }}{{ fail "coreIngress requires native authentication or OIDC" }}{{ end }}
+{{- if and $.Values.nativeAuthSecret (ne (urlParse $.Values.nativeAuthOrigin).hostname $host) }}
+{{- fail "nativeAuthOrigin must use the Core ingress host" }}
+{{- end }}
+{{- if and $.Values.webIngress (or (eq $host $.Values.webIngress.domain) (hasSuffix (printf ".%s" $.Values.webIngress.domain) $host)) }}
+{{- fail "keep the Core host outside the app domain" }}
+{{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: goverun-core}
+spec:
+  ingressClassName: {{ required "Core ingress class required" .className | quote }}
+  tls:
+    - hosts: [{{ $host | quote }}]
+      secretName: {{ required "Core TLS secret required" .tlsSecret | quote }}
+  rules:
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: core
+                port: {name: http}
+{{- end }}
 {{- end }}

@@ -5,3 +5,8 @@ description: Goverun tenant
 annotations:
   org.opencontainers.image.source: https://github.com/RootCX/goverun
   artifacthub.io/license: Apache-2.0
+dependencies:
+  - name: goverun-database
+    alias: database
+    version: 0.3.0
+    condition: database.enabled

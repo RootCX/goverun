@@ -40,12 +40,12 @@ for ns in (*TENANTS, "rootcx-poc-restore"):
     vals = {
         "recovery": ns == "rootcx-poc-restore",
         "apiCidrs": [str(ipaddress.ip_network(ip)) for ip in ips],
-        "image": image("goverun-pg:16.13").replace("@", ":16.13@"),
+        "image": image("goverun-pg:16.14").replace("@", ":16.14@"),
         "storage": "1Gi",
     }
     subprocess.run(
         p.h
-        + ["upgrade", "--install", "goverun-db", os.environ["GP"] + "/deploy/onprem/database", "-f", "-"],
+        + ["upgrade", "--install", "goverun-db", os.environ["GP"] + "/deploy/onprem/chart/charts/goverun-database", "-f", "-"],
         input=json.dumps(vals),
         text=True,
         check=True,

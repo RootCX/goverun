@@ -1,0 +1,60 @@
+{{- $b := .Values.builds -}}
+{{- if and (hasKey $b "openShiftSandbox") (not (kindIs "bool" $b.openShiftSandbox)) }}{{ fail "use a boolean for builds.openShiftSandbox" }}{{ end -}}
+{{- if and (hasKey $b "kataFileCapabilities") (not (kindIs "bool" $b.kataFileCapabilities)) }}{{ fail "use a boolean for builds.kataFileCapabilities" }}{{ end -}}
+{{- if and $b.kataFileCapabilities (not $b.openShiftSandbox) }}{{ fail "builds.kataFileCapabilities requires builds.openShiftSandbox" }}{{ end -}}
+{{- if and $b.kataFileCapabilities (eq .Values.components "all") (or
+      (ne .Values.isolation.profile "hardened") (ne .Values.isolation.runtimeClassName "kata") (not $b.requireSourceApproval)) }}
+{{- fail "same-cluster builds.kataFileCapabilities requires hardened isolation, isolation.runtimeClassName=kata and builds.requireSourceApproval=true" }}
+{{- end }}
+{{- if $b.openShiftSandbox }}
+{{- $runtime := default .Values.isolation.runtimeClassName $b.runtimeClassName }}
+{{- if or (not $b.enabled) (eq .Values.components "tenant") (ne $runtime "kata") .Values.localImages }}
+{{- fail "OpenShift sandboxed builds require a local builder, the kata runtime and pinned images" }}
+{{- end }}
+{{- if .Capabilities.APIVersions.Has "security.openshift.io/v1" }}
+{{- $class := lookup "node.k8s.io/v1" "RuntimeClass" "" "kata" }}
+{{- if ne ($class.handler | default "") "kata" }}{{ fail "install OpenShift sandboxed containers and verify the kata RuntimeClass before enabling builds" }}{{ end }}
+{{- end }}
+{{- $ns := printf "%s-builds" .Release.Namespace }}
+{{- $scc := printf "goverun-%s" $ns }}
+# BuildKit needs newuidmap/newgidmap inside its disposable VM. Bind this SCC
+# only to the tokenless build pod, never to the controller or tenant.
+apiVersion: security.openshift.io/v1
+kind: SecurityContextConstraints
+metadata: {name: {{ $scc }}}
+allowPrivilegedContainer: false
+allowPrivilegeEscalation: true
+allowHostDirVolumePlugin: false
+allowHostNetwork: false
+allowHostPID: false
+allowHostIPC: false
+allowHostPorts: false
+allowedCapabilities: [SETUID, SETGID]
+requiredDropCapabilities: [ALL]
+seccompProfiles: [unconfined]
+runAsUser: {type: MustRunAs, uid: 1000}
+seLinuxContext: {type: MustRunAs}
+fsGroup: {type: MustRunAs, ranges: [{min: 1000, max: 1000}]}
+supplementalGroups: {type: MustRunAs, ranges: [{min: 1000, max: 1000}]}
+volumes: [emptyDir, configMap]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: goverun-build, namespace: {{ $ns }}}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: goverun-build-scc, namespace: {{ $ns }}}
+rules:
+  - apiGroups: [security.openshift.io]
+    resources: [securitycontextconstraints]
+    resourceNames: [{{ $scc }}]
+    verbs: [use]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: goverun-build-scc, namespace: {{ $ns }}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: goverun-build-scc}
+subjects: [{kind: ServiceAccount, name: goverun-build, namespace: {{ $ns }}}]
+{{- end }}

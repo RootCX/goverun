@@ -1,0 +1,71 @@
+{{- $iso := .Values.isolation -}}
+{{- $b := .Values.builds -}}
+{{- $mode := .Values.components -}}
+{{- if not (has $iso.profile (list "standard" "hardened")) }}{{ fail "isolation.profile must be standard or hardened" }}{{ end }}
+{{- if and (eq $iso.profile "hardened") (not $iso.runtimeClassName) }}{{ fail "hardened isolation requires isolation.runtimeClassName" }}{{ end }}
+{{- if not (kindIs "bool" $b.requireSourceApproval) }}{{ fail "builds.requireSourceApproval must be boolean" }}{{ end }}
+{{- if and $b.requireSourceApproval (or (not $b.enabled) $b.allowExternalImages) }}{{ fail "source approval requires source-only delivery" }}{{ end }}
+{{- range $role, $runtime := dict "apps" $iso.runtimeClassName "builds" (default $iso.runtimeClassName $b.runtimeClassName) }}
+{{- $build := eq $role "builds" }}
+{{- if or (and $build $b.enabled (ne $mode "tenant")) (and (not $build) (eq $iso.profile "hardened")) }}
+{{- if not (and (kindIs "string" $runtime) (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" $runtime)) }}{{ fail "invalid sandbox runtime name" }}{{ end }}
+{{- if not (semverCompare ">=1.30-0" $.Capabilities.KubeVersion.Version) }}{{ fail "sandbox admission requires Kubernetes 1.30+" }}{{ end }}
+{{- $ns := $.Release.Namespace }}
+{{- $name := printf "goverun-%s-%s" $ns $role }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: {{ $name }}}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+  validations:
+    - expression: "has(object.spec.runtimeClassName) && object.spec.runtimeClassName == '{{ $runtime }}'"
+      message: "Goverun requires the approved {{ $role }} sandbox."
+    {{- if and $build $b.openShiftSandbox $b.kataFileCapabilities }}
+    - expression: {{ include "rx.kataStorage" "object.spec" | quote }}
+      message: "Build pods require a read-only root and memory-backed scratch space."
+    {{- else if eq $runtime "kata" }}
+    - expression: "!has(object.metadata.annotations) || object.metadata.annotations.all(key, !key.startsWith('io.katacontainers.config.'))"
+      message: "Only the platform team can configure Kata. Remove per-pod runtime overrides."
+    {{- end }}
+    {{- if $build }}
+    {{- $account := ternary "goverun-build" "default" ($b.openShiftSandbox | default false) }}
+    - expression: "has(object.spec.automountServiceAccountToken) && !object.spec.automountServiceAccountToken && object.spec.serviceAccountName == '{{ $account }}'"
+      message: "Builds cannot mount an API token or select another service account."
+    - expression: "!has(object.spec.volumes) || object.spec.volumes.all(v, has(v.emptyDir) || (has(v.configMap) && v.configMap.name == 'build-ca'))"
+      message: "Only temporary storage and the mirror CA are allowed."
+    {{- if $b.openShiftSandbox }}
+    # A rotated digest must not block removal of a terminating Job's tracking finalizer.
+    - expression: >-
+        has(object.metadata.annotations) && 'openshift.io/required-scc' in object.metadata.annotations &&
+        object.metadata.annotations['openshift.io/required-scc'] == '{{ $name }}' &&
+        (object.spec.containers.all(c, c.image == {{ $b.image | toJson }}) ||
+         (request.operation == 'UPDATE' && has(oldObject.metadata.deletionTimestamp) &&
+          oldObject.spec == object.spec))
+      message: "Only the pinned BuildKit image and its build-specific SCC are allowed."
+    {{- end }}
+    - expression: "(!has(object.spec.hostNetwork) || !object.spec.hostNetwork) && (!has(object.spec.hostPID) || !object.spec.hostPID) && (!has(object.spec.hostIPC) || !object.spec.hostIPC) && !has(object.spec.initContainers) && object.spec.containers.size() == 1 && object.spec.containers.all(c, has(c.securityContext) && (!has(c.securityContext.privileged) || !c.securityContext.privileged) && !has(c.envFrom) && (!has(c.env) || c.env.all(e, !has(e.valueFrom))))"
+      message: "Builds require one isolated container without host access or injected credentials."
+    {{- end }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: {{ $name }}}
+spec:
+  policyName: {{ $name }}
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels: {kubernetes.io/metadata.name: {{ if $build }}{{ $ns }}-builds{{ else }}{{ $ns }}{{ end }}}
+    {{- if not $build }}
+    objectSelector:
+      matchLabels: {component: application}
+    {{- end }}
+{{- end }}
+{{- end }}

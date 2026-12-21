@@ -54,16 +54,18 @@ class Profile:
         p=self.private; ca=ca or p
         def ssl(*args):
             subprocess.run(["openssl",*args],cwd=p,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        key_opts = ("-sha256", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-pkeyopt", "ec_param_enc:named_curve")
         if not (ca/"ca.key").exists():
-            ssl("req","-x509","-newkey","ec","-pkeyopt","ec_paramgen_curve:P-256","-nodes","-days","2","-subj","/CN="+self.ns,
-                "-addext","basicConstraints=critical,CA:TRUE","-addext","keyUsage=critical,keyCertSign,cRLSign","-keyout",str(ca/"ca.key"),"-out",str(ca/"ca.crt"))
-        ssl("req","-new","-newkey","ec","-pkeyopt","ec_paramgen_curve:P-256","-nodes","-subj","/CN="+cn,"-keyout",name+".key","-out",name+".csr")
-        (p/(name+".ext")).write_text("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage="+uses+"\nsubjectAltName="+",".join("DNS:"+s for s in sans)+"\n")
-        ssl("x509","-req","-in",name+".csr","-CA",str(ca/"ca.crt"),"-CAkey",str(ca/"ca.key"),"-set_serial","0x"+secrets.token_hex(16),
+            ssl("req","-x509",*key_opts,"-nodes","-days","2","-subj","/CN="+self.ns,
+                "-addext","subjectKeyIdentifier=hash","-addext","basicConstraints=critical,CA:TRUE","-addext","keyUsage=critical,keyCertSign,cRLSign","-keyout",str(ca/"ca.key"),"-out",str(ca/"ca.crt"))
+        ssl("req","-new",*key_opts,"-nodes","-subj","/CN="+cn,"-keyout",name+".key","-out",name+".csr")
+        (p/(name+".ext")).write_text("basicConstraints=critical,CA:FALSE\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid:always\nkeyUsage=critical,digitalSignature\nextendedKeyUsage="+uses+"\nsubjectAltName="+",".join("DNS:"+s for s in sans)+"\n")
+        ssl("x509","-req","-sha256","-in",name+".csr","-CA",str(ca/"ca.crt"),"-CAkey",str(ca/"ca.key"),"-set_serial","0x"+secrets.token_hex(16),
             "-days","1","-extfile",name+".ext","-out",name+".crt")
         files={"ca.crt":(ca/"ca.crt").read_text(),"tls.crt":(p/(name+".crt")).read_text(),"tls.key":(p/(name+".key")).read_text()}
         if name=="ingress-client":
-            ssl("pkcs12","-export","-in",name+".crt","-inkey",name+".key","-passout","pass:","-out","client.p12")
+            ssl("pkcs12","-export","-in",name+".crt","-inkey",name+".key",
+                "-certpbe","AES-256-CBC","-keypbe","AES-256-CBC","-macalg","SHA256","-passout","pass:","-out","client.p12")
             self.apply("Secret",name,data={"ca.crt":base64.b64encode(files["ca.crt"].encode()).decode(),
                 "client.p12":base64.b64encode((p/"client.p12").read_bytes()).decode()})
         else: self.apply("Secret",name,data={k:base64.b64encode(v.encode()).decode() for k,v in files.items()})

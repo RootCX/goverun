@@ -16,7 +16,8 @@ import { withTrial } from './trial.mjs'
 import { composeSource } from './compose-source.mjs'
 import { loadSamples, validateSamples } from './samples.mjs'
 import { localNetworks, mounts } from './mounts.mjs'
-import { batch, customerId, remote } from './remote.mjs'
+import { commitArtifact, linkProject, projectLink } from './project.mjs'
+import { accessToken, batch, coreOrigin, customerId, remote } from './remote.mjs'
 
 const root = dirname(fileURLToPath(import.meta.url))
 const read = file => JSON.parse(readFileSync(file, 'utf8'))
@@ -42,7 +43,8 @@ Build and deploy
                                         --link remembers a local Compose service or loopback URL including its password.
   goverun check [directory]             Check policy and isolated container startup without deployment
   goverun check --trial [--app ID] [--probe PATH]  Test a fresh local deployment, sign-in, HTTP and committed ORM bindings
-  goverun deploy [directory] [--app ID] Deploy a Dockerfile from this directory
+  goverun deploy [directory]            Deploy the linked commit or run the Dockerfile locally
+  goverun deploy --local                Use the local installation for this deployment
   goverun stop                          Pause local services
   goverun down                          Remove local containers and networks. Keep data.
   goverun down -v                       Reset the local installation after confirmation
@@ -71,6 +73,10 @@ Accounts and permissions
   Use --server URL or GOVERUN_SERVER for a remote account.
 
 Company server
+  goverun source-hash [directory]      Hash a trusted checkout for independent source approval
+  goverun link --server URL [--app ID] [--repository REGISTRY/REPO]
+  goverun link                          Show this directory's deployment target
+  goverun unlink                        Remove only this directory's deployment link
   goverun login --server URL [--provider ID]   Sign in with your company account
   goverun login APP --server URL        Print a private sign-in link using that account
   goverun audit --server URL --app APP [--trace UUID] [--after ID]
@@ -99,7 +105,7 @@ async function main([command, ...args]) {
   goverun down       Remove local containers. Add -v to reset all local data.
   goverun login      Sign in to your account
   goverun users      Manage employees and invitations
-  goverun deploy     Deploy this app locally
+  goverun deploy     Deploy this app
   goverun ps         List running apps
   goverun describe   See how this app is governed
   goverun access     See who can use it
@@ -116,6 +122,13 @@ Run goverun --help for all commands.`)
     const usage = help.split('\n').filter(line => line.startsWith('  goverun '+command+' '))
     return console.log(usage.length && !['check','inspect'].includes(command) ? usage.join('\n') : help)
   }
+  if (command === 'source-hash') {
+    if (args.length > 1) throw new Error('Use goverun source-hash [directory].')
+    const {source} = commitArtifact(resolve(args[0] ?? '.'))
+    const {createHash} = await import('node:crypto')
+    return console.log(createHash('sha256').update(source).digest('hex'))
+  }
+  if (command === 'link' || command === 'unlink') return linkProject(command, args)
   const bundled = existsSync(join(root, 'runtime/images.json'))
   const projectName = bundled ? process.env.GOVERUN_PROJECT || 'goverun-local' : process.env.COMPOSE_PROJECT_NAME || 'goverun'
   const runtime = join(root, bundled ? 'runtime' : '..')
@@ -146,7 +159,7 @@ Run goverun --help for all commands.`)
     }
     return inspectApps(command,args,projectName,appId)
   }
-  if (company && !explicit && ['deploy','init','up','stop','link-user','unlink-user','seed'].includes(command))
+  if (company && !explicit && ['init','up','stop','link-user','unlink-user','seed'].includes(command))
     throw new Error('A company server is selected. Pass --server explicitly for company changes or unset GOVERUN_SERVER for local use.')
   if (change && (!['viewer','editor','editor-delete','none'].includes(args[1]) || args.length > 3))
     throw new Error('Use goverun access APP --user USER to inspect grants or goverun access APP viewer|editor|editor-delete|none [USER] to change them.')
@@ -165,12 +178,36 @@ Run goverun --help for all commands.`)
   }
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
     ...(auditServer ? {json:{type:'boolean'}} : {}),
-    trial: {type:'boolean'}, probe: {type:'string'}, compose: {type:'string'}, catalog: {type:'boolean'}, sample: {type:'string'},
+    local: {type:'boolean'}, trial: {type:'boolean'}, probe: {type:'string'}, compose: {type:'string'}, catalog: {type:'boolean'}, sample: {type:'string'},
     adoption: {type:'string'}, link: {type:'boolean'}, schema: {type:'string'}, plan: {type:'string'},
     trace: {type:'string'}, after: {type:'string'},
     provider: { type: 'string' }, app: { type: 'string' }, server: { type: 'string' }, image: { type: 'string' },
     'token-file': { type: 'string' }, 'request-id': { type: 'string' }, record: { type: 'string' }, wait: { type: 'boolean' }
   } })
+  if (values.local) {
+    if (command !== 'deploy' || company || Object.keys(values).some(key => !['app','local'].includes(key)))
+      throw new Error('Use goverun deploy --local without a server or remote options.')
+    delete values.local
+  } else if (command === 'deploy' && !explicit && positionals.length <= 1) {
+    const dir = resolve(positionals[0] ?? '.')
+    const target = projectLink(dir)
+    if (target) {
+      if (Object.keys(values).some(k => !['app','request-id','wait'].includes(k)) ||
+          (values.app !== undefined && appId(values.app) !== target.app))
+        throw new Error('Use goverun deploy for this link or specify --server, --app and --image together.')
+      if (process.env.GOVERUN_TOKEN && !process.env.GOVERUN_SERVER)
+        throw new Error('Set GOVERUN_SERVER for this token or sign in with goverun login.')
+      const config = policy(dir)
+      if (config && config.appId !== target.app) throw new Error('The governance policy belongs to another app.')
+      console.error('Deploying '+target.app+' to '+target.server)
+      accessToken(coreOrigin(target.server))
+      const artifact = commitArtifact(dir, target.repository)
+      const contract = config && snapshot(config, localSource(dir,target.app).source)
+      if (contract) console.error('A second reviewer must approve this database plan before rollout.')
+      return remote(command, target.app, {...values,server:target.server,...artifact,contract:contract ?? undefined,wait:true}, [])
+    }
+    if (company) throw new Error('Link this directory with goverun link or pass --server, --app and --image explicitly.')
+  }
   if (company && (command === 'login' || auditServer)) values.server ??= process.env.GOVERUN_SERVER
   if (company && values.server !== undefined && !values.server.trim()) throw new Error('Specify your Goverun server URL.')
   const { trial, probe = '/' } = values

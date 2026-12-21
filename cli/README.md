@@ -112,7 +112,7 @@ Review the changes and run `goverun deploy`. The CLI starts the local server. Yo
 
 For PostgreSQL running in a local Compose service named `db`, run `goverun inspect --compose db --link` from the project directory. This uses the default database through its local socket. For a direct connection, install `psql` and set `GOVERUN_DEV_DATABASE_URL` to your migrated development database.
 
-1. Run `goverun inspect` to draft or check `governance.json`. On numeric loopback addresses, `--link` saves the development URL including its password in a private user file outside the project. Remote deployments never read this link.
+1. Run `goverun inspect` to draft or check `governance.json`. On numeric loopback addresses, `--link` saves the development URL including its password in a private user file outside the project. Linked company deployments can use it to inspect the local schema. The CLI keeps the connection credentials on your machine.
 2. Review every table's scope and allowed fields. New policies distinguish UUID/text owners (`user`), linked integer owners (`mapped`), read-only catalogs (`shared`) and private children (`parent`). Existing version 1 policies still work.
 3. Use the injected `DATABASE_URL` and schema from `GOVERUN_APP`. In a READ COMMITTED transaction bind `X-Goverun-Ticket` as a parameter to `SELECT pooled.bind($1)` before any business query. For mapped rows, call `SELECT rootcx_system.orm_customer_id($1)` with the app ID on that connection. A null result means no private customer access. Commit before sending the response.
 4. Choose how to handle private profiles before the first deployment, then run `goverun deploy`. No development rows are copied.
@@ -181,9 +181,26 @@ goverun logs shop --tail 50 --follow
 
 Use `--server URL` to select a server for one command. With a company server selected, omitting the app ID requires a local `governance.json` or `manifest.json`. Use a company email or user UUID for `--user`. The timeline filters work the same way as they do locally. Company events are scoped to one app and the user filter matches the actor. Tenant-wide role changes have a separate audit history.
 
-`GOVERUN_SERVER` selects the target for sign-in, inspection and account administration. Company deployments and customer links require an explicit `--server`. Run `unset GOVERUN_SERVER` to return to local apps.
+`GOVERUN_SERVER` selects the target for sign-in, inspection and account administration. Customer links require an explicit `--server`. Deployment links select a server for one directory. Run `unset GOVERUN_SERVER` to return to local account commands.
 
 For automation, use `--token-file PATH` or `GOVERUN_TOKEN` with the intended server. See [company CLI permissions](https://github.com/RootCX/goverun/tree/main/deploy/onprem#company-cli) for live status and log access.
+
+## Deploy a company app
+
+Your platform team [enables source builds](https://github.com/RootCX/goverun/blob/main/deploy/onprem/README.md#enable-source-builds) and grants deployment access for your app. From the directory containing your Dockerfile, sign in and link the checkout once.
+
+```sh
+goverun login --server https://core.example.com
+goverun link --server https://core.example.com --app portal
+```
+
+Commit your changes, then run `goverun deploy`. The CLI sends the committed files in this directory to your server and waits for the build, approval and rollout. You need Git. You don’t need Docker, CI or cluster credentials. For ORM apps, keep `psql` and the migrated development database available for schema inspection. An independent reviewer must approve the plan.
+
+For operators, `goverun source-hash <directory>` prints the hash of a clean, independently reviewed checkout. Use it with [deployment approval](https://github.com/RootCX/goverun/blob/main/deploy/onprem/README.md#approve-the-image). Each approval names a single deployment ID.
+
+Keep secrets out of Git. The CLI uploads tracked files before the builder applies `.dockerignore`. It refuses dirty checkouts, symlinks, submodules, common credential paths and contexts over 4,096 files or 16 MiB encoded.
+
+The link stays on this machine and applies only to deployment. Check the target with `goverun link`. Run `goverun deploy --local` for your local installation or `goverun unlink` before switching targets. If your platform team allows [external images](https://github.com/RootCX/goverun/blob/main/deploy/onprem/README.md#automate-deployments), add `--repository registry.example.com/team/portal` to `goverun link` to resolve a CI image with Docker Buildx.
 
 ## Open a company app
 

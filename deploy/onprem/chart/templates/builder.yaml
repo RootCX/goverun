@@ -1,0 +1,126 @@
+{{- $b := .Values.builds -}}
+{{- if and $b.enabled (ne .Values.components "tenant") }}
+{{- $ns := printf "%s-builds" .Release.Namespace }}
+{{- /* A disabled opt-in must not restart the controller and discard staged builds on upgrade. */}}
+{{- $config := $b }}
+{{- if $b.kataFileCapabilities }}
+{{- $config = list $b (include "rx.kataBuildArgs" .) }}
+{{- else }}
+{{- $config = omit $b "kataFileCapabilities" }}
+{{- end }}
+{{- $host := required "builds need the HTTPS coreIngress.host" .Values.coreIngress.host }}
+{{- if not (regexMatch "^([a-z0-9]([a-z0-9-]*[a-z0-9])?[.])+[a-z]{2,}$" $host) }}{{ fail "use a DNS hostname for Core" }}{{ end }}
+{{- if not $b.controllerEgress }}{{ fail "allow exact Kubernetes API and registry destinations in builds.controllerEgress" }}{{ end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: goverun-builder}
+automountServiceAccountToken: false
+---
+# This account cannot read Secrets or manage Pods in the application namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: goverun-builder, namespace: {{ $ns }}}
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "delete", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["get", "create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: goverun-builder, namespace: {{ $ns }}}
+subjects:
+  - {kind: ServiceAccount, name: goverun-builder, namespace: {{ .Release.Namespace }} }
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: goverun-builder}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: goverun-builder}
+spec:
+  podSelector: {matchLabels: {component: build-controller}}
+  policyTypes: [Ingress, Egress]
+  egress:
+    {{- include "rx.dns" . | nindent 4 }}
+    {{- range $b.controllerEgress }}
+    {{- if or (lt (int .port) 1) (gt (int .port) 65535) }}{{ fail "set a valid build controller port" }}{{ end }}
+    {{- if hasKey . "cidr" }}
+    {{- if or (hasKey . "namespace") (hasKey . "podLabels") (not (regexMatch "^([0-9.]+/32|[0-9a-fA-F:]+/128)$" .cidr)) }}{{ fail "use one build controller destination per /32 or /128" }}{{ end }}
+    - to: [{ipBlock: {cidr: {{ .cidr | quote }} }}]
+    {{- else }}
+    {{- if not (and (kindIs "map" .podLabels) .podLabels) }}{{ fail "in-cluster destinations require nonempty podLabels" }}{{ end }}
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ required "set the destination namespace" .namespace | quote }}}
+          podSelector: {matchLabels: {{ .podLabels | toJson }}}
+    {{- end }}
+      ports: [{port: {{ int .port }}, protocol: TCP}]
+    {{- end }}
+    {{- if and $b.ingressIP (ne .Values.components "builder") }}
+    - to:
+        - namespaceSelector: {matchLabels: {{ $.Values.ingressPeer.namespaceLabels | toJson }} }
+          podSelector: {matchLabels: {{ $.Values.ingressPeer.podLabels | toJson }} }
+      ports: [{port: {{ int $b.ingressPort }}, protocol: TCP}]
+    {{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: goverun-builder}
+spec:
+  replicas: {{ ternary 0 1 .Values.maintenance }}
+  strategy: {type: Recreate}
+  selector: {matchLabels: {component: build-controller}}
+  template:
+    metadata:
+      labels: {component: build-controller}
+      annotations:
+        goverun.io/build-config: {{ list $host $config (default .Values.isolation.runtimeClassName $b.runtimeClassName) | toJson | sha256sum | quote }}
+    spec:
+      serviceAccountName: goverun-builder
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      securityContext:
+        {{- include "rx.podSecurity" (list . 65532 65532) | nindent 8 }}
+      {{- with $b.ingressIP }}
+      hostAliases: [{ip: {{ . | quote }}, hostnames: [{{ $host | quote }}]}]
+      {{- end }}
+      containers:
+        - name: controller
+          image: {{ include "rx.image" (list . $b.workerImage) }}
+          securityContext: {{ include "rx.security" . }}
+          env:
+            - {name: CORE_HOST, value: {{ $host | quote }} }
+            {{- if $b.controllerCA }}
+            - {name: SSL_CERT_FILE, value: /config/ca.crt}
+            {{- end }}
+          readinessProbe:
+            exec: {command: ["test", "-f", "/tmp/connected"]}
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 50m, memory: 96Mi, ephemeral-storage: 64Mi}
+            limits: {cpu: "1", memory: 512Mi, ephemeral-storage: 5Gi}
+          volumeMounts:
+            - {name: config, mountPath: /config, readOnly: true}
+            - {name: identity, mountPath: /identity, readOnly: true}
+            - {name: push, mountPath: /push, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: config
+          configMap: {name: goverun-builds}
+        - name: identity
+          secret:
+            secretName: goverun-build-worker
+            defaultMode: 0440
+            items: [{key: token, path: token}]
+        - name: push
+          secret:
+            secretName: {{ required "set builds.pushSecret for the controller" $b.pushSecret | quote }}
+            defaultMode: 0440
+            items: [{key: .dockerconfigjson, path: config.json}]
+        - name: tmp
+          emptyDir: {sizeLimit: 4Gi}
+{{- end }}

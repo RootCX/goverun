@@ -36,6 +36,11 @@ data:
     pool_mode = session
     server_connect_timeout = 4
     server_login_retry = 1
+    # A worker may disappear with its SQL gateway and leave pooled sockets open.
+    tcp_user_timeout = 10000
+    tcp_keepidle = 10
+    tcp_keepintvl = 5
+    tcp_keepcnt = 3
   {{- end }}
   workload.conf: |
     foreground = yes
@@ -75,6 +80,9 @@ spec:
         goverun.io/sql: {{ .Values.sqlAccess | quote }}
         rootcx.io/direct: {{ .Values.directApi | quote }}
     spec:
+      {{- with .Values.runtimeClassName }}
+      runtimeClassName: {{ . | quote }}
+      {{- end }}
       automountServiceAccountToken: false
       {{- if eq $replicas 2 }}
       affinity:
@@ -84,8 +92,19 @@ spec:
               topologyKey: kubernetes.io/hostname
       {{- end }}
       enableServiceLinks: false
+      {{- with .Values.pullSecret }}
+      imagePullSecrets: [{name: {{ . | quote }} }]
+      {{- end }}
       hostAliases: [{ip: {{ $ip | quote }}, hostnames: [gateway.rootcx.internal, api.direct.rootcx.internal]}]
-      securityContext: {runAsNonRoot: true, runAsUser: 65532, fsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+        {{- if eq .Values.podIdentity "fixed" }}
+        runAsUser: 65532
+        fsGroup: 65532
+        {{- else if ne .Values.podIdentity "assigned" }}
+        {{- fail "podIdentity must be fixed or assigned" }}
+        {{- end }}
       containers:
         - name: app
           image: {{ include "rx.image" (list . .Values.image) }}
@@ -146,4 +165,29 @@ metadata: {name: {{ $name }}}
 spec:
   minAvailable: 1
   selector: {matchLabels: {component: application, execution: {{ $app }}-pool}}
+{{- end }}
+
+{{- with .Values.webIngress }}
+{{- if .perApp }}
+{{- $host := printf "%s.%s" ($app | replace "_" "-") (required "app domain required" .domain) }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: {{ $name }}}
+spec:
+  ingressClassName: {{ required "web ingress class required" .className | quote }}
+  tls:
+    - hosts: [{{ $host | quote }}]
+      secretName: {{ required "web TLS secret required" .tlsSecret | quote }}
+  rules:
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: core
+                port: {name: web}
+{{- end }}
 {{- end }}

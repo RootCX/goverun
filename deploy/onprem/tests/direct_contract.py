@@ -1,6 +1,7 @@
 """Offline operator contract. These checks do not contact Kubernetes."""
 import base64
 import json
+import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -27,7 +28,12 @@ class BootstrapCertificates(unittest.TestCase):
         with patch.object(sys, "path", [str(assets), *sys.path]):
             bootstrap = runpy.run_path(ONPREM / "bootstrap.py")
         with tempfile.TemporaryDirectory() as folder:
-            ca = bootstrap["authority"](Path(folder) / "workloads", "tenant")
+            # Match the operator bootstrap even when the host OpenSSL inherits a permissive umask.
+            previous = os.umask(0o077)
+            try:
+                ca = bootstrap["authority"](Path(folder) / "workloads", "tenant")
+            finally:
+                os.umask(previous)
             issued = bootstrap["issue"](ca, "postgres", "postgres.tenant.svc", "serverAuth", False)
             for name in ("ca.crt", "tls.crt"):
                 info = subprocess.check_output(
@@ -35,6 +41,13 @@ class BootstrapCertificates(unittest.TestCase):
                 )
                 self.assertIn(b"ecdsa-with-SHA256", info)
                 self.assertIn(b"prime256v1", info)
+            client = bootstrap["issue"](ca, "core-ingress", "core-ingress.workload.invalid", "clientAuth", True)
+            archive = subprocess.run(
+                ["openssl", "pkcs12", "-info", "-nokeys", "-passin", "pass:"],
+                input=base64.b64decode(client["client.p12"]), capture_output=True, check=True
+            )
+            self.assertNotIn(b"RC2", archive.stderr)
+            self.assertIn(b"BEGIN CERTIFICATE", archive.stdout)
 
 
 class OperatorPolicy(unittest.TestCase):
@@ -58,8 +71,11 @@ class OperatorPolicy(unittest.TestCase):
         self.assertNotIn("OR id=(SELECT pooled.target())", calls[0])
         self.assertIn("Unexpected workload role or membership", calls[0])
         self.assertIn("orm_customer_id(text)", calls[0])
-        self.assertIn("$.tables.*.provision", calls[0])
-        self.assertIn("admin:workloads.identities:", calls[0])
+        self.assertIn("rootcx_system.delivery_allowed(d.id)", calls[0])
+        approval = (ONPREM.parents[1] / "core/src/governance/audit/pooled.sql").read_text().split(
+            "CREATE OR REPLACE FUNCTION rootcx_system.delivery_allowed(", 1)[1]
+        self.assertIn("$.tables.*.provision", approval)
+        self.assertIn("admin:workloads.identities:", approval)
         with self.assertRaises(ValueError):
             module["activate"](*args, {"update":("issues","title")}, {}, revision)
         module["activate"](*args, {}, {})

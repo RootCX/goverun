@@ -1,3 +1,4 @@
+{{- if ne .Values.components "builder" }}
 {{- $console := merge (dict "live" false "logs" false) (.Values.console | default dict) -}}
 {{- if not (and (kindIs "bool" $console.live) (kindIs "bool" $console.logs)) }}{{ fail "console.live and console.logs must be booleans" }}{{ end }}
 {{- if and $console.logs (not $console.live) }}{{ fail "console.logs requires console.live" }}{{ end }}
@@ -32,4 +33,5 @@ metadata: {name: goverun-console}
 subjects:
   - {kind: ServiceAccount, name: goverun-console, namespace: {{ .Release.Namespace }} }
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: goverun-console}
+{{- end }}
 {{- end }}

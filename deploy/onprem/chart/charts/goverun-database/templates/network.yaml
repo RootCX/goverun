@@ -15,10 +15,14 @@ spec:
   egress:
     - to: [{podSelector: {matchLabels: {cnpg.io/cluster: pg}}}]
       ports: [{port: 5432}]
+    {{- if (.Values.global | default dict).dns }}
+    {{- include "rx.dns" . | nindent 4 }}
+    {{- else }}
     - to:
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
           podSelector: {matchLabels: {k8s-app: kube-dns}}
       ports: [{port: 53, protocol: TCP}, {port: 53, protocol: UDP}]
+    {{- end }}
     - to:
         {{- range .Values.apiCidrs }}
         {{- if not (regexMatch "^([0-9.]+/32|[0-9a-fA-F:]+/128)$" .) }}{{ fail "use explicit API host addresses" }}{{ end }}

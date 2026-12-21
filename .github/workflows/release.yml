@@ -46,13 +46,16 @@ jobs:
       - run: |
           bash -n goverun
           node --test tests/distribution/checks.mjs
+          python3 -B deploy/onprem/tests/build_contract.py
           python3 -B deploy/onprem/tests/direct_contract.py
           python3 -B deploy/onprem/tests/replica_contract.py
   npm-preflight:
     if: >-
-      github.repository == 'RootCX/goverun' && !inputs.verify_only &&
-      (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch')
+      github.repository == 'RootCX/goverun' &&
+      (inputs.npm_preflight_only || (github.event_name == 'push' && github.ref_type == 'tag'))
     needs: checks
+    outputs:
+      authorized: ${{ steps.registry.outputs.authorized }}
     runs-on: ubuntu-24.04
     permissions:
       id-token: write
@@ -66,6 +69,7 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - name: Verify npm accepts this workflow for goverun
+        id: registry
         if: vars.GOVERUN_NPM_OIDC == 'true' || inputs.npm_preflight_only
         env:
           VERSION: ${{ needs.checks.outputs.version }}
@@ -77,13 +81,20 @@ jobs:
           # A dry run alone succeeds even when the registry refuses the identity.
           if ! grep -Eq 'POST 2[0-9]{2} https://registry[.]npmjs[.]org/-/npm/v1/oidc/token/exchange/package/goverun( |$)' "$log"; then
             grep -E 'Failed token exchange request with body message:|POST [45][0-9]{2} https://registry[.]npmjs[.]org/-/npm/v1/oidc/token/' "$log" | sed -E 's/[A-Za-z0-9_-]{30,}/[redacted]/g' || true
-            echo "::error::npm did not confirm the trusted publisher for goverun"
-            exit 1
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+              echo "::error::npm did not confirm the trusted publisher for goverun"
+              exit 1
+            fi
+            echo "::warning::npm refused OIDC. Publish the release archive with a passkey, then verify it."
+            exit 0
           fi
-          echo "npm accepted the workflow identity for goverun"
+          echo "authorized=true" >> "$GITHUB_OUTPUT"
+  # Build once on main. A version tag promotes the tested archives for the same commit.
   images:
-    if: ${{ !inputs.npm_preflight_only }}
-    needs: npm-preflight
+    if: >-
+      github.repository == 'RootCX/goverun' && github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' && !inputs.npm_preflight_only && !inputs.verify_only
+    needs: checks
     strategy:
       fail-fast: false
       matrix:
@@ -104,10 +115,11 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: |
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          for image in sql connector core; do
+          for image in sql connector builder core; do
             case "$image" in
               sql) args=(-f docker/Sql.Dockerfile docker) ;;
               connector) args=(deploy/onprem/connector) ;;
+              builder) args=(deploy/onprem/builder) ;;
               core) args=(.) ;;
             esac
             docker build --provenance=false --platform "linux/$ARCH" \
@@ -142,7 +154,7 @@ jobs:
         run: |
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           echo '{}' > images.json
-          for image in core sql connector; do
+          for image in core sql connector builder; do
             repo="$REGISTRY/$image"
             docker buildx imagetools create -t "$repo:candidate-$GITHUB_RUN_ID" \
               "$repo:$GITHUB_RUN_ID-amd64" "$repo:$GITHUB_RUN_ID-arm64"
@@ -155,7 +167,7 @@ jobs:
           node scripts/package-release.mjs dist images.json
           mv "dist/npm/goverun-$VERSION.tgz" "dist/goverun-cli-$VERSION.tgz"
           rmdir dist/npm
-          (cd dist && sha256sum *.tgz images.json > SHA256SUMS)
+          (cd dist && sha256sum "goverun-$VERSION.tgz" "goverun-cli-$VERSION.tgz" images.json > SHA256SUMS)
       - name: Test release artifacts
         run: |
           npm ci --prefix tests/web --ignore-scripts
@@ -172,23 +184,84 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: distribution
-          path: dist/
+          path: |
+            dist/goverun-${{ env.VERSION }}.tgz
+            dist/goverun-cli-${{ env.VERSION }}.tgz
+            dist/SHA256SUMS
+            dist/images.json
           if-no-files-found: error
-      - name: Publish tested image tags and Helm charts
-        if: github.ref_type == 'tag'
+  provenance:
+    if: github.repository == 'RootCX/goverun' && github.event_name == 'push' && github.ref_type == 'tag'
+    needs: checks
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Retrieve the successful main build for this exact commit
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          api="repos/$GITHUB_REPOSITORY/actions"
+          runs=$(gh api "$api/workflows/release.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=workflow_dispatch&status=success" \
+            --jq '.workflow_runs[].id')
+          for run in $runs; do
+            if gh api "$api/runs/$run/artifacts" --jq '.artifacts[] | select(.expired == false) | .name' | grep -qx distribution; then
+              gh run download "$run" -R "$GITHUB_REPOSITORY" -n distribution
+              break
+            fi
+          done
+          test -f SHA256SUMS || { echo "::error::Build and test this commit on main before tagging it."; exit 1; }
+      - name: Bind the tested downloads and multi-platform image indexes to this release
+        run: |
+          sha256sum -c SHA256SUMS
+          cp SHA256SUMS subjects.txt
+          for image in core sql connector builder; do
+            ref=$(jq -er --arg key "$image" '.[$key]' images.json)
+            digest=${ref##*@sha256:}
+            [[ "$digest" =~ ^[a-f0-9]{64}$ && "$ref" == "$REGISTRY/$image@sha256:$digest" ]]
+            printf '%s  %s\n' "$digest" "$REGISTRY/$image" >> subjects.txt
+          done
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: subjects.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: distribution
+          path: |
+            *.tgz
+            images.json
+            SHA256SUMS
+          if-no-files-found: error
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [checks, provenance]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.checks.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: distribution
+      - name: Publish tested image tags and Helm chart
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c SHA256SUMS
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           echo "$GH_TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          for image in core sql connector; do
+          for image in core sql connector builder; do
             docker buildx imagetools create -t "$REGISTRY/$image:$VERSION" "$(jq -r --arg key "$image" '.[$key]' images.json)"
           done
-          for chart in goverun goverun-workload goverun-database; do
-            helm push "dist/$chart-$VERSION.tgz" oci://ghcr.io/rootcx/charts
-          done
+          helm push "goverun-$VERSION.tgz" oci://ghcr.io/rootcx/charts
   release:
     if: github.ref_type == 'tag'
-    needs: [distribution]
+    needs: publish
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -202,24 +275,24 @@ jobs:
           sha256sum -c SHA256SUMS
           version="${GITHUB_REF_NAME#v}"
           cat > notes.md <<'END'
-          Create your organization and sign in with a passkey. You can also use a password and authenticator app if your organization allows it. You’ll need Node.js 22+ and Docker Compose 2.33.1+.
+          Create your organization and sign in with a passkey. You can also use a password and authenticator app if your organization allows it. For local use, you’ll need Node.js 22.20+ and Docker Compose 2.33.1+.
 
           ```sh
           npx goverun@VERSION up
           ```
 
-          To deploy your own app, install the CLI with `npm install -g goverun@VERSION`. For Codex, run `npx skills add "$(npm root -g)/goverun" --skill goverun -g -a codex`. For an existing PostgreSQL app, review the supported schemas and bind each transaction to the request identity before deploying. Schema inspection leaves development data in place.
+          To deploy your own app, install the CLI with `npm install -g goverun@VERSION`. Run `npx skills add "$(npm root -g)/goverun" -g` and choose your coding agent. For an existing PostgreSQL app, review the supported schemas and bind each transaction to the request identity before deploying. Schema inspection leaves development data in place.
 
           [Deploy your app](https://github.com/RootCX/goverun/tree/vVERSION#deploy-your-app) · [Connect your ORM](https://github.com/RootCX/goverun/tree/vVERSION#connect-your-orm) · [Kubernetes](https://github.com/RootCX/goverun/blob/vVERSION/deploy/onprem/README.md)
 
-          The CLI bundles all three Helm charts. `images.json` pins the Linux AMD64 and ARM64 images by digest. Verify the downloads with `sha256sum -c SHA256SUMS`.
+          On Kubernetes, install one `goverun` Helm chart per tenant. Enable source builds to deploy from a linked Git checkout with `goverun deploy`. The operator approves the image before rollout. `images.json` pins the Linux AMD64 and ARM64 images by digest. Verify the downloads with `sha256sum -c SHA256SUMS`.
           END
           sed -i "s/VERSION/$version/g" notes.md
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Goverun $version" --notes-file notes.md *.tgz images.json SHA256SUMS
   npm:
-    needs: release
-    if: github.ref_type == 'tag' && vars.GOVERUN_NPM_OIDC == 'true'
+    needs: [release, npm-preflight]
+    if: github.ref_type == 'tag' && needs.npm-preflight.outputs.authorized == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: read

@@ -1,6 +1,7 @@
 """Idempotent operator bootstrap. CA keys never leave the operator's private directory."""
 import argparse
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -48,6 +49,7 @@ def issue(ca, cn, host, usage, pkcs12):
         result = {"ca.crt": (ca/"ca.crt").read_bytes()}
         if pkcs12:
             openssl("pkcs12","-export","-in",path/"crt","-inkey",path/"key",
+                    "-certpbe","AES-256-CBC","-keypbe","AES-256-CBC","-macalg","SHA256",
                     "-passout","pass:","-out",path/"p12")
             result["client.p12"] = (path/"p12").read_bytes()
         else:
@@ -86,11 +88,31 @@ def bootstrap(args):
         tenant.read("create","-f","-",body=json.dumps(secret))
 
     installed = tenant.read("get","service","core","--ignore-not-found","-o","name")
-    managed = bool(args.database_values)
+    managed = args.replicated or bool(args.database_values)
     if installed:
-        managed = bool(tenant.read("get","svc","pg-rw","-o","name","--ignore-not-found"))
-    if args.install and managed and not args.database_values:
-        raise ValueError("supply the existing CloudNativePG values file")
+        running = bool(tenant.read("get","svc","pg-rw","-o","name","--ignore-not-found"))
+        if running != managed and (args.install or managed):
+            raise ValueError("keep the tenant's existing PostgreSQL profile")
+        managed = running
+    if not existing("goverun-build-worker"):
+        token = secrets.token_urlsafe(32)
+        create("goverun-build-worker", stringData={
+            "token":token, "sha256":hashlib.sha256(token.encode()).hexdigest()})
+    if args.enroll and not existing("goverun-enrollment"):
+        if installed:
+            raise ValueError("restore the existing enrollment Secret on an installed tenant")
+        key_file = pki / "installation-key"
+        if not key_file.exists():
+            with key_file.open("x") as output:
+                output.write(secrets.token_urlsafe(32) + "\n")
+        if (key_file.is_symlink() or not key_file.is_file() or
+                key_file.stat().st_mode & 0o077 or key_file.stat().st_uid != os.getuid()):
+            raise ValueError("protect the installation key in the private PKI directory")
+        key = key_file.read_text().strip()
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{43}", key):
+            raise ValueError("invalid installation key")
+        create("goverun-enrollment", stringData={"sha256":hashlib.sha256(key.encode()).hexdigest()})
+        print("Read the one-time setup key privately from", key_file)
     for name in ("database", "core-keys", "rootcx-pool-users"):
         if existing(name):
             continue
@@ -116,10 +138,14 @@ def bootstrap(args):
             expiry = metadata.get("annotations",{}).get("goverun.io/renew-after")
             if not expiry or current["data"].get("ca.crt") != base64.b64encode((ca/"ca.crt").read_bytes()).decode():
                 raise ValueError(f"refusing to replace unmanaged credentials for {name}")
-            if not args.rotate and int(expiry) > time.time():
+            # Older macOS clients wrote RC2 archives that OpenSSL 3 refuses to read.
+            legacy = name=="ingress-client" and metadata["annotations"].get("goverun.io/pkcs12") != "aes256"
+            if not legacy and not args.rotate and int(expiry) > time.time():
                 return
         data = issue(ca,cn,dns,usage,name=="ingress-client")
         metadata = {"name": name, "annotations":{"goverun.io/renew-after":str(int(time.time()+60*86400))}}
+        if name=="ingress-client":
+            metadata["annotations"]["goverun.io/pkcs12"]="aes256"
         if current:
             metadata["resourceVersion"] = current["metadata"]["resourceVersion"]
         secret = {"apiVersion":"v1","kind":"Secret","metadata":metadata,"data":data}
@@ -145,10 +171,11 @@ def bootstrap(args):
         def install(release, chart, values, *options):
             subprocess.run(tenant.h + ["upgrade","--install",release,str(charts/(chart+".tgz")),
                            *(["-f",str(values)] if values else []),*options,"--wait","--timeout","10m"],check=True)
-        if managed:
+        if args.database_values:
             install("goverun-db","goverun-database",args.database_values)
             tenant.read("wait","--for=condition=Ready","cluster.postgresql.cnpg.io/pg","--timeout=10m")
         install("goverun","goverun",args.values,
+                "--set","database.enabled="+str(args.replicated).lower(),
                 "--set","cloudNativePG="+str(managed).lower(),
                 "--set","replicatedCore="+str(managed).lower(),
                 "--set","directApi="+str(args.direct).lower())
@@ -170,7 +197,10 @@ def main():
     parser.add_argument("--rotate",action="store_true",help="Renew leaf certificates now, retaining both CAs")
     parser.add_argument("--install",action="store_true",help="Install or upgrade from the bundled Helm packages")
     parser.add_argument("--values", type=Path,help="Tenant values file")
-    parser.add_argument("--database-values",type=Path,help="Select the replicated profile with CloudNativePG")
+    parser.add_argument("--enroll", action="store_true",help="Prepare a one-time native setup key in the private PKI directory")
+    profile = parser.add_mutually_exclusive_group()
+    profile.add_argument("--replicated",action="store_true",help="Use CloudNativePG in the tenant release")
+    profile.add_argument("--database-values",type=Path,help="Existing deployments with a separate database release")
     bootstrap(parser.parse_args())
 
 

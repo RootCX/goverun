@@ -25,24 +25,32 @@ pub(crate) async fn bootstrap(pool: &sqlx::PgPool) -> Result<(), RuntimeError> {
             finished_at timestamptz,
             UNIQUE(actor, app_id, request_id)
          );
+         ALTER TABLE rootcx_system.oci_deployments
+            ADD COLUMN IF NOT EXISTS actor_session uuid,
+            ADD COLUMN IF NOT EXISTS reviewer_session uuid,
+            ADD COLUMN IF NOT EXISTS operator_session uuid,
+            ADD COLUMN IF NOT EXISTS operator_id uuid,
+            ADD COLUMN IF NOT EXISTS operator_trace uuid,
+            ADD COLUMN IF NOT EXISTS verified_source_sha256 text;
          CREATE UNIQUE INDEX IF NOT EXISTS oci_deployments_active
             ON rootcx_system.oci_deployments(app_id) WHERE state IN ('pending','applying');",
     )
     .execute(pool)
     .await
     .map_err(RuntimeError::Schema)?;
-    Ok(())
+    super::builds::bootstrap(pool).await
 }
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct Request {
     digest: String,
+    build_id: Option<Uuid>,
     request_id: Uuid,
     contract: Option<orm::Contract>,
 }
 
-fn valid_digest(digest: &str) -> bool {
+pub(super) fn valid_digest(digest: &str) -> bool {
     digest.strip_prefix("sha256:").is_some_and(|s| {
         s.len() == 64
             && s.bytes()
@@ -50,7 +58,7 @@ fn valid_digest(digest: &str) -> bool {
     })
 }
 
-async fn authorize(rt: &SharedRuntime, actor: Uuid, app: &str) -> Result<(), ApiError> {
+pub(super) async fn authorize(rt: &SharedRuntime, actor: Uuid, app: &str) -> Result<(), ApiError> {
     if app.len() > 31
         || crate::manifest::validate_app_id(app).is_err()
         || !app.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
@@ -66,7 +74,7 @@ async fn authorize(rt: &SharedRuntime, actor: Uuid, app: &str) -> Result<(), Api
 
 // CI can still request an HTTP-only release. An ORM decision commits a new
 // schema and grants, so each participant must be an active human principal.
-async fn require_human(rt: &SharedRuntime, actor: Uuid) -> Result<(), ApiError> {
+pub(super) async fn require_human(rt: &SharedRuntime, actor: Uuid) -> Result<(), ApiError> {
     let human: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM rootcx_system.users u
          WHERE u.id=$1 AND u.kind='human' AND NOT u.is_system AND u.disabled_at IS NULL
@@ -92,7 +100,7 @@ pub(crate) async fn request(
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let actor = identity.identity.user_id;
     authorize(&rt, actor, &app).await?;
-    if input.contract.is_some() {
+    if input.contract.is_some() || input.build_id.is_some() {
         require_human(&rt, actor).await?;
     }
     if !valid_digest(&input.digest) {
@@ -100,6 +108,29 @@ pub(crate) async fn request(
     }
     let mut tx = rt.pool().begin().await?;
     crate::governance::audit::set_context(&mut tx, Some(actor), None, "").await?;
+    if let Some(build) = input.build_id {
+        let ready: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM rootcx_system.source_builds
+             WHERE id=$1 AND actor=$2 AND app_id=$3 AND request_id=$4 AND digest=$5
+             AND state='ready' AND expires_at>clock_timestamp())",
+        )
+        .bind(build)
+        .bind(actor)
+        .bind(&app)
+        .bind(input.request_id)
+        .bind(&input.digest)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !ready {
+            return Err(ApiError::Conflict(
+                "expected your live build and its exact digest".into(),
+            ));
+        }
+    } else if std::env::var("GOVERUN_BUILDS").as_deref() == Ok("required") {
+        return Err(ApiError::Forbidden(
+            "this tenant requires a Goverun build".into(),
+        ));
+    }
     let previous = orm::revision(&mut tx, &app).await?;
     let parent = previous.as_ref().map(|(rev, _)| *rev);
     if let Some(contract) = &input.contract {
@@ -126,8 +157,9 @@ pub(crate) async fn request(
     .await?;
     sqlx::query(
         "INSERT INTO rootcx_system.oci_deployments
-        (id, app_id, actor, digest, request_id, expires_at,contract,parent,plan)
-        VALUES ($1,$2,$3,$4,$5,least(to_timestamp($6),now()+interval '15 minutes'),$7,$8,$9)
+        (id, app_id, actor, digest, request_id, expires_at,contract,parent,plan,build_id,actor_session)
+        VALUES ($1,$2,$3,$4,$5,least(to_timestamp($6),now()+interval '15 minutes',
+            (SELECT expires_at FROM rootcx_system.source_builds WHERE id=$10)),$7,$8,$9,$10,$11)
         ON CONFLICT DO NOTHING",
     )
     .bind(trace.trace)
@@ -139,16 +171,18 @@ pub(crate) async fn request(
     .bind(&proposed)
     .bind(parent)
     .bind(plan)
+    .bind(input.build_id)
+    .bind(identity.session_id)
     .execute(&mut *tx)
     .await?;
     let (id, state, plan) = sqlx::query_as::<_, (Uuid, String,Option<String>)>(
         "SELECT id,state,plan FROM rootcx_system.oci_deployments
-         WHERE app_id=$1 AND actor=$2 AND request_id=$3 AND digest=$4 AND contract IS NOT DISTINCT FROM $5",
+         WHERE app_id=$1 AND actor=$2 AND request_id=$3 AND digest=$4 AND contract IS NOT DISTINCT FROM $5 AND build_id IS NOT DISTINCT FROM $6",
     )
     .bind(&app)
     .bind(actor)
     .bind(input.request_id)
-    .bind(&input.digest).bind(proposed)
+    .bind(&input.digest).bind(proposed).bind(input.build_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| {
@@ -195,7 +229,7 @@ pub(crate) async fn review(
     )
     .await?;
     let report:Value=sqlx::query_scalar("SELECT jsonb_build_object('id',d.id,'app',d.app_id,
-        'actor',d.actor,'image',d.digest,'plan',d.plan,'parent',d.parent,'state',d.state,
+        'actor',d.actor,'image',d.digest,'build',d.build_id,'plan',d.plan,'parent',d.parent,'state',d.state,
         'reviewer',d.reviewer,'expiresAt',d.expires_at,'before',r.contract,'proposed',d.contract)
         FROM rootcx_system.oci_deployments d LEFT JOIN rootcx_system.orm_revisions r ON r.id=d.parent
         WHERE d.app_id=$1 AND d.id=$2 AND d.contract IS NOT NULL")
@@ -222,7 +256,7 @@ pub(crate) async fn decide(
     let mut tx = rt.pool().begin().await?;
     crate::governance::audit::set_context(&mut tx, Some(reviewer), None, "").await?;
     let state:String=sqlx::query_scalar("UPDATE rootcx_system.oci_deployments SET
-        reviewer=$3, reviewed_at=clock_timestamp(), state=CASE WHEN $5 THEN 'pending' ELSE 'denied' END,
+        reviewer=$3, reviewer_session=$7, reviewed_at=clock_timestamp(), state=CASE WHEN $5 THEN 'pending' ELSE 'denied' END,
         finished_at=CASE WHEN NOT $5 THEN clock_timestamp() END,
         expires_at=least(expires_at,to_timestamp($6))
         WHERE app_id=$1 AND id=$2 AND actor<>$3 AND plan=$4 AND state='pending' AND contract IS NOT NULL
@@ -230,7 +264,7 @@ pub(crate) async fn decide(
              OR rootcx_system.has_permission($3,'admin:workloads.identities')
              OR rootcx_system.has_permission($3,'admin:workloads.identities:'||app_id))
         AND reviewer IS NULL AND expires_at>clock_timestamp() RETURNING state")
-        .bind(app).bind(id).bind(reviewer).bind(input.plan).bind(input.approve).bind(identity.expires_at as f64)
+        .bind(app).bind(id).bind(reviewer).bind(input.plan).bind(input.approve).bind(identity.expires_at as f64).bind(identity.session_id)
         .fetch_optional(&mut *tx).await?.ok_or_else(||ApiError::Conflict("expected an unexpired matching plan and independent reviewer".into()))?;
     tx.commit().await?;
     Ok(Json(
@@ -242,6 +276,65 @@ pub(crate) async fn decide(
 #[serde(deny_unknown_fields)]
 pub(crate) struct Activation {
     digest: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Approval {
+    digest: String,
+    source_sha256: Option<String>,
+}
+
+// Kubernetes claims one request. Core binds a distinct, authenticated operator to it.
+pub(crate) async fn authorize_release(
+    identity: ExpiringIdentity,
+    State(rt): State<SharedRuntime>,
+    Extension(trace): Extension<RequestAudit>,
+    Path((app, id)): Path<(String, Uuid)>,
+    Json(input): Json<Approval>,
+) -> Result<Json<Value>, ApiError> {
+    let operator = identity.identity.user_id;
+    authority::require_admin(rt.pool(), operator).await?;
+    require_human(&rt, operator).await?;
+    if input.source_sha256.is_none() && std::env::var("GOVERUN_VERIFY_SOURCE").as_deref() == Ok("1")
+    {
+        return Err(ApiError::Forbidden(
+            "independently verified source hash required".into(),
+        ));
+    }
+    let mut tx = rt.pool().begin().await?;
+    crate::governance::audit::set_context(&mut tx, Some(operator), None, "").await?;
+    let result = sqlx::query(
+        "UPDATE rootcx_system.oci_deployments d
+         SET operator_id=$4, operator_trace=$5, verified_source_sha256=$6, operator_session=$8,
+             expires_at=least(expires_at,to_timestamp($7))
+         WHERE d.id=$1 AND d.app_id=$2 AND d.digest=$3 AND d.state='applying'
+           AND d.operator_id IS NULL AND d.actor<>$4 AND d.reviewer IS DISTINCT FROM $4
+           AND ($6 IS NULL OR EXISTS (SELECT FROM rootcx_system.source_builds b
+                WHERE b.id=d.build_id AND b.source_sha256=$6))",
+    )
+    .bind(id)
+    .bind(&app)
+    .bind(&input.digest)
+    .bind(operator)
+    .bind(trace.trace)
+    .bind(input.source_sha256)
+    .bind(identity.expires_at as f64)
+    .bind(identity.session_id)
+    .execute(&mut *tx)
+    .await?;
+    if result.rows_affected() != 1
+        || !sqlx::query_scalar::<_, bool>("SELECT rootcx_system.delivery_allowed($1)")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?
+    {
+        return Err(ApiError::Conflict(
+            "expected a live deployment, matching source and independent operator".into(),
+        ));
+    }
+    tx.commit().await?;
+    Ok(Json(json!({"id":id,"operator":operator})))
 }
 
 pub(crate) async fn apply(
@@ -262,11 +355,14 @@ pub(crate) async fn apply(
     ) = sqlx::query_as(
         "SELECT actor,reviewer,parent,plan,contract FROM rootcx_system.oci_deployments
             WHERE app_id=$1 AND id=$2 AND digest=$3 AND state='applying' AND reviewer IS NOT NULL
-            AND contract IS NOT NULL AND expires_at>clock_timestamp()",
+            AND contract IS NOT NULL AND operator_id=$4 AND rootcx_system.delivery_allowed($2)
+            AND (build_id IS NULL OR EXISTS (SELECT FROM rootcx_system.source_builds b
+                 WHERE b.id=build_id AND b.published_at IS NOT NULL))",
     )
     .bind(&app)
     .bind(id)
     .bind(&input.digest)
+    .bind(executor)
     .fetch_optional(rt.pool())
     .await?
     .ok_or_else(|| ApiError::Conflict("missing live approval".into()))?;

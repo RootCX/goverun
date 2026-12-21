@@ -1,3 +1,4 @@
+{{- if ne .Values.components "builder" }}
 {{- $console := merge (dict "live" false "logs" false) (.Values.console | default dict) -}}
 apiVersion: apps/v1
 kind: Deployment
@@ -25,7 +26,16 @@ spec:
             - labelSelector: {matchLabels: {component: core}}
               topologyKey: kubernetes.io/hostname
       {{- end }}
-      securityContext: {runAsNonRoot: true, runAsUser: 1000, fsGroup: 1000, seccompProfile: {type: RuntimeDefault}}
+      securityContext:
+        {{- include "rx.podSecurity" (list . 1000 1000) | nindent 8 }}
+      {{- if (.Values.database | default dict).enabled }}
+      initContainers:
+        - name: wait-for-postgres
+          image: {{ include "rx.image" (list . .Values.database.image) }}
+          command: [sh, -ec, "until pg_isready -q -h postgres -p 5432 -U rootcx -d rootcx; do sleep 2; done"]
+          securityContext: {{ include "rx.security" . }}
+          resources: {{ toJson .Values.resources.connector }}
+      {{- end }}
       containers:
         - name: core
           image: {{ include "rx.image" (list . .Values.coreImage) }}
@@ -45,6 +55,14 @@ spec:
             {{- end }}
             {{- if .Values.delivery }}
             - {name: GOVERUN_DELIVERY, value: "1"}
+            {{- if .Values.builds.enabled }}
+            {{- if .Values.builds.requireSourceApproval }}
+            - {name: GOVERUN_VERIFY_SOURCE, value: "1"}
+            {{- end }}
+            - name: GOVERUN_BUILD_WORKER_SHA256
+              valueFrom: {secretKeyRef: {name: goverun-build-worker, key: sha256}}
+            - {name: GOVERUN_BUILDS, value: {{ ternary "optional" "required" .Values.builds.allowExternalImages | quote }} }
+            {{- end }}
             {{- end }}
             {{- with .Values.nativeAuthSecret }}
             {{- if $.Values.identitySecret }}{{ fail "Choose native authentication or OIDC" }}{{ end }}
@@ -178,4 +196,11 @@ data:
     max_db_connections = 50
     default_pool_size = 12
     server_login_retry = 1
+    server_connect_timeout = 4
+    # Bound dead TCP peers without limiting execution time of live SQL.
+    tcp_user_timeout = 10000
+    tcp_keepidle = 10
+    tcp_keepintvl = 5
+    tcp_keepcnt = 3
     {{- end }}
+{{- end }}

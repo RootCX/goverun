@@ -21,7 +21,7 @@ with tarfile.open(fileobj=sys.stdin.buffer,mode=\'r|gz\') as src:
     src.extractall(\'/volume\',filter=\'data\')
 """
 
-VOLUMES={"postgres":26,"core":1000}
+VOLUMES=("postgres","core")
 SECRETS=("database","core-keys","rootcx-pool-users")
 
 
@@ -55,6 +55,20 @@ class Operations:
     def kube(self,*args,body=None):
         return subprocess.check_output(self.k+list(args),input=body,text=True).strip()
 
+    def restore_workload(self, release, config, gateway):
+        # The target cluster owns routing and isolation, even for an older archive.
+        isolation=self.values.get("isolation", {})
+        profile=isolation.get("profile","standard")
+        runtime=isolation.get("runtimeClassName") if profile=="hardened" else ""
+        if profile not in ("hardened","standard") or (not runtime and (profile=="hardened" or config.get("runtimeClassName"))):
+            raise ValueError("restore sandboxed workloads into a hardened tenant with an application runtime")
+        builds=self.values.get("builds") or {}
+        config.update(gatewayIP=gateway, webIngress=self.values.get("webIngress") or {},
+                      podIdentity=self.values.get("podIdentity", "fixed"),runtimeClassName=runtime,
+                      pullSecret=builds.get("pullSecret","") if builds.get("enabled") else "")
+        subprocess.run(self.h+["install",release,str(self.a.workload_chart),"-f","-","--wait","--timeout","4m"],
+                       input=json.dumps(config),text=True,check=True)
+
     def scale(self,component,n):
         self.kube("scale","deploy/"+component,"--replicas="+str(n))
         if n: self.kube("rollout","status","deploy/"+component,"--timeout=4m")
@@ -71,15 +85,15 @@ class Operations:
     @contextmanager
     def volume(self,component,writing=False):
         name="rootcx-recovery-"+component
+        # Follow the volume owner's pod identity, including cluster-assigned UIDs.
+        context=json.loads(self.kube("get","deploy",component,"-o","jsonpath={.spec.template.spec.securityContext}"))
         pod={"apiVersion":"v1","kind":"Pod","metadata":{"name":name},"spec":{
             "automountServiceAccountToken":False,"enableServiceLinks":False,"restartPolicy":"Never",
-            "securityContext":{"runAsNonRoot":True,"runAsUser":VOLUMES[component],"seccompProfile":{"type":"RuntimeDefault"}},
+            "securityContext":context,
             "containers":[{"name":"archive","image":self.values["connectorImage"],"command":["sleep","86400"],
             "securityContext":{"readOnlyRootFilesystem":True,"allowPrivilegeEscalation":False,"capabilities":{"drop":["ALL"]}},
             "volumeMounts":[{"name":"data","mountPath":"/volume","readOnly":not writing}]}],
             "volumes":[{"name":"data","persistentVolumeClaim":{"claimName":component+"-data","readOnly":not writing}}]}}
-        # CSI applies the same group as the consuming deployment to a fresh volume.
-        pod["spec"]["securityContext"]["fsGroup"]=102 if component=="postgres" else 1000
         self.kube("create","-f","-",body=json.dumps(pod))
         try:
             self.kube("wait","--for=condition=Ready","pod/"+name,"--timeout=3m")
@@ -172,8 +186,15 @@ class Operations:
             stopped=[]
             t0=time.monotonic()
             try:
-                for component in ("core","postgres"):
-                    stopped.append(component); self.scale(component,0)
+                stopped.append("core"); self.scale("core",0)
+                if (self.values.get("builds") or {}).get("enabled"):
+                    # Stop admission before checking the physical snapshot for queued code.
+                    queued = self.kube("exec","deploy/postgres","--","sh","-ec",
+                        'PGPASSWORD="$POSTGRES_PASSWORD" exec psql -XqAt -v ON_ERROR_STOP=1 -h /tmp -U rootcx -d rootcx '
+                        '-c "SELECT count(*) FROM rootcx_system.build_inputs"')
+                    if queued.strip() != "0":
+                        raise RuntimeError("wait for build inputs to drain before cold backup")
+                stopped.append("postgres"); self.scale("postgres",0)
                 metadata["checkpoint_unix"]=time.time()
                 metadata["sha256"]={}
                 for component in VOLUMES:
@@ -231,7 +252,7 @@ class Operations:
                 self.kube("patch","secret",name,"--type=merge","--patch-file=/dev/stdin",body=json.dumps({"data":meta["secrets"][name]}))
             self.scale("postgres",1)
             gateway=str(ipaddress.ip_address(self.kube("get","svc","core","-o","jsonpath={.spec.clusterIP}")))
-            sql=["BEGIN;", managed_recovery.RESET_ENROLLMENT, """DO $$ BEGIN
+            sql=["BEGIN;", managed_recovery.RESET_ENROLLMENT, managed_recovery.RESET_BUILDS, """DO $$ BEGIN
                    IF to_regclass('rootcx_system.oci_deployments') IS NOT NULL THEN
                        UPDATE rootcx_system.oci_deployments SET state='expired',finished_at=now() WHERE state IN ('pending','applying');
                    END IF;
@@ -249,9 +270,7 @@ class Operations:
                    UPDATE pooled.http_audit SET status=499,finished_at=clock_timestamp() WHERE finished_at IS NULL;
                END IF; END $$;"""]
             for release,config in meta["apps"].items():
-                config["gatewayIP"]=gateway
-                subprocess.run(self.h+["install",release,str(a.workload_chart),"-f","-","--wait","--timeout","4m"],
-                               input=json.dumps(config),text=True,check=True)
+                self.restore_workload(release, config, gateway)
                 address=str(ipaddress.ip_address(self.kube("get","svc",release,"-o","jsonpath={.spec.clusterIP}")))
                 app=config["appId"]
                 import re

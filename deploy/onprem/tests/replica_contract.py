@@ -26,6 +26,22 @@ def render(chart, *settings):
 
 
 class Recovery(unittest.TestCase):
+    def test_restore_uses_target_routing_and_preserves_sandbox_requirement(self):
+        operations = runpy.run_path(ONPREM / "recovery.py")["Operations"]
+        op = Mock(h=["helm"], values=dict(podIdentity="assigned", webIngress={"perApp":True}))
+        config = dict(runtimeClassName="old", gatewayIP="192.0.2.2", podIdentity="fixed")
+        with patch.object(subprocess, "run") as run:
+            with self.assertRaises(ValueError):
+                operations.restore_workload(op,"rx-orders",config,"192.0.2.3")
+            run.assert_not_called()
+            op.values["isolation"] = dict(profile="hardened",runtimeClassName="approved")
+            operations.restore_workload(op,"rx-orders",config,"192.0.2.3")
+            restored = json.loads(run.call_args.kwargs["input"])
+        self.assertEqual(restored["runtimeClassName"],"approved")
+        self.assertEqual(restored["podIdentity"],"assigned")
+        self.assertEqual(restored["gatewayIP"],"192.0.2.3")
+        self.assertTrue(restored["webIngress"]["perApp"])
+
     def test_pending_enrollment_is_excluded_and_cleared_on_restore(self):
         for table in ("rootcx_system.native_invitations", "rootcx_system.native_ceremonies"):
             self.assertIn(table, recovery["VOLATILE"])
@@ -188,6 +204,8 @@ class Deployment(unittest.TestCase):
             "kind: PodDisruptionBudget",
             "sslmode=verify-full",
             "max_db_connections = 50",
+            "tcp_user_timeout = 10000",
+            "tcp_keepidle = 10",
             "podAntiAffinity",
         ):
             self.assertIn(setting, active.stdout)
@@ -196,13 +214,46 @@ class Deployment(unittest.TestCase):
         self.assertIn("replicas: 0", maintenance.stdout)
         self.assertNotIn("kind: PodDisruptionBudget", maintenance.stdout)
 
+    def test_single_release_includes_only_the_selected_database(self):
+        images = ["coreImage=core" + DIGEST, "connectorImage=connector" + DIGEST]
+        base = render("chart", *images)
+        self.assertEqual(base.returncode, 0, base.stderr)
+        self.assertIn("name: postgres-data", base.stdout)
+        self.assertNotIn("kind: Cluster\n", base.stdout)
+        profile = ["database.enabled=true", "database.apiCidrs[0]=10.10.1.1/32"]
+        self.assertNotEqual(render("chart", *images, *profile).returncode, 0)
+        replicated = render("chart", *images, *profile, "cloudNativePG=true", "replicatedCore=true")
+        self.assertEqual(replicated.returncode, 0, replicated.stderr)
+        self.assertEqual(replicated.stdout.count("kind: Cluster\n"), 1)
+        self.assertIn("instances: 3", replicated.stdout)
+        self.assertIn("name: wait-for-postgres", replicated.stdout)
+        self.assertNotIn("name: postgres-data", replicated.stdout)
+
+    def test_core_ingress_requires_authentication_and_a_separate_origin(self):
+        settings = ["coreImage=core" + DIGEST, "connectorImage=connector" + DIGEST,
+                    "ingressPeer.namespaceLabels.name=ingress", "ingressPeer.podLabels.app=traefik",
+                    "coreIngress.host=core.example.com", "coreIngress.className=traefik",
+                    "coreIngress.tlsSecret=core-tls"]
+        self.assertNotEqual(render("chart", *settings).returncode, 0)
+        settings += ["nativeAuthSecret=goverun-enrollment", "nativeAuthOrigin=https://core.example.com"]
+        active = render("chart", *settings)
+        self.assertEqual(active.returncode, 0, active.stderr)
+        self.assertIn("name: goverun-core", active.stdout)
+        self.assertIn("port: {name: http}", active.stdout)
+        self.assertNotEqual(render("chart", *settings, "coreIngress.host=other.example.com").returncode, 0)
+        collision = render("chart", *settings, "webIngress.domain=example.com", "webIngress.tlsSecret=wildcard",
+                           "webIngress.className=traefik", "webIngress.namespaceLabels.name=ingress",
+                           "webIngress.podLabels.app=traefik")
+        self.assertNotEqual(collision.returncode, 0)
+        self.assertIn("outside the app domain", collision.stderr)
+
     def test_database_needs_pinned_image_and_api_hosts(self):
         image = "image=postgres:16.13" + DIGEST
         route = "apiCidrs[0]=10.10.1.1/32"
         for settings in ((image,), ("image=postgres:16.13", route), (image, "apiCidrs[0]=10.0.0.0/8")):
             with self.subTest(args=settings):
-                self.assertNotEqual(render("database", *settings).returncode, 0)
-        result = render("database", image, route, "recovery=true")
+                self.assertNotEqual(render("chart/charts/goverun-database", *settings).returncode, 0)
+        result = render("chart/charts/goverun-database", image, route, "recovery=true")
         self.assertEqual(result.returncode, 0, result.stderr)
         for setting in (
             "instances: 3",
@@ -221,6 +272,8 @@ class Deployment(unittest.TestCase):
         self.assertEqual(active.returncode, 0, active.stderr)
         self.assertIn("kind: PodDisruptionBudget", active.stdout)
         self.assertIn("podAntiAffinity", active.stdout)
+        self.assertIn("tcp_user_timeout = 10000", active.stdout)
+        self.assertIn("tcp_keepidle = 10", active.stdout)
         self.assertEqual(active.stdout.count('goverun.io/rollout: "' + rollout + '"'),2)
         self.assertNotEqual(render("workload", *args, "rolloutId=bad").returncode,0)
 

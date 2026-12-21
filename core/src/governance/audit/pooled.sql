@@ -250,10 +250,14 @@ BEGIN
         who := (item->>'actor')::uuid;
     ELSIF TG_TABLE_NAME='app_installations' THEN
         data := data || jsonb_build_object('installation',item->>'id');
-    ELSIF TG_TABLE_NAME IN ('oci_deployments','orm_revisions') THEN
+    ELSIF TG_TABLE_NAME IN ('oci_deployments','orm_revisions','source_builds') THEN
         data := data || jsonb_build_object('revision',item->>'id','plan',item->>'plan');
         IF TG_TABLE_NAME='orm_revisions' THEN who := (item->>'executor')::uuid; END IF;
-        IF TG_OP='INSERT' AND TG_TABLE_NAME='oci_deployments' THEN
+        IF TG_TABLE_NAME='oci_deployments' AND TG_OP='UPDATE' AND who IS NULL THEN
+            who := (item->>'operator_id')::uuid;
+            link := (item->>'operator_trace')::uuid;
+        END IF;
+        IF TG_OP='INSERT' AND TG_TABLE_NAME IN ('oci_deployments','source_builds') THEN
             who := (item->>'actor')::uuid;
             link := (item->>'id')::uuid;
         END IF;
@@ -275,7 +279,8 @@ BEGIN
         ('rootcx_system.cross_app_collection_grants','grant','id,consumer_app,provider_app,entity,actions,status,version,requested_by,approved_by'),
         ('rootcx_system.orm_identities','identity','app_id,user_id,customer_id'),
         ('rootcx_system.app_installations','installation','app_id,id,generation,active'),
-        ('rootcx_system.oci_deployments','deployment','id,app_id,request_id,actor,reviewer,state,digest,plan,parent'),
+        ('rootcx_system.source_builds','deployment','id,app_id,request_id,actor,state,source_sha256,digest,published_at'),
+        ('rootcx_system.oci_deployments','deployment','id,app_id,request_id,actor,reviewer,state,digest,plan,parent,build_id,operator_id,operator_trace,verified_source_sha256'),
         ('rootcx_system.orm_revisions','deployment','id,app_id,actor,reviewer,executor,digest,plan,parent'),
         ('rootcx_system.orm_contracts','activation','app_id,revision,enabled'),
         ('rootcx_system.orm_imports','import','app_id,revision,trace,actor,sha256'),
@@ -294,3 +299,43 @@ REVOKE ALL ON FUNCTION rootcx_system.reject_evidence_edit(),rootcx_system.contro
     rootcx_system.append_evidence(text,uuid,uuid,uuid,text,boolean,text,jsonb),
     rootcx_system.record_decision(uuid,uuid,uuid,text,boolean,text,jsonb),
     pooled.request_evidence(),pooled.binding_evidence(),pooled.write_evidence() FROM PUBLIC;
+
+-- Shared by the publication gate and the transaction opening the workload route.
+CREATE OR REPLACE FUNCTION rootcx_system.delivery_allowed(release_id uuid)
+RETURNS boolean LANGUAGE sql VOLATILE SET search_path=pg_catalog AS $$
+ SELECT EXISTS (
+   SELECT FROM rootcx_system.oci_deployments d
+   JOIN rootcx_system.users a ON a.id=d.actor
+   JOIN rootcx_system.users o ON o.id=d.operator_id
+   WHERE d.id=release_id AND d.state='applying' AND d.expires_at>clock_timestamp()
+     AND a.disabled_at IS NULL AND o.disabled_at IS NULL AND a.id<>o.id
+     AND NOT EXISTS (
+       SELECT FROM (VALUES (d.actor,d.actor_session), (d.reviewer,d.reviewer_session),
+                           (d.operator_id,d.operator_session)) AS party(principal,session_id)
+       WHERE party.session_id IS NOT NULL AND NOT EXISTS (
+         SELECT FROM rootcx_system.sessions s WHERE s.user_id=party.principal
+           AND s.id=party.session_id AND s.expires_at>clock_timestamp()))
+     AND o.kind='human' AND NOT o.is_system AND rootcx_system.has_permission(o.id,'*')
+     AND NOT EXISTS (SELECT FROM rootcx_system.public_execution_principals p
+                     WHERE p.user_id IN (a.id,o.id,d.reviewer))
+     AND (rootcx_system.has_permission(a.id,'admin:workloads.deploy')
+          OR rootcx_system.has_permission(a.id,'admin:workloads.deploy:'||d.app_id))
+     AND (d.build_id IS NULL OR EXISTS (
+        SELECT FROM rootcx_system.source_builds b WHERE b.id=d.build_id AND b.state='ready'
+          AND b.actor=d.actor AND b.request_id=d.request_id AND b.app_id=d.app_id
+          AND b.digest=d.digest AND b.expires_at>clock_timestamp()
+          AND (b.session_id IS NULL OR EXISTS (SELECT FROM rootcx_system.sessions s
+               WHERE s.user_id=a.id AND s.id=b.session_id AND s.expires_at>clock_timestamp()))
+          AND a.kind='human' AND NOT a.is_system))
+     AND (d.contract IS NULL OR EXISTS (
+        SELECT FROM rootcx_system.users r WHERE r.id=d.reviewer AND r.id NOT IN (a.id,o.id)
+          AND a.kind='human' AND NOT a.is_system AND r.kind='human' AND NOT r.is_system
+          AND r.disabled_at IS NULL
+          AND (rootcx_system.has_permission(r.id,'admin:workloads.approve')
+               OR rootcx_system.has_permission(r.id,'admin:workloads.approve:'||d.app_id))
+          AND (NOT jsonb_path_exists(d.contract,'$.tables.*.provision')
+               OR rootcx_system.has_permission(r.id,'admin:workloads.identities')
+               OR rootcx_system.has_permission(r.id,'admin:workloads.identities:'||d.app_id))))
+ )
+$$;
+REVOKE ALL ON FUNCTION rootcx_system.delivery_allowed(uuid) FROM PUBLIC;

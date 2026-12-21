@@ -563,7 +563,7 @@ test('the quickstart and all three source charts match the CLI release', () => {
   for (const doc of [quickstart, read('cli/README.md')]) assert.ok(doc.split('\n').includes(installSkill))
   assert.ok(read('examples/hello/Dockerfile').includes('COPY --chmod=0444 server.mjs'))
   assert.ok(read('examples/hello/server.mjs').includes('x-goverun-email'))
-  for (const [dir, name] of [['chart', 'goverun'], ['workload', 'goverun-workload'], ['database', 'goverun-database']]) {
+  for (const [dir, name] of [['chart', 'goverun'], ['workload', 'goverun-workload'], ['chart/charts/goverun-database', 'goverun-database']]) {
     const lines = read('deploy/onprem/' + dir + '/Chart.yaml').split('\n')
     assert.ok(lines.includes('name: ' + name), dir)
     assert.ok(lines.includes('version: ' + version), dir)
@@ -1254,4 +1254,129 @@ test('failed shutdown and a busy volume keep local credentials for retry', t=>{
     rmSync(join(dir,name))
   }
   assert.equal(run(['-v','--yes']).status,0)
+})
+
+test('a project link deploys only the clean CI commit to its selected server', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'goverun-link-'))
+  t.after(() => rmSync(root,{recursive:true,force:true}))
+  const cwd = join(root,'checkout')
+  mkdirSync(cwd)
+  const requests = []
+  const server = createServer(async (req,res) => {
+    let json = ''
+    for await (const part of req) json += part
+    requests.push({url:req.url, auth:req.headers.authorization, body:JSON.parse(json)})
+    res.end(JSON.stringify({id:'job',state:'deployed'}))
+  })
+  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve))
+  t.after(() => server.close())
+  const origin='http://127.0.0.1:'+server.address().port
+  const env = {PATH:root+':'+process.env.PATH,HOME:root,GOVERUN_HOME:join(root,'config')}
+  const run = (...args) => promisify(execFile)(process.execPath,[cli,...args],{env,cwd})
+  const git = (...args) => execFileSync('git',args,{cwd,env,encoding:'utf8'}).trim()
+  git('init','-q')
+  git('-c','user.name=Local','-c','user.email=test@example.org','commit','--allow-empty','-qm','Initial')
+  const commit = git('rev-parse','HEAD')
+  const docker = join(root,'docker')
+  const repository = 'registry.example.org/team/portal'
+  writeFileSync(docker, [
+    '#!/bin/sh','set -eu',
+    'test "$4" = "'+repository+':'+commit+'"',
+    'test -z "${GOVERUN_TOKEN:-}"',
+    "echo '"+JSON.stringify({digest:image,manifests:[{digest:'sha256:'+'1'.repeat(64)}]})+"'"
+  ].join('\n'), {mode:0o700})
+  const link = (...args) => run('link','--server',origin,'--app','portal','--repository',...args)
+  await assert.rejects(link(repository+':latest'), /repository without/)
+  await link(repository)
+  assert.deepEqual(readdirSync(cwd),['.git'])
+  assert.match((await run('link')).stdout,/portal · http:/)
+  await assert.rejects(link('registry.example.org/other'),/already linked/)
+  await assert.rejects(run('deploy'),/Sign in/)
+  env.GOVERUN_TOKEN='private'
+  await assert.rejects(run('deploy'),/Set GOVERUN_SERVER/)
+  env.GOVERUN_SERVER='https://other.invalid'
+  await assert.rejects(run('deploy'),/differs/)
+  env.GOVERUN_SERVER=origin
+  await assert.rejects(run('deploy','--app','other'),/this link/)
+  await assert.rejects(run('deploy','--image',image),/this link/)
+  writeFileSync(join(cwd,'changed'),'local edits')
+  await assert.rejects(run('deploy'),/local changes/)
+  rmSync(join(cwd,'changed'))
+  assert.equal(requests.length,0)
+  assert.match((await run('deploy')).stdout,/job deployed/)
+  assert.equal(requests.length,1)
+  assert.equal(requests[0].url,'/api/v1/apps/portal/deployments')
+  assert.equal(requests[0].auth,'Bearer private')
+  assert.deepEqual(Object.keys(requests[0].body).sort(),['digest','requestId'])
+  assert.equal(requests[0].body.digest,image)
+  writeFileSync(docker,'#!/bin/sh\necho "{}"\n')
+  await assert.rejects(run('deploy'),/immutable image digest/)
+  const dir = join(env.GOVERUN_HOME,'projects')
+  const file = join(dir,readdirSync(dir)[0])
+  assert.equal(statSync(file).mode & 0o777,0o600)
+  assert.ok(!readFileSync(file,'utf8').includes('private'))
+  chmodSync(file,0o644)
+  await assert.rejects(run('deploy'),/Unsafe project link/)
+  await run('unlink')
+  await assert.rejects(run('deploy'),/Link this directory/)
+  assert.equal(requests.length,1)
+})
+
+test('linked source deployment needs Git only and binds the returned build to the deployment', async t => {
+  const root = mkdtempSync(join(tmpdir(),'goverun-source-'))
+  t.after(() => rmSync(root,{recursive:true,force:true}))
+  const cwd = join(root,'project')
+  mkdirSync(cwd)
+  const env = {PATH:root+':'+process.env.PATH,HOME:root,GOVERUN_HOME:join(root,'config')}
+  const run = (...args) => promisify(execFile)(process.execPath,[cli,...args],{env,cwd})
+  const git = (...args) => execFileSync('git',args,{cwd,env,encoding:'utf8'}).trim()
+  const commit = () => {
+    git('add','.')
+    git('-c','user.name=Local','-c','user.email=test@example.org','commit','-qm','application')
+  }
+  writeFileSync(join(root,'docker'),'#!/bin/sh\ntouch "$HOME/docker-called"\nexit 1\n',{mode:0o700})
+  git('init','-q')
+  writeFileSync(join(cwd,'Dockerfile'),'FROM scratch\nCOPY data /data\n')
+  writeFileSync(join(cwd,'data'),Buffer.from([0,1,255]))
+  writeFileSync(join(cwd,'.gitignore'),'.env\n')
+  writeFileSync(join(cwd,'.env'),'sensitive')
+  commit()
+  const requests = []
+  const buildId='00000000-0000-4000-8000-000000000001'
+  let sha256, tamper=false
+  const server=createServer(async (req,res)=>{
+    const parts=[]
+    for await(const part of req) parts.push(part)
+    const raw=Buffer.concat(parts)
+    requests.push({url:req.url,body:raw.length ? JSON.parse(raw) : null})
+    if (req.url.endsWith('/deployments')) return res.end(JSON.stringify({id:'job',state:'deployed'}))
+    if (req.method==='POST') sha256=createHash('sha256').update(raw).digest('hex')
+    res.end(JSON.stringify({id:buildId,state:'ready',sha256:tamper?'wrong':sha256,digest:image}))
+  })
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
+  t.after(()=>server.close())
+  env.GOVERUN_SERVER='http://127.0.0.1:'+server.address().port
+  env.GOVERUN_TOKEN='test-only'
+  await run('link','--server',env.GOVERUN_SERVER,'--app','portal')
+  assert.match((await run('deploy')).stdout,/job deployed/)
+  assert.equal(requests.length,3)
+  const {requestId}=requests[2].body
+  assert.equal(requests[0].url,'/api/v1/apps/portal/deployments/builds/'+requestId)
+  assert.equal(requests[0].body.commit,git('rev-parse','HEAD'))
+  assert.equal((await run('source-hash',cwd)).stdout.trim(),sha256)
+  assert.deepEqual(requests[0].body.files.map(f=>f[0]),['.gitignore','Dockerfile','data'])
+  assert.deepEqual(requests[0].body.files[2],['data',false,'AAH/'])
+  assert.equal(requests[1].url,'/api/v1/apps/portal/deployments/builds/'+buildId)
+  assert.deepEqual(requests[2].body,{requestId,buildId,digest:image})
+  assert.equal(existsSync(join(root,'docker-called')),false)
+  tamper=true
+  await assert.rejects(run('deploy'),/Build context mismatch/)
+  git('add','-f','.env')
+  commit()
+  await assert.rejects(run('deploy'),/sensitive tracked path/)
+  git('rm','-q','.env')
+  writeFileSync(join(cwd,'secret.txt'),'-----BEGIN PRIVATE KEY-----')
+  commit()
+  await assert.rejects(run('deploy'),/private key/)
+  assert.equal(requests.length,4)
 })

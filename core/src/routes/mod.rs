@@ -1,5 +1,6 @@
 pub(crate) mod accounts;
 pub mod auth;
+pub(crate) mod builds;
 pub(crate) mod console;
 mod crons;
 pub(crate) mod crud;
@@ -63,16 +64,16 @@ pub async fn health(
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Json<JsonValue> {
     if params.get("full").is_some() {
-        let db_reachable = db_ping(rt.pool()).await;
+        let db = db_status(rt.pool()).await;
         let workers = wm(&rt).all_statuses().await;
         let (stalled_secs, restarts, free_slots) = rt.scheduler_health();
         let (workers_live, workers_cap) = rt.worker_pool_usage().await;
         return Json(json!({
-            "status": if db_reachable && stalled_secs.is_none() { "ok" } else { "degraded" },
+            "status": if db.ready && stalled_secs.is_none() { "ok" } else { "degraded" },
             "memory": read_cgroup_memory(),
             "cpu": read_cgroup_cpu(),
             "disk": read_disk_usage(rt.data_dir()),
-            "database": { "reachable": db_reachable },
+            "database": { "reachable": db.reachable },
             // A wedged scheduler leaves the API perfectly healthy while every
             // job, cron and workflow silently stops. Nothing else reports it.
             "scheduler": { "stalled_secs": stalled_secs, "restarts": restarts, "free_slots": free_slots },
@@ -99,15 +100,15 @@ pub async fn health(
 pub async fn ready(
     axum::extract::State(rt): axum::extract::State<SharedRuntime>,
 ) -> (axum::http::StatusCode, Json<JsonValue>) {
-    let db_reachable = db_ping(rt.pool()).await;
-    let code = if db_reachable {
+    let db = db_status(rt.pool()).await;
+    let code = if db.ready {
         axum::http::StatusCode::OK
     } else {
         axum::http::StatusCode::SERVICE_UNAVAILABLE
     };
     (code, Json(json!({
-        "ready": db_reachable,
-        "database": { "reachable": db_reachable },
+        "ready": db.ready,
+        "database": { "reachable": db.reachable },
     })))
 }
 
@@ -172,13 +173,36 @@ fn read_disk_usage(path: &std::path::Path) -> JsonValue {
     }
 }
 
-async fn db_ping(pool: &PgPool) -> bool {
-    tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        sqlx::query("SELECT 1").execute(pool),
-    )
-    .await
-    .is_ok_and(|r| r.is_ok())
+struct DbStatus {
+    reachable: bool,
+    ready: bool,
+}
+
+async fn db_status(pool: &PgPool) -> DbStatus {
+    // A new primary can answer SELECT 1 before this Core has re-established
+    // the dedicated session required by pooled.request_open. Check the same
+    // identity as PostgreSQL, including on the non-leader replica.
+    let probe = async {
+        if !crate::replica::enabled() {
+            return sqlx::query_scalar("SELECT true").fetch_one(pool).await;
+        }
+        let owner = crate::replica::owner();
+        let live: bool = sqlx::query_scalar(
+            "SELECT NOT pg_is_in_recovery() AND EXISTS (
+                SELECT FROM pg_stat_activity WHERE application_name = $1
+                AND usename = current_user AND datname = current_database()
+            )",
+        )
+        .bind(owner.map(|id| format!("goverun-{id}")))
+        .fetch_one(pool)
+        .await?;
+        Ok(live && owner == crate::replica::owner())
+    };
+    let result = tokio::time::timeout(std::time::Duration::from_secs(2), probe).await;
+    DbStatus {
+        reachable: matches!(result, Ok(Ok(_))),
+        ready: matches!(result, Ok(Ok(true))),
+    }
 }
 
 pub async fn get_status(

@@ -94,8 +94,8 @@ cp tests/web/package*.json "$state/"
 npm ci --prefix "$state" --ignore-scripts --no-audit --no-fund
 export NODE_PATH="$state/node_modules"
 "$state/node_modules/.bin/playwright-core" install chromium
-pinned ghcr.io/rootcx/postgresql sha256:4b23550ec657c2b6171d29b09eb49ae4ae1fc3ad83b0742f7c8d216b27b6e1f7 goverun-pg:16.13
-images=(goverun-pg:16.13)
+pinned ghcr.io/rootcx/postgresql sha256:0b6588e34adb8ba0b34b87cb9799e0b1c6d56fec6397a8b0fb1a3874dd523c4d goverun-pg:16.14
+images=(goverun-pg:16.14)
 build(){
   docker build --provenance=false -t "$1-$name" "${@:3}" "$2"
   images+=("$1")

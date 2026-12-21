@@ -1,3 +1,7 @@
+# Exact hosts still route to Core. Only the tenant operator supplies this value.
+webIngress: {}
+# Derived from the operator-owned tenant release.
+podIdentity: fixed
 appId: ""
 # The operator sets a fresh release identity even for a schema-only change.
 rolloutId: ""
@@ -16,3 +20,7 @@ resources:
   connector: {requests: {cpu: 15m, memory: 24Mi}, limits: {cpu: "1", memory: 128Mi}}
 # Disable the SQL listener and client configuration for HTTP-only apps.
 sqlAccess: true
+# Optional tenant registry pull Secret, used only by the kubelet.
+pullSecret: ""
+# Derived from tenant policy by the operator.
+runtimeClassName: ""

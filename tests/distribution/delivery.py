@@ -8,7 +8,6 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import signal
 import tempfile
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID, uuid4
@@ -95,31 +94,27 @@ def main(config, cluster, package):
             if r.returncode and not r.stdout.endswith("denied\n"):
                 raise RuntimeError(r.stderr)
             return r.stdout.strip().split()
-        def sync():
-            subprocess.run(["goverun","operator",*flags,"sync",package,"--token-file",str(private)],check=True)
+        def sync(deployment, allowed):
+            result = subprocess.run(["goverun","operator",*flags,"sync",package,"--deployment",deployment,
+                                     "--token-file",str(private)])
+            assert (result.returncode == 0) == allowed
         args=["deploy","--image",image]
         employee(*args,user=other["accessToken"],error=403)
         employee(*args,app="tasks",error=403)
         wrong,_=employee("deploy","--image","sha256:"+"0"*64)
-        sync()
+        sync(wrong, False)
         assert employee("status",wrong)[1]=="denied"
         revoked,_=employee(*args)
         tenant.api("/api/v1/roles/"+role,{"permissions":[]},admin,method="PATCH")
-        sync()
+        sync(revoked, False)
         tenant.api("/api/v1/roles/"+role,{"permissions":["admin:workloads.deploy:portal","app:portal:invoke"]},admin,method="PATCH")
         assert employee("status",revoked)[1]=="denied"
         args+=["--request-id",str(uuid4())]
         request,state=employee(*args)
         assert state=="pending" and employee(*args)==[request,state]
         employee("deploy","--image",image,error=409)
-        with subprocess.Popen(["goverun","operator",*flags,"sync",package,"--watch","--token-file",str(private)],
-                              start_new_session=True) as watcher:
-            try:
-                status=employee("status",request,"--wait")
-                assert status[-1]=="deployed",status
-            finally:
-                if watcher.poll() is None:
-                    os.killpg(watcher.pid,signal.SIGTERM)
+        sync(request, True)
+        sync(request, False)
         assert employee("status",request)[1]=="deployed"
         assert employee(*args)==[request,"deployed"]
         assert tenant.sql(f"""SELECT count(*) FROM rootcx_system.oci_deployments d JOIN pooled.http_audit a ON a.trace=d.id

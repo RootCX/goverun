@@ -1,8 +1,8 @@
-# Deploy Goverun on Kubernetes
+# Deploy Goverun on Kubernetes and OpenShift
 
 Run one tenant per namespace. Each app has its own Kubernetes Deployment. Users share the app’s pods and connection pools. Add replicas for availability as needed.
 
-[Install a tenant](#install-a-tenant) · [Deploy an app](#deploy-an-app) · [Helm charts](#helm-charts) · [Operations](#operations) · [Test on kind](#test-on-kind)
+[Install a tenant](#install-a-tenant) · [OpenShift](#openshift) · [Separate build cluster](#separate-build-cluster) · [Deploy an app](#deploy-an-app) · [Helm values](./chart/values.yaml) · [Operations](#operations) · [Test on kind](#test-on-kind)
 
 ```mermaid
 flowchart LR
@@ -25,13 +25,40 @@ Both profiles use PgBouncer, pg_cron and pgmq.
 
 ## Install a tenant
 
-The platform team runs these commands once per tenant. The CLI creates the namespace and credentials, then installs the [official Helm chart](#helm-charts).
+Install one Helm release per namespace. The `goverun` chart runs Core and PostgreSQL and configures HTTPS routing and network policies. The same chart can run the build controller and create a dedicated build namespace. The operator manages app releases separately, so a team can deploy an app without upgrading the server.
 
-Use a cluster with an ingress controller, a network plugin that [enforces NetworkPolicies](https://kubernetes.io/docs/concepts/services-networking/network-policies/), and a default storage class for ReadWriteOnce volumes. The base profile uses one Core pod and one PostgreSQL instance. For [replicated PostgreSQL](#replicate-core-and-postgresql), choose that profile before the first step.
+You’ll need Helm, kubectl, Node.js 22+, Python 3.11+, OpenSSL and an ingress controller. Your cluster needs a default storage class for ReadWriteOnce volumes and a network plugin that [enforces NetworkPolicies](https://kubernetes.io/docs/concepts/services-networking/network-policies/).
+
+### Choose an isolation profile
+
+Choose once per tenant. Both profiles use the same CLI, identity checks, PostgreSQL policies and audit trail. Each replica serves multiple users.
+
+| `isolation.profile` | Source builds | App and agent pods |
+| --- | --- | --- |
+| `standard` (default) | Dedicated sandbox per build | Restricted containers on the cluster runtime |
+| `hardened` | Dedicated sandbox per build | A sandbox per pod, shared by the app and its connector |
+
+Use `hardened` when employees can run untrusted code. Set `isolation.runtimeClassName` to an installed sandbox [RuntimeClass](https://kubernetes.io/docs/concepts/containers/runtime-class/). Override `builds.runtimeClassName` if BuildKit needs a different runtime. The platform team must qualify the actual runtime on every eligible node. A class name alone proves nothing about its isolation.
+
+Source builds and hardened apps require Kubernetes 1.30+ with [admission policies](https://kubernetes.io/docs/reference/access-authn-authz/validating-admission-policy/). The installer needs cluster permissions to create policies and bindings. The chart denies pods with a missing or different runtime in the build namespace and, in hardened mode, on Goverun app pods. Keep Kubernetes write access restricted to the platform team. Test admission and network isolation before granting deployment access.
+
+Changing profiles does not replace existing pods. Drain traffic and redeploy affected apps, then check `kubectl get pods -n "$ns" -l component=application -o custom-columns=NAME:.metadata.name,RUNTIME:.spec.runtimeClassName` before reopening access.
+
+### Supported configurations
+
+| Tenant | Build location | Validated configuration |
+| --- | --- | --- |
+| Linux Kubernetes | Same cluster | K3s 1.34.13 with gVisor for builds and app pods |
+| Red Hat OpenShift | Same cluster | OpenShift 4.22.26 on x86-64, OpenShift sandboxed containers 1.14.1, Kata 4.2.0 and rootless BuildKit 0.35.2 |
+| Red Hat OpenShift | Separate Kubernetes cluster | OpenShift Local 4.22.1 with `restricted-v2` and the standard app profile. K3s 1.34.13 with gVisor for builds |
+
+All three use the base PostgreSQL profile and the same CLI. The single-cluster OpenShift test covered a source build, independent approval, publication to the integrated registry, HTTPS access, revocation, audit and redeployment. The Kubernetes and split tests also covered row isolation. The [replicated profile](#replicate-core-and-postgresql) was tested separately on Kubernetes and OpenShift. On OpenShift 4.22.26 we stopped a worker VM running a PostgreSQL primary, one Core and one app replica. Service resumed on the other two workers before the VM restarted. All workers shared one physical host. These tests do not establish multi-host availability or Red Hat certification.
+
+The default `components: all` runs the enabled services together. For a separate build cluster, install the same chart twice, once with `components: tenant` and once with `components: builder`. Use a dedicated namespace for each release. Keep its role and volume identity policy stable across upgrades.
 
 ### Prepare the namespace
 
-Install Node.js 22+, Helm, kubectl, Python 3.11+ and OpenSSL 3. Run the following in one Bash session. Set the kubeconfig and context explicitly. Replace `tenant-a` and the first app ID, `portal`, with your own names.
+Run these commands in one Bash session. Replace `onprem` with your Kubernetes context and `tenant-a` with a dedicated namespace. Choose [replication](#replicate-core-and-postgresql) or [OpenID Connect](#connect-your-identity-provider) before bootstrap if you need them.
 
 ```bash
 npm install -g goverun@0.3.0
@@ -41,49 +68,33 @@ ns=tenant-a
 pki="$HOME/.goverun/pki/$ns"
 tenant=(--kubeconfig "$conf" --context "$ctx" --namespace "$ns")
 k=(kubectl "${tenant[@]}")
-bootstrap=(goverun operator bootstrap "${tenant[@]}" --pki "$pki" --app portal)
+op=(goverun operator "${tenant[@]}")
+bootstrap=(goverun operator bootstrap "${tenant[@]}" --pki "$pki")
 
-"${bootstrap[@]}"
+"${bootstrap[@]}" --enroll
 ```
 
-Bootstrap enforces restricted Pod Security on the new namespace and creates database credentials and certificates. Back up `$pki` privately outside the cluster. Keep a separate directory per tenant. Repeat `--app` for additional apps.
-
-### Use native accounts
-
-For a fresh tenant, generate a one-time installation key. Only its SHA-256 digest goes to Kubernetes. If you already use [OpenID Connect](#connect-your-identity-provider), skip this step and configure your provider instead.
-
-```bash
-key=$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')
-printf %s "$key" | openssl dgst -sha256 -r | cut -d ' ' -f1 | tr -d '\n' |
-  "${k[@]}" create secret generic goverun-enrollment --from-file=sha256=/dev/stdin
-```
-
-Copy the original key into your password manager for the first sign-in. In a private terminal, use `printf '%s\n' "$key"` to view it. Keep the Kubernetes Secret for restarts.
+Bootstrap creates the namespace with restricted Pod Security, the database credentials and the certificates. It saves the one-time setup key in `$pki/installation-key`. Kubernetes receives only its SHA-256 digest. Keep the private directory outside the cluster and back it up securely. Use a separate directory for each tenant.
 
 ### Configure HTTPS
 
-Point both DNS names at your ingress controller. Supply the TLS Secrets in the tenant namespace, for example through your certificate manager.
+Point both DNS names at your ingress controller. Provision these TLS Secrets in the tenant namespace, for example through your certificate manager.
 
-| Host | TLS Secret | Route |
+| Host | TLS Secret | Purpose |
 | --- | --- | --- |
-| `core.example.com` | `core-tls` | CLI, sign-in and API on `core:9100` |
-| `*.apps.example.com` | `wildcard-apps` | Apps on `core:9101` |
+| `core.example.com` | `core-tls` | CLI, sign-in and API |
+| `*.apps.example.com` | `wildcard-apps` | Internal apps |
 
-This example uses Traefik with TLS enabled on its HTTPS entry point. Replace the hosts, ingress class, namespace and pod labels to match your controller. Preserve the request host, origin, streaming responses and WebSocket upgrades. Keep the Core origin stable because passkeys depend on it.
-
-Create the Core route once. The chart creates the wildcard app route.
-
-```bash
-"${k[@]}" create ingress goverun-core --class=traefik \
-  --rule="core.example.com/*=core:9100,tls=core-tls"
-```
-
-Save the following as `tenant.yaml`. Use the exact HTTPS origin without a trailing slash. Check [all chart values](./chart/values.yaml) for storage, networking and optional services.
+Save the following as `tenant.yaml`. Replace the domains, ingress class and controller labels. This example uses Traefik with TLS enabled on its HTTPS entry point. Keep the Core origin stable for passkeys. Preserve the request host, origin, streaming responses and WebSocket upgrades.
 
 ```yaml
 delivery: true
 nativeAuthSecret: goverun-enrollment
 nativeAuthOrigin: https://core.example.com
+coreIngress:
+  host: core.example.com
+  className: traefik
+  tlsSecret: core-tls
 ingressPeer:
   namespaceLabels: {kubernetes.io/metadata.name: ingress-system}
   podLabels: {app.kubernetes.io/name: traefik}
@@ -95,106 +106,273 @@ webIngress:
   podLabels: {app.kubernetes.io/name: traefik}
 ```
 
+### OpenShift
+
+Follow [namespace setup](#prepare-the-namespace) and [HTTPS configuration](#configure-https). Use these values in place of the Traefik example. Adjust the domain, controller labels and DNS destination for your installation.
+
+```yaml
+podIdentity: assigned
+global:
+  dns:
+    namespace: openshift-dns
+    podLabels: {dns.operator.openshift.io/daemonset-dns: default}
+    port: 5353
+delivery: true
+nativeAuthSecret: goverun-enrollment
+nativeAuthOrigin: https://core.example.com
+coreIngress:
+  host: core.example.com
+  className: openshift-default
+  tlsSecret: core-tls
+ingressPeer:
+  namespaceLabels: {kubernetes.io/metadata.name: openshift-ingress}
+  podLabels: {ingresscontroller.operator.openshift.io/deployment-ingresscontroller: default}
+webIngress:
+  domain: apps.example.com
+  perApp: true
+  className: openshift-default
+  tlsSecret: wildcard-apps
+  namespaceLabels: {kubernetes.io/metadata.name: openshift-ingress}
+  podLabels: {ingresscontroller.operator.openshift.io/deployment-ingresscontroller: default}
+```
+
+OpenShift assigns the UID and volume group to each pod. Images must run with an arbitrary non-root UID and a read-only root filesystem. Keep app files readable and use `/tmp` for temporary writes. The tenant workloads keep their existing security context constraints.
+
+`perApp` creates an exact Ingress host at deployment, such as `portal.apps.example.com`. This works with [wildcard routes disabled](https://docs.redhat.com/en/documentation/openshift_container_platform/4.22/html/networking_operators/configuring-ingress). DNS and the TLS certificate must still cover the app hosts. Every host targets Core. Switching routing modes requires redeploying existing apps.
+
+For multi-node clusters, use a dedicated [IngressController](https://docs.redhat.com/en/documentation/openshift_container_platform/4.22/html/networking_operators/configuring-ingress) with `NodePortService` if host-networked routers cannot reach Core across nodes. Select the tenant namespace, route both DNS names through that controller and use its class and pod labels in both ingress settings. For example, a controller named `goverun` uses `openshift-goverun` and the label value `goverun`. Check the actual names with `oc get ingressclass` and `oc -n openshift-ingress get pods --show-labels`.
+
+### Build on the same OpenShift cluster
+
+Use this profile when the platform team controls the cluster’s [Kata annotations](https://kata-containers.github.io/kata-containers/pod-annotations/#hypervisor-options). The chart reserves per-pod Kata configuration for **one Goverun build namespace per cluster**. Other namespaces can still use Kata with its defaults. If other teams need overrides or another tenant needs its own builder, use a [separate build cluster](#separate-build-cluster).
+
+Follow [Enable source builds](#enable-source-builds) and merge these settings into `tenant.yaml`.
+
+```yaml
+isolation:
+  profile: hardened
+  runtimeClassName: kata
+builds:
+  enabled: true
+  openShiftSandbox: true
+  kataFileCapabilities: true
+  requireSourceApproval: true
+```
+
+Each Job and each app replica gets its own Kata VM. The chart installs two cluster-wide admission policies when you enable `kataFileCapabilities`. Only the Goverun controller can submit Jobs in the build namespace. Only the Kubernetes Job controller can create their pods. Admission rejects other per-pod Kata overrides, writable build roots, disk-backed scratch volumes and ephemeral containers in build pods.
+
+BuildKit needs the file capabilities of `newuidmap` and `newgidmap`. Its dedicated SCC allows UID 1000, `SETUID`, `SETGID` and unconfined seccomp inside the VM. The [VirtioFS filter](https://virtio-fs.gitlab.io/virtiofsd/doc/virtiofsd/passthrough/xattrmap/index.html) selects the `security.capability` prefix. The chart also drops `SETFCAP` from the host daemon and keeps build writes in memory. App containers drop all capabilities and use a read-only root. The build runs **before** source approval. Publication requires an independent source hash and the exact image digest.
+
+Before installation, check existing Kata users and restrict write access to the build namespace, admission policies and bindings. Verify the runtime, effective daemon capabilities and memory limits on each eligible worker. A successful build alone cannot verify the host configuration. Test a representative build against the Job’s 2 GiB memory limit.
+
+Before changing the setting in either direction, pause submissions, finish builds and pending publications, then stop the controller. Wait for all Jobs and pods in `<tenant>-builds` to disappear. A policy change can block cleanup of pods created under the previous policy.
+
+```bash
+"${k[@]}" get kataconfig
+"${k[@]}" get runtimeclass kata -o custom-columns=NAME:.metadata.name,HANDLER:.handler
+"${k[@]}" rollout status deployment/goverun-builder --timeout=5m
+"${k[@]}" logs deployment/goverun-builder
+```
+
+At startup the controller runs a disposable build without registry access. It checks `RUN` as UID 1001 and verifies that the exported file retains UID and GID 1001. This checks one scheduled Job. Before rollout, repeat on every eligible worker, verify admission and network isolation, then use `goverun deploy` with a pinned base image. Check that publication requires approval and the app responds through Core. Keep the SCC and node security settings intact if a check fails.
+
+For the integrated registry, give the controller push rights in a dedicated project and grant the app service account pull rights. Use `image-registry.openshift-image-registry.svc:5000/<project>` as `repositoryPrefix`. Include the registry service CA and Core CA in `controllerCA`. Rotate the push credential before it expires. Add the registry to the existing `builds.controllerEgress` list by namespace and pod labels so the rule survives a pod IP change. Verify the labels and include the Service address if required by your network plugin.
+
+```yaml
+- namespace: openshift-image-registry
+  podLabels: {docker-registry: default}
+  port: 5000
+```
+
+### Enable source builds
+
+Add the following to `tenant.yaml` to let developers run `goverun deploy` with Git and a Dockerfile. The chart installs the controller and creates `<tenant>-builds`. You need permission to create that namespace. Keep it exclusive to Goverun. The tenant namespace keeps its restricted Pod Security settings.
+
+1. Provision a private registry project for this tenant. In the **tenant** namespace, create two `kubernetes.io/dockerconfigjson` Secrets. Give `build-push` write access to this project only and `build-pull` read access only. Bootstrap creates the controller identity, `goverun-build-worker`. Rerun bootstrap when upgrading an existing installation.
+2. Provide a sandbox RuntimeClass compatible with [rootless BuildKit](https://github.com/moby/buildkit/blob/master/docs/rootless.md#docker). Validate the runtime and admission policies on your cluster first. Use a VM-backed runtime where your policy requires hardware isolation. The disposable Job uses user namespaces, `SETUID`, `SETGID`, unconfined seccomp, unconfined AppArmor where configured, and `--oci-worker-no-process-sandbox`. Treat the **entire Job** as untrusted. Restrict who can create workloads in the build namespace and enforce the approved runtime there. Never enable `localImages` in production.
+3. Replace every example address below. Allow the controller to reach the Kubernetes API, Core over HTTPS, and your registry and its authentication service. Check the Service and endpoint addresses your network plugin actually filters. If routing Core through an internal ingress Service, set `ingressIP` to its ClusterIP and `ingressPort` to its pod target port. Otherwise allow Core’s external HTTPS endpoint in `controllerEgress`.
+
+```yaml
+isolation:
+  profile: hardened
+  runtimeClassName: isolated
+builds:
+  enabled: true
+  requireSourceApproval: true
+  repositoryPrefix: registry.example.com/team
+  pushSecret: build-push
+  pullSecret: build-pull
+  controllerEgress:
+    - {cidr: 10.96.0.1/32, port: 443}      # API Service
+    - {cidr: 192.0.2.11/32, port: 6443}    # API endpoint
+    - {cidr: 192.0.2.12/32, port: 443}     # registry
+    - {cidr: 192.0.2.13/32, port: 443}     # Core ingress
+  https:
+    - {host: mirror.example.com, ip: 192.0.2.10}
+```
+
+Jobs get no Kubernetes token, push credentials or Docker socket. Network policy allows only TCP 443 to the IPs in `https`. Each mirror has a static host entry. Use dedicated, read-only mirrors with no forwarding to arbitrary URLs. Point Dockerfiles and package managers at those mirrors and pin base images by digest. An IP rule cannot inspect HTTP content or distinguish hosts sharing an address. Keep the push registry and internal services off those IPs.
+
+For private CAs, configure `builds.caBundle` for the builder and `builds.controllerCA` for the controller. Configure registry trust on cluster nodes separately. Use public certificates only in Helm values. Allow uploads up to 16 MiB at the Core ingress.
+
+### Separate build cluster
+
+Use this layout when the tenant cluster cannot run a sandboxed BuildKit Job. The controller polls Core over HTTPS. It has no Kubernetes access to the tenant cluster. Reserve one controller and one private registry project per tenant.
+
+1. Add the following to `tenant.yaml`. Provision the read-only `build-pull` Secret here or use your cluster’s native image pull permissions. Omit `pullSecret` in the latter case.
+
+```yaml
+components: tenant
+builds:
+  enabled: true
+  requireSourceApproval: true
+  repositoryPrefix: registry.example.com/team
+  pullSecret: build-pull
+```
+
+2. [Install and verify](#install-and-verify) the tenant. Prepare a dedicated namespace on the build cluster. Transfer only the controller token through your secret manager or the pipe below. The operator needs access to both contexts during setup. Keep shell tracing off.
+
+```bash
+buildctx=build-cluster
+pool=tenant-a-builder
+bk=(kubectl --kubeconfig "$conf" --context "$buildctx" -n "$pool")
+"${bk[@]}" create namespace "$pool"
+"${bk[@]}" label namespace "$pool" pod-security.kubernetes.io/enforce=restricted
+"${k[@]}" get secret goverun-build-worker -o go-template='{{.data.token | base64decode}}' |
+  "${bk[@]}" create secret generic goverun-build-worker --from-file=token=/dev/stdin
+```
+
+3. Create the scoped `build-push` Secret in the controller namespace. Save the following as `builder.yaml`. Replace the addresses with the build cluster’s API endpoints, registry, Core and read-only mirrors. The controller must resolve Core and the registry over trusted HTTPS. Use the same repository prefix on both sides.
+
+```yaml
+components: builder
+coreIngress:
+  host: core.example.com
+builds:
+  enabled: true
+  repositoryPrefix: registry.example.com/team
+  pushSecret: build-push
+  runtimeClassName: isolated-builds
+  controllerEgress:
+    - {cidr: 10.96.0.1/32, port: 443}
+    - {cidr: 192.0.2.11/32, port: 6443}
+    - {cidr: 192.0.2.12/32, port: 443}
+    - {cidr: 192.0.2.13/32, port: 443}
+  https:
+    - {host: mirror.example.com, ip: 192.0.2.10}
+```
+
+4. Install the same chart on the build cluster. This release creates the controller, its restricted permissions and the isolated Job namespace. No application or database runs in this release.
+
+```bash
+helm upgrade --install goverun oci://ghcr.io/rootcx/charts/goverun \
+  --version "$(goverun --version)" --kubeconfig "$conf" --kube-context "$buildctx" \
+  --namespace "$pool" --values builder.yaml --wait --timeout 10m
+"${bk[@]}" rollout status deployment/goverun-builder
+```
+
+Continue with [app delivery](#deploy-an-app). For image approval, read the controller logs with `"${bk[@]}" logs deploy/goverun-builder`. Use the original tenant context for every `goverun operator` command.
+
 ### Install and verify
-
-```bash
-"${bootstrap[@]}" --install --values tenant.yaml
-"${k[@]}" get pods,ingress,pvc
-curl -fsS https://core.example.com/ready
-```
-
-Wait for the Core and PostgreSQL pods to be ready and both volumes to be bound. The endpoint should return `"ready":true`. For native accounts, run setup once. Enter the installation key at the hidden prompt and create a passkey in your browser.
-
-```bash
-export GOVERUN_SERVER=https://core.example.com
-goverun setup --server "$GOVERUN_SERVER"
-unset key
-goverun whoami
-goverun ps
-```
-
-An empty app list is expected. Register a backup passkey with `goverun passkey add` and [invite your team](../../cli/README.md#manage-employees). With OIDC, use `goverun login` in place of `goverun setup`.
-
-### Approve an image
-
-For a first deployment, use an HTTP app that listens on `0.0.0.0:8080`. For an app with PostgreSQL tables, follow [Review an ORM deployment](#review-an-orm-deployment) instead.
-
-Set `IMAGE` to a reference your cluster can pull, such as `registry.example.com/portal@sha256:` followed by the full 64-digit digest. Work in a private directory. The folder name `portal` must match the app ID from bootstrap.
-
-```bash
-mkdir -p portal
-printf '{"image":"%s"}\n' "${IMAGE:?Set IMAGE to the approved digest reference}" > portal/workload.json
-op=(goverun operator "${tenant[@]}")
-token=$(goverun login --server "$GOVERUN_SERVER")
-"${op[@]}" deploy ./portal --token-file "$token"
-goverun ps
-goverun login portal
-```
-
-Open the private link within 90 seconds, then run `goverun audit portal`. To [manage access](#grant-access) for an existing account, use `goverun access portal viewer paul@example.com` to grant access and `goverun access portal none paul@example.com` to revoke it.
-
-## Deploy an app
-
-Developers can request a rollout without Kubernetes credentials. This flow requires `delivery: true`. The platform operator approves the image in `portal/workload.json` and runs the following command in the [operator terminal](#approve-an-image).
-
-```bash
-"${op[@]}" sync ./portal --token-file "$token" --watch
-```
-
-The operator checks for matching requests every 10 seconds. Renew the operator session before it expires. To process a pending request once, omit `--watch`.
-
-In a separate terminal, sign in as an administrator on the same server. [Assign a role](../../cli/README.md#manage-employees) that allows an existing employee to deploy only `portal`.
-
-```sh
-export GOVERUN_SERVER=https://core.example.com
-goverun login
-goverun roles create portal-deployers admin:workloads.deploy:portal
-goverun roles assign portal-deployers developer@example.com
-```
-
-The developer sets `IMAGE` to the approved reference and runs these commands from the HTTP app’s directory.
-
-```sh
-export GOVERUN_SERVER=https://core.example.com
-goverun login
-goverun deploy --server "$GOVERUN_SERVER" --app portal --image "$IMAGE" --wait
-```
-
-The CLI sends the digest and a request ID. Core queues the request for up to 15 minutes or until the developer’s session expires. The operator checks permissions and the approved digest before rollout. App access is a separate grant.
-
-To resume a status check, run `goverun status ID --server "$GOVERUN_SERVER" --app portal`. Use `--request-id UUID` to retry the same request. For CI, supply a short-lived access token through `GOVERUN_TOKEN` or `--token-file`.
-
-## Helm charts
-
-The CLI bundles all three charts and pins the Core and connector images by digest. Each release also ships [Helm archives](https://github.com/RootCX/goverun/releases) and [OCI charts](https://helm.sh/docs/topics/registries/) in GHCR.
-
-| Chart | Installed by | Purpose |
-| --- | --- | --- |
-| [`goverun`](./chart/values.yaml) | `bootstrap --install` | Core, network policies and the base PostgreSQL instance |
-| [`goverun-workload`](./workload/values.yaml) | `operator deploy` or `sync` | One approved app and its connector |
-| [`goverun-database`](./database/values.yaml) | `bootstrap --install --database-values` | 3 PostgreSQL instances managed by CloudNativePG |
-
-To inspect the charts before installing, download the versions that match your CLI.
-
-```sh
-for chart in goverun goverun-workload goverun-database; do
-  helm pull "oci://ghcr.io/rootcx/charts/$chart" --version "$(goverun --version)"
-done
-```
-
-If you manage releases directly with Helm, [prepare the namespace](#prepare-the-namespace), credentials and HTTPS routes first. For the base profile, replace the `bootstrap --install` command with the following.
 
 ```bash
 helm upgrade --install goverun oci://ghcr.io/rootcx/charts/goverun \
   --version "$(goverun --version)" --kubeconfig "$conf" --kube-context "$ctx" \
   --namespace "$ns" --values tenant.yaml --wait --timeout 10m
+
+"${k[@]}" get pods,ingress,pvc
+curl -fsS https://core.example.com/ready
 ```
 
-For upgrades, [back up the tenant first](#upgrade-and-rotate-credentials). Use the operator to install the workload chart. It verifies the rollout and registers the app with Core. A Helm release alone does not grant access.
+Look for `"ready":true`. With the base profile, both volumes should be bound. For native accounts, enter the installation key at the hidden prompt and register a passkey.
+
+```bash
+export GOVERUN_SERVER=https://core.example.com
+goverun setup --server "$GOVERUN_SERVER"
+goverun whoami
+goverun ps
+```
+
+An empty app list is expected. Keep the enrollment Secret for restarts. On upgrades from older clients, bootstrap may renew the Core ingress certificate once to replace legacy PKCS#12 encoding. Plan for a Core restart. Add a backup passkey with `goverun passkey add` and [invite your team](../../cli/README.md#manage-employees). With OIDC, replace `goverun setup` with `goverun login`.
+
+[Chart values](./chart/values.yaml) · [Replicated PostgreSQL](#replicate-core-and-postgresql) · [Upgrades](#upgrade-and-rotate-credentials)
+
+## Deploy an app
+
+If your platform team has already configured delivery, [deploy from your checkout](#deploy-from-your-checkout).
+
+With source builds enabled, a developer submits a commit. Goverun builds the image in a disposable Job. The platform operator approves the exact image before it runs. [Database changes](#review-an-orm-deployment) require a separate review.
+
+### Prepare delivery
+
+For an HTTP app called `portal`, have it listen on `0.0.0.0:8080`. From the operator terminal, provision its certificate once. Grant the developer permission to deploy this app. Opening the app requires [a separate grant](#grant-access).
+
+```bash
+"${bootstrap[@]}" --app portal
+goverun roles create portal-deployers admin:workloads.deploy:portal
+goverun roles assign portal-deployers developer@example.com
+```
+
+### Deploy from your checkout
+
+Install the matching CLI and Git. From the app directory, sign in and link the checkout once using the server and app ID from your platform team.
+
+```sh
+goverun login --server https://core.example.com
+goverun link --server https://core.example.com --app portal
+```
+
+Commit your changes, including the Dockerfile. Run this for each deployment.
+
+```sh
+goverun deploy
+```
+
+The CLI sends the committed files under this directory to Core, prints the build ID and waits for approval and rollout. You don’t need Docker, CI, registry access or Kubernetes credentials. Check the target with `goverun link`. Use `goverun deploy --local` for a local run or `goverun unlink` before switching targets.
+
+Review what’s in Git first. The CLI rejects dirty checkouts, symlinks, submodules, common credential paths and private key markers. It cannot detect every secret. The builder applies `.dockerignore` **after** upload. Each context can contain up to 4,096 regular files and 16 MiB encoded. The output image archive must be smaller than 1 GiB.
+
+Each tenant with source builds has one controller. It keeps up to three candidate images on temporary storage while they await approval. A controller restart discards unpublished candidates. Core admits up to 16 queued or running builds, one per app. It removes the temporary input when claimed or when an expired request is cleaned up. Queue data can be lost on database restart or failover. Build requests expire after 15 minutes or at session expiry, whichever comes first. If a Job fails, share its build ID with the operator. Run `goverun deploy` again for a new build.
+
+### Approve the image
+
+Match the developer’s build ID to the controller’s `staged` line. The image stays on the controller until a separate administrator approves that deployment ID and digest. An ORM deployment also requires a third person to review the plan.
+
+The example enables `builds.requireSourceApproval`. Obtain a clean checkout of the reviewed commit from a trusted repository. Set `TRUSTED_APP_DIR` to the app directory in **that checkout**. The operator CLI hashes the same committed files, paths and executable bits as `goverun deploy`. Core compares that hash with the upload. A commit ID or hash supplied by the developer alone cannot prove origin. Without this option, independent source verification is optional. Pin dependencies separately. The source hash only covers the uploaded files and commit.
+
+```bash
+"${k[@]}" logs deploy/goverun-builder
+```
+
+Use the approved reference, including its `@sha256:…` digest. From a private directory outside the developer’s checkout, run the following using the variables from [Install a tenant](#install-a-tenant).
+
+```bash
+read -r -p "Deployment ID > " ID
+read -r -p "Approved image reference > " IMAGE
+SOURCE=$(goverun source-hash "${TRUSTED_APP_DIR:?Set the trusted app directory}")
+mkdir -p portal
+printf '{"image":"%s"}\n' "${IMAGE:?Expected an approved image reference}" > portal/workload.json
+token=$(goverun login --server "$GOVERUN_SERVER")
+"${op[@]}" sync ./portal --deployment "$ID" --source-sha256 "$SOURCE" --token-file "$token"
+```
+
+Each approval applies to one deployment, even if another request uses the same digest. Core checks live permissions before registry upload, on registry confirmation and in the transaction that opens the route. A revoked request cannot activate a new revision. If upload has already started, the registry may retain the image. Configure retention on your private registry. The developer sees `deployed` after the rollout and final authorization succeed.
+
+### Automate deployments
+
+Source builds reject externally supplied images by default. To use your own trusted pipeline, leave builds disabled or explicitly set `builds.allowExternalImages: true`. This allows deployments without Goverun build provenance. The operator must still approve an exact deployment ID and digest. Disable `builds.requireSourceApproval` for this mode and omit `--source-sha256` for external images.
+
+To deploy from a checkout using CI, publish each image under the full Git commit SHA and use immutable tags. Add `--repository registry.example.com/team/portal` to `goverun link`. The CLI needs Docker Buildx and registry read access for this option. A pipeline that already knows the digest can submit it directly.
+
+```sh
+goverun deploy --server https://core.example.com --app portal --image "$IMAGE" --wait
+```
+
+Supply a short-lived access token through `GOVERUN_TOKEN` or `--token-file`. Pending deployments expire after 15 minutes or at session expiry, whichever comes first. Use `goverun status ID --server https://core.example.com --app portal` to resume a status check and `--request-id UUID` to retry the same request.
 
 ## Connect your identity provider
 
-For a fresh tenant, register `https://core.example.com/api/v1/auth/oidc/callback` with your OIDC provider. Save these settings in a private file outside your repository.
+Omit `--enroll` during bootstrap. For a fresh tenant, register `https://core.example.com/api/v1/auth/oidc/callback` with your OIDC provider. Save these settings in a private file outside your repository.
 
 ```dotenv
 ROOTCX_OIDC_ISSUER=https://id.example.com
@@ -221,12 +399,7 @@ Continue with [Configure HTTPS](#configure-https). Sign in as the designated adm
 
 Use the same Goverun release for the CLI, operator and Core. The tenant must have delivery enabled, a certificate for `claims` and a separate operator identity. Start with a new app ID. Run your migrations on a development database, then [inspect the schema and set column access](../../cli/README.md#use-your-own-app).
 
-**Developer.** With `admin:workloads.deploy:claims`, submit your image and selected tables. Set `GOVERUN_DEV_DATABASE_URL` in your local shell or CI secret store. Use the same image digest throughout.
-
-```sh
-goverun deploy ./claims --server https://core.example.com --app claims \
-  --image "registry.example.com/claims@sha256:$DIGEST"
-```
+**Developer.** With `admin:workloads.deploy:claims`, run `goverun deploy` from the [linked checkout](#deploy-from-your-checkout). For schema inspection without Docker, install `psql` and supply `GOVERUN_DEV_DATABASE_URL` for the migrated development database, or reuse its saved connection. Keep credentials outside Git. The CLI submits the inspected schema and access policy with the resulting image digest. Core generates its own database changes.
 
 **Reviewer.** Sign in separately with `admin:workloads.approve:claims`. Check the old and proposed scopes, columns, references, import digest and image digest. Confirm which records are shared with the business owner. A catalog and a table of confidential orders can have the same SQL types. Goverun cannot infer which one should be private. Reject unclassified data or a policy you cannot justify. Use the deployment ID printed by the developer’s command. Copy the full plan hash from your review. Use `reject` instead of `approve` to decline.
 
@@ -235,16 +408,17 @@ goverun review "$ID" --server https://core.example.com --app claims
 goverun approve "$ID" --plan "$PLAN" --server https://core.example.com --app claims
 ```
 
-**Platform operator.** Bootstrap the tenant with `--app claims`. Keep the approved image in a private operator directory. Use the `tenant` flags from [Install a tenant](#install-a-tenant). The operator uses its own administrator identity and cluster credentials.
+**Platform operator.** Bootstrap the tenant with `--app claims`. Keep the approved image in a private operator directory. Use the `tenant` flags from [Install a tenant](#install-a-tenant). The operator uses their own administrator identity and cluster credentials. Use the reviewed deployment ID, digest without the `sha256:` prefix and [trusted app directory](#approve-the-image).
 
 ```bash
 mkdir -p claims
-printf '{"image":"registry.example.com/claims@sha256:%s"}\n' "$DIGEST" > claims/workload.json
+printf '{"image":"registry.example.com/team/claims@sha256:%s"}\n' "$DIGEST" > claims/workload.json
 token=$(goverun login --server https://core.example.com)
-goverun operator "${tenant[@]}" sync ./claims --token-file "$token" --watch
+goverun operator "${tenant[@]}" sync ./claims --deployment "$ID" \
+  --source-sha256 "$(goverun source-hash "$TRUSTED_APP_DIR")" --token-file "$token"
 ```
 
-Core checks the digest, parent revision and current permissions. Approval expires at the earliest of 15 minutes after submission and the participating access tokens’ expiration times. Signing out invalidates refresh sessions. To stop a pending deployment, revoke the relevant deployment permission or disable the account. Core generates the supported schema changes in one transaction. The operator rotates the SQL password and checks the rollout, ready pods and service endpoints before enabling the revision. A failed rollout leaves access closed. Check the deployment status and the applied revision before submitting a fresh plan. Never replay a developer’s SQL on the tenant database.
+Core checks the digest, parent revision and current permissions. Approval expires at the earliest of 15 minutes after submission and the participating access tokens’ expiration times. Revoking a bound session prevents activation. To stop a pending deployment, revoke the relevant deployment permission or disable the account. Core generates the supported schema changes in one transaction. The operator rotates the SQL password and checks the rollout, ready pods and service endpoints before enabling the revision. A failed rollout leaves access closed. Check the deployment status and the applied revision before submitting a fresh plan. Never replay a developer’s SQL on the tenant database.
 
 Users need `app:claims:invoke` and row permissions such as `app:claims:expenses.read.own`. Deployment alone grants no row access. Keep `workload.json` image-only for imported apps. The separate manifest path supports custom callbacks and direct service policies. For a local developer sandbox, Compose skips independent review. Keep `GOVERUN_LOCAL_IMPORT` off in shared environments.
 
@@ -412,27 +586,38 @@ Core administers a dedicated database. Restrict changes to pods, images, Secrets
 
 ### Replicate Core and PostgreSQL
 
-Use 3 worker nodes and [CloudNativePG](https://cloudnative-pg.io/docs/1.29/installation_upgrade/). Choose this profile before the initial bootstrap. Create `database.yaml` first. Add `--database-values database.yaml` to the `bootstrap` array before running either bootstrap command. The installer deploys `goverun-db` first, waits for PostgreSQL, then enables two Core replicas. Store business files in PostgreSQL.
-
-Use a PostgreSQL 16 image with pg_cron, pgmq and pgaudit. Replace the example addresses with the exact Kubernetes API Service and endpoint IPs as `/32` or `/128` networks. See [database values](./database/values.yaml).
+Use three worker nodes in separate failure domains and install [CloudNativePG](https://cloudnative-pg.io/docs/1.29/installation_upgrade/) on the cluster. For OpenShift, use an operator deployment compatible with the namespace UID range. Our test ran two CloudNativePG 1.29.3 controllers on separate workers under `restricted-v2`. We removed the fixed UID and GID from the upstream controller manifest so OpenShift could assign the UID. Choose this profile for a new tenant. Run `"${bootstrap[@]}" --enroll --replicated` for native accounts or `"${bootstrap[@]}" --replicated` for OIDC, then append these settings to [tenant.yaml](#configure-https). Use the same [Helm command](#install-and-verify) as the base profile.
 
 ```yaml
-image: registry.example.org/postgresql:16.13@sha256:<postgres-digest>
-storage: 50Gi
-storageClass: persistent
-apiCidrs: ["192.0.2.1/32", "192.0.2.2/32"]
+cloudNativePG: true
+replicatedCore: true
+database:
+  enabled: true
+  storage: 50Gi
+  apiCidrs: ["192.0.2.1/32", "192.0.2.2/32"]
 ```
 
-Writes wait for at least one synchronous replica.
+Replace the example addresses with the exact Kubernetes API Service and endpoint IPs as `/32` or `/128` networks. The chart includes the [CloudNativePG cluster](./chart/charts/goverun-database/values.yaml) and uses a pinned PostgreSQL 16 image with pg_cron, pgmq and pgaudit. Writes require one synchronous replica. Store business files in PostgreSQL.
+
+```bash
+"${k[@]}" wait --for=condition=Ready cluster.postgresql.cnpg.io/pg --timeout=10m
+"${k[@]}" get pods,clusters.postgresql.cnpg.io
+```
+
+Expect two Core pods and three ready PostgreSQL instances. Each Core checks its own session on the primary before reporting ready. Only one Core leases queued jobs. If both standbys are unavailable, commits wait for a synchronous standby to return. Application deployments default to one replica. For a stateless app, include `--replicas 2` on every operator sync and budget for both connection pools. Developers still use `goverun deploy`.
+
+If the primary fails, reads and writes can be interrupted while CloudNativePG promotes a replica. Verify the result of an unconfirmed write before retrying. Test with your own ingress, storage and worker failure domains. The build controller is separate from application availability. Restarting it discards unpublished images held in temporary storage.
+
+On an existing tenant with a separately managed database, keep `database.enabled` off. Never change database ownership or switch profiles during an upgrade.
 
 <details>
 <summary>Grant access to PostgreSQL tables</summary>
 
-Run `goverun create tasks`, build and push its Dockerfile, and save the image digest and allowed columns in `tasks/workload.json` next to the generated `manifest.json`. Include `--app tasks` in bootstrap to provision its certificates.
+For a manifest-based app, follow [Deploy an app](#deploy-an-app). Keep a reviewed copy of `manifest.json` in the operator directory and save the approved image reference and allowed columns in `tasks/workload.json`. Include `--app tasks` in bootstrap to provision its certificates.
 
 ```json
 {
-  "image": "registry.example.org/goverun/tasks@sha256:<digest>",
+  "image": "registry.example.com/team/tasks@sha256:<digest>",
   "collections": [{
     "entity": "tasks",
     "select": ["id", "owner_id", "title", "done"],
@@ -445,12 +630,12 @@ Run `goverun create tasks`, build and push its Dockerfile, and save the image di
 Each table needs a direct owner field. Omitting `insert`, `update` or `delete` disables that operation. Keep sensitive columns out of the projection. For a business action, declare it in the manifest and register a callback in `workload.json`. A delegated native callback can target one field on one record.
 
 ```bash
-"${op[@]}" deploy ./tasks --token-file "$token"
+"${op[@]}" sync ./tasks --deployment "$ID" --source-sha256 "$SOURCE" --token-file "$token"
 ```
 
 Assign users the `app:tasks:invoke` permission and the appropriate `app:tasks:tasks.read.own`, `app:tasks:tasks.create.own` and `app:tasks:tasks.update.own` permissions. Installing an app grants no automatic data administration rights.
 
-Run `deploy` again to reconcile a deployment. An interruption can leave the route closed. Check for a running operation before clearing a stale `rootcx-onprem-operation` ConfigMap. It serializes deployments and backups. To close access and remove the workload while retaining its data, run `"${op[@]}" revoke tasks`.
+Use `sync` for each new request. An interruption can leave the route closed. Check for a running operation before clearing a stale `rootcx-onprem-operation` ConfigMap. It serializes deployments and backups. To close access and remove the workload while retaining its data, run `"${op[@]}" revoke tasks`.
 
 ### Bind an ORM transaction
 
@@ -470,7 +655,7 @@ A ticket allows one committed binding. PostgreSQL checks the request at bind tim
 <details>
 <summary>Delegate access to files, tools, agents and workflows</summary>
 
-Add `--direct` to bootstrap to issue the dedicated certificates and enable the direct API on install. Keep this option on subsequent upgrades and renewals.
+For a manifest-based app with operator-approved grants, add `--direct` to bootstrap to issue the dedicated certificates and set `directApi: true` in `tenant.yaml`. Keep this option on subsequent upgrades and renewals.
 
 Keep policy files under operator control, outside app packages. For example, grant `expenses` access to its description and the caller’s file only on `POST /api/v1/native/pooled/expenses/services`.
 
@@ -485,7 +670,7 @@ Keep policy files under operator control, outside app packages. For example, gra
 ```
 
 ```bash
-"${op[@]}" deploy ./expenses \
+"${op[@]}" sync ./expenses --deployment "$ID" --source-sha256 "$SOURCE" \
   --token-file "$token" --direct-policy /secure/expenses.json
 ```
 
@@ -519,7 +704,7 @@ Use `assistantConfigMap` with `agent.json` and `index.ts` to mount a trusted ada
 
 Start with one pod per app. Use `--replicas 2` for a stateless app that needs redundancy. Each replica has a separate connector and pool.
 
-- The base chart requests 1 GiB of RAM for PostgreSQL and caps it at 2 GiB. The replicated chart requests 2 GiB per database pod and caps each at 4 GiB. Any replica can become primary. Size for peak concurrent queries, connection pools, maintenance and the audit workload. Verify memory headroom under your own load before rollout.
+- The base profile requests 1 GiB of RAM for PostgreSQL and caps it at 2 GiB. The replicated profile requests 2 GiB per database pod and caps each at 4 GiB. Any replica can become primary. Size for peak concurrent queries, connection pools, maintenance and the audit workload. Verify memory headroom under your own load before rollout.
 - Two gateways at 50 connections, two Core pools at 20 and two election sessions reserve 142 of 180 PostgreSQL connections. That leaves 38 for the operator and internal work.
 - To tolerate a gateway outage, keep app pools within 50 total connections and 12 per app role. Two pods can use six each. PgBouncer queues additional work.
 - Each Core admits up to 256 native JSON calls and forwards 64 at once. A full queue or a wait over eight seconds returns HTTP 503 with `application ingress busy`. The web entry point uses a separate path.
@@ -550,7 +735,7 @@ In the **replicated profile**, backup takes an encrypted logical snapshot online
 
 Fence the source site and keep ingress closed. Use the original release packages, image digests and storage sizes. In `restore.yaml`, keep the same tenant settings, including `directApi` if you enabled it. Replace the DNS suffix and recreate any external Secrets.
 
-For the base profile, prepare a new namespace and a fresh CA directory. Repeat `--app` for every restored app. Include `--direct` if your apps use delegation.
+Prepare a new namespace and a fresh CA directory. For a replicated restore, include the [replication settings](#replicate-core-and-postgresql) in `restore.yaml`, set `recovery: true` inside `database` and add `--replicated` to bootstrap. Repeat `--app` for every restored app. Include `--direct` if your apps use delegation.
 
 ```bash
 destination=tenant-a-restore
@@ -562,7 +747,7 @@ goverun operator bootstrap --kubeconfig "$conf" --context "$ctx" --namespace "$d
 
 Leave `--wait` off this install. With `WaitForFirstConsumer`, the recovery pods bind the empty volumes. Waiting for the volumes before starting recovery can stall the install. Base recovery restores the database and Core secrets and starts Core. It also restores the JWT signing key. Existing bearer tokens may work until they expire. Keep ingress closed through the token lifetime or rotate the signing key before reopening access.
 
-For replicated recovery, pass `--database-values database.yaml` to bootstrap to generate fresh database and JWT credentials. Before installing the tenant chart, install `goverun-db` with `recovery: true` and wait for PostgreSQL. Set `cloudNativePG: true` and `replicatedCore: true` in `restore.yaml`. Set `MANIFEST_SHA256` from the trusted backup receipt.
+For replicated recovery, wait for the CloudNativePG cluster to be ready and check that cron jobs are disabled before restoring. Set `MANIFEST_SHA256` from the trusted backup receipt.
 
 ```bash
 args=()
@@ -581,7 +766,7 @@ Replicated recovery leaves Core in maintenance mode and disables cron jobs. Fenc
 ```bash
 restore_helm=(helm --kubeconfig "$conf" --kube-context "$ctx" -n "$destination")
 "${restore_helm[@]}" upgrade goverun ./goverun-${VERSION}.tgz --reuse-values --set maintenance=false --wait
-"${restore_helm[@]}" upgrade goverun-db ./goverun-database-${VERSION}.tgz --reuse-values --set recovery=false --wait
+"${restore_helm[@]}" upgrade goverun ./goverun-${VERSION}.tgz --reuse-values --set database.recovery=false --wait
 ```
 
 Verify a read and a write as a limited user before reopening traffic.

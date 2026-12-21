@@ -1,0 +1,148 @@
+{{- $b := .Values.builds -}}
+{{- $runtime := default .Values.isolation.runtimeClassName $b.runtimeClassName }}
+{{- if and $b.enabled (ne .Values.components "tenant") }}
+{{- if empty $runtime }}{{ fail "set isolation.runtimeClassName to an isolated build runtime" }}{{ end }}
+{{- $ns := printf "%s-builds" .Release.Namespace }}
+{{- if gt (len $ns) 63 }}{{ fail "use a tenant namespace up to 56 characters for builds" }}{{ end }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $ns }}
+  labels:
+    goverun.io/builds-for: {{ .Release.Namespace }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: isolated-builds, namespace: {{ $ns }}}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  {{- with $b.https }}
+  egress:
+    {{- range . }}
+    {{- if not (regexMatch "^([0-9]{1,3}\\.){3}[0-9]{1,3}$" .ip) }}{{ fail "supply one IPv4 address per build mirror" }}{{ end }}
+    - to: [{ipBlock: {cidr: {{ printf "%s/32" .ip | quote }} }}]
+      ports: [{port: 443, protocol: TCP}]
+    {{- end }}
+  {{- end }}
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: build-capacity, namespace: {{ $ns }}}
+spec:
+  hard:
+    pods: "2"
+    count/jobs.batch: "8"
+---
+{{- with $b.caBundle }}
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: build-ca, namespace: {{ $ns }}}
+data:
+  ca.crt: |
+    {{- . | nindent 4 }}
+---
+{{- end }}
+# This template is selected by the operator. Uploaded source cannot set pod fields.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: goverun-builds}
+data:
+  {{- with $b.controllerCA }}
+  ca.crt: |
+    {{- . | nindent 4 }}
+  {{- end }}
+  prefix: {{ $b.repositoryPrefix | quote }}
+  namespace: {{ $ns }}
+  job: |
+    apiVersion: batch/v1
+    kind: Job
+    metadata:
+      namespace: {{ $ns }}
+      generateName: goverun-build-
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 600
+      ttlSecondsAfterFinished: 60
+      template:
+        metadata:
+          labels: {component: goverun-build}
+          {{- if $b.openShiftSandbox }}
+          annotations:
+            openshift.io/required-scc: goverun-{{ $ns }}
+            {{- if $b.kataFileCapabilities }}
+            io.katacontainers.config.hypervisor.virtio_fs_extra_args: '{{ include "rx.kataBuildArgs" . }}'
+            {{- end }}
+          {{- end }}
+        spec:
+          {{- if $b.openShiftSandbox }}
+          serviceAccountName: goverun-build
+          {{- end }}
+          restartPolicy: Never
+          terminationGracePeriodSeconds: 3
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          {{- with $runtime }}
+          runtimeClassName: {{ . | quote }}
+          {{- end }}
+          {{- with $b.https }}
+          hostAliases:
+            {{- range . }}
+            - ip: {{ .ip | quote }}
+              hostnames: [{{ required "set the build mirror host" .host | quote }}]
+            {{- end }}
+          {{- end }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+          containers:
+            - name: builder
+              image: {{ include "rx.image" (list . $b.image) }}
+              command: [sh, -ec, "while [ ! -e /tmp/finished ]; do sleep 1; done"]
+              securityContext:
+                {{- if $b.kataFileCapabilities }}
+                readOnlyRootFilesystem: true
+                {{- end }}
+                capabilities: {drop: ["ALL"], add: ["SETUID", "SETGID"]}
+                seccompProfile: {type: Unconfined}
+                {{- if not $b.openShiftSandbox }}
+                appArmorProfile: {type: Unconfined}
+                {{- end }}
+              resources:
+                requests: {cpu: 100m, memory: 256Mi, ephemeral-storage: 1Gi}
+                limits: {cpu: "2", memory: 2Gi, ephemeral-storage: 8Gi}
+              env:
+                {{- if $b.kataFileCapabilities }}
+                - {name: TMPDIR, value: /tmp}
+                {{- end }}
+                - name: BUILDKITD_FLAGS
+                  value: --oci-worker-no-process-sandbox
+                {{- if $b.caBundle }}
+                - {name: SSL_CERT_FILE, value: /ca/ca.crt}
+                {{- end }}
+              volumeMounts:
+                {{- if $b.kataFileCapabilities }}
+                - {name: temporary, mountPath: /tmp}
+                - {name: runtime, mountPath: /run/user/1000}
+                {{- end }}
+                - {name: scratch, mountPath: /home/user/.local/share/buildkit}
+                {{- if $b.caBundle }}
+                - {name: ca, mountPath: /ca, readOnly: true}
+                {{- end }}
+          volumes:
+            {{- if $b.openShiftSandbox }}
+            {{- if $b.kataFileCapabilities }}
+            - {name: temporary, emptyDir: {medium: Memory, sizeLimit: 512Mi}}
+            - {name: runtime, emptyDir: {medium: Memory, sizeLimit: 16Mi}}
+            {{- end }}
+            # Keep layer ownership and permissions inside Kata, off the shared filesystem.
+            - {name: scratch, emptyDir: {medium: Memory, sizeLimit: 1Gi}}
+            {{- else }}
+            - {name: scratch, emptyDir: {sizeLimit: 6Gi}}
+            {{- end }}
+            {{- if $b.caBundle }}
+            - {name: ca, configMap: {name: build-ca}}
+            {{- end }}
+{{- end }}

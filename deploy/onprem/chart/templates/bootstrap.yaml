@@ -1,3 +1,20 @@
+{{- $b := .Values.builds -}}
+{{- $iso := .Values.isolation -}}
+{{- $mode := .Values.components -}}
+{{- if not (has $mode (list "all" "tenant" "builder")) }}{{ fail "components must be all, tenant or builder" }}{{ end }}
+{{- if and (ne $mode "all") (not $b.enabled) }}{{ fail "split installations require builds.enabled" }}{{ end }}
+{{- if and (eq $mode "builder") (or .Values.database.enabled .Values.delivery .Values.cloudNativePG .Values.replicatedCore (ne $iso.profile "standard")) }}{{ fail "configure tenant services and application isolation only on the tenant cluster" }}{{ end }}
+{{- if and (eq $mode "builder") (or $b.requireSourceApproval $b.allowExternalImages) }}{{ fail "configure source approval and external image policies on the tenant" }}{{ end }}
+{{- if not (kindIs "bool" $b.enabled) }}{{ fail "use a boolean for builds.enabled" }}{{ end }}
+{{- if $b.enabled }}
+{{- if and (ne .Values.components "builder") (not .Values.delivery) }}{{ fail "builds require delivery" }}{{ end }}
+{{- if not (and (kindIs "bool" $b.allowExternalImages) (kindIs "bool" .Values.localImages)) }}{{ fail "use boolean build options" }}{{ end }}
+{{- if not (regexMatch "^[a-z0-9][a-z0-9.-]*(:[0-9]+)?(/[a-z0-9][a-z0-9._-]*)+$" $b.repositoryPrefix) }}{{ fail "set builds.repositoryPrefix to registry.example.com/team" }}{{ end }}
+{{- end }}
+{{- if ne .Values.components "builder" }}
+{{- if and (.Values.database | default dict).enabled (not (and .Values.cloudNativePG .Values.replicatedCore)) }}
+{{- fail "database.enabled requires cloudNativePG and replicatedCore" }}
+{{- end }}
 {{- if not .Values.cloudNativePG }}
 apiVersion: v1
 kind: ConfigMap
@@ -5,4 +22,5 @@ metadata: {name: rootcx-pg-bootstrap}
 data:
   pg-entrypoint.sh: |
 {{ .Files.Get "files/pg-entrypoint.sh" | indent 4 }}
+{{- end }}
 {{- end }}

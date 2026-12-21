@@ -1,0 +1,32 @@
+{{- if ne .Values.components "builder" }}
+Goverun is installed in {{ .Release.Namespace }}.
+{{- if .Values.coreIngress }}
+
+Check readiness with curl -fsS {{ if .Values.nativeAuthSecret }}{{ .Values.nativeAuthOrigin }}{{ else }}https://{{ .Values.coreIngress.host }}{{ end }}/ready
+{{- if .Values.nativeAuthSecret }}
+For a new organization, run goverun setup --server {{ .Values.nativeAuthOrigin }}
+{{- else }}
+Sign in with goverun login --server https://{{ .Values.coreIngress.host }}
+{{- end }}
+{{- end }}
+
+Application isolation: {{ .Values.isolation.profile }}.
+{{- if eq .Values.isolation.profile "hardened" }}
+Verify the approved RuntimeClass {{ .Values.isolation.runtimeClassName }} on all existing pods. Redeploy existing apps to change their runtime.
+{{- end }}
+{{- end }}
+{{- if and .Values.builds.enabled (ne .Values.components "tenant") }}
+Source builds run in {{ .Release.Namespace }}-builds.
+{{- if .Values.builds.openShiftSandbox }}
+{{- if .Values.builds.kataFileCapabilities }}
+Only Jobs in {{ .Release.Namespace }}-builds may use the fixed Kata overrides on this cluster.
+Drain builds and pending publications before changing this setting.
+{{- end }}
+Check Kata build readiness before accepting deployments:
+kubectl -n {{ .Release.Namespace }} rollout status deployment/goverun-builder --timeout=5m
+If rootless BuildKit fails to start, check UID/GID mapping and file capabilities inside Kata.
+{{- end }}
+Follow staged builds with kubectl -n {{ .Release.Namespace }} logs deploy/goverun-builder.
+{{- else if eq .Values.components "tenant" }}
+Check the build controller on your dedicated build cluster.
+{{- end }}

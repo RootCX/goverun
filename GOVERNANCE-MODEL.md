@@ -19,7 +19,11 @@ Your organization decides who can use an app, which data they can access, and wh
 
 On Kubernetes, each tenant has its own namespace. Each app runs in a separate deployment. [Network policies](./deploy/onprem/chart/templates/network.yaml) restrict the services each app can reach. Your cluster must enforce those policies.
 
-The deployment history identifies the app, image digest and rollout status. For [ORM deployments](./deploy/onprem/README.md#review-an-orm-deployment), the developer proposes a change. A second person verifies the image, schema, access rules and any import. A separate operator applies the approved plan. The operator checks the running revision before enabling SQL access.
+With [source builds](./deploy/onprem/README.md#enable-source-builds), Core binds the source hash, build ID and resulting image digest to the requesting user and app. The commit ID comes from the client. The hash identifies the submitted bytes and cannot attest to a Git origin or the safety of the code. By default, a tenant with builds enabled rejects external images. Allowing them moves build provenance to your own pipeline.
+
+A tenant can [run builds on a separate Kubernetes cluster](./deploy/onprem/README.md#separate-build-cluster). Only the controller talks to Core and publishes approved images. Treat the entire build pod as untrusted. The platform team controls the isolation runtime, mirrors, registry and build controller. The [isolation profile](./deploy/onprem/README.md#choose-an-isolation-profile) selects whether apps also require a sandbox. The controller holds the candidate image until an independent operator approves a specific deployment ID and digest. A tenant can also require the source hash from a trusted checkout. Build jobs receive no cluster token, registry credentials or database connection. Image approval remains a separate decision.
+
+Core records the requester, operator, image digest and deployment state. It rechecks authorization when publishing the image and again in the transaction that enables the app. For [ORM deployments](./deploy/onprem/README.md#review-an-orm-deployment), the developer proposes a change. A second person verifies the image, schema, access rules and any import. A separate operator applies the approved plan. The operator checks the running revision before enabling SQL access.
 
 The reviewer decides whether a table can be shared. Goverun checks that the approved rule is enforced. It cannot infer confidentiality from a table name or a foreign key.
 

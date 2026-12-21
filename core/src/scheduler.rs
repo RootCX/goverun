@@ -16,6 +16,10 @@ use crate::{jobs, worker_manager::WorkerManager};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
+/// Bound the dedicated session's round trips independently of job execution.
+/// A failed primary can silently drop traffic without closing the TCP socket.
+const REPLICA_IO_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Messages handled at once. Dispatch is concurrent because a single slow
 /// dispatch used to block the whole queue: `get_or_spawn` starts a Bun process,
 /// and every other app's crons and jobs waited behind that cold start. Bounded
@@ -538,9 +542,11 @@ async fn scheduler_loop(
     started: tokio::time::Instant,
 ) {
     let mut replica = if crate::replica::enabled() {
-        match crate::replica::Session::open(&dispatcher.pool).await {
-            Ok(session) => Some(session),
-            Err(e) => { error!("scheduler connection failed: {e}"); return; }
+        let open = crate::replica::Session::open(&dispatcher.pool);
+        match tokio::time::timeout(REPLICA_IO_TIMEOUT, open).await {
+            Ok(Ok(session)) => Some(session),
+            Ok(Err(e)) => { error!("scheduler connection failed: {e}"); return; }
+            Err(_) => { error!("scheduler connection timed out"); return; }
         }
     } else { None };
     loop {
@@ -550,10 +556,18 @@ async fn scheduler_loop(
         // Acquire and consume on the same connection. A disconnected leader
         // cannot continue to drain the queue via an unrelated pooled session.
         let next = if let Some(session) = replica.as_mut() {
-            match session.elected().await {
-                Ok(true) => jobs::read_next(&mut session.db).await,
-                Ok(false) => Ok(None),
-                Err(e) => { error!("scheduler election failed: {e}"); return; }
+            let poll = async {
+                if session.elected().await.map_err(crate::RuntimeError::Database)? {
+                    jobs::read_next(&mut session.db).await
+                } else {
+                    Ok(None)
+                }
+            };
+            // Never reuse a session after cancelling an in-flight query.
+            // Dropping it also invalidates this replica's outstanding grants.
+            match tokio::time::timeout(REPLICA_IO_TIMEOUT, poll).await {
+                Ok(result) => result,
+                Err(_) => { error!("scheduler session timed out"); return; }
             }
         } else { jobs::read_next(&dispatcher.pool).await };
         match next {

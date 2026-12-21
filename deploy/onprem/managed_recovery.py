@@ -25,7 +25,16 @@ RESET_ENROLLMENT = "\n".join(
     for table in PENDING_ENROLLMENT
 )
 
+# Neither source bytes nor pre-restore build grants may survive recovery.
+RESET_BUILDS = """DO $$ BEGIN
+  IF to_regclass('rootcx_system.build_inputs') IS NOT NULL THEN
+    TRUNCATE rootcx_system.build_inputs;
+    UPDATE rootcx_system.source_builds SET state='expired' WHERE state IN ('queued','building','ready');
+  END IF;
+END $$;"""
+
 VOLATILE = (
+    "rootcx_system.build_inputs",
     *PENDING_ENROLLMENT,
     "pooled.context",
     "pooled.requests",
@@ -196,7 +205,7 @@ def restore(op):
                     f"""COMMENT ON ROLE "{name}" IS 'RootCX native workload';""",
                 ]
             )
-        access = [RESET_ENROLLMENT, """DO $$ BEGIN IF to_regclass('rootcx_system.oci_deployments') IS NOT NULL THEN
+        access = [RESET_ENROLLMENT, RESET_BUILDS, """DO $$ BEGIN IF to_regclass('rootcx_system.oci_deployments') IS NOT NULL THEN
             UPDATE rootcx_system.oci_deployments SET state='expired',finished_at=now() WHERE state IN ('pending','applying');
             END IF; END $$;"""]
         for release, config in meta["apps"].items():
@@ -235,14 +244,7 @@ def restore(op):
             ipaddress.ip_address(op.kube("get", "svc", "core", "-o", "jsonpath={.spec.clusterIP}"))
         )
         for release, config in meta["apps"].items():
-            config["gatewayIP"] = gateway
-            subprocess.run(
-                op.h + ["install", release, str(a.workload_chart), "-f", "-", "--wait", "--timeout", "4m"],
-                input=json.dumps(config),
-                text=True,
-                stdout=subprocess.DEVNULL,
-                check=True,
-            )
+            op.restore_workload(release, config, gateway)
             address = str(
                 ipaddress.ip_address(op.kube("get", "svc", release, "-o", "jsonpath={.spec.clusterIP}"))
             )

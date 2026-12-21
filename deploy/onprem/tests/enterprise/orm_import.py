@@ -30,7 +30,7 @@ def development(state):
     subprocess.run(run + ["-d", "--name", db, "--tmpfs", "/data:rw,size=256m",
         "-p", "127.0.0.1::5432", "-e", "POSTGRES_DB=development", "-e", "POSTGRES_PASSWORD="+password,
         "--user", "root", "--entrypoint", "/pg-entrypoint.sh",
-        "ghcr.io/rootcx/postgresql@sha256:4b23550ec657c2b6171d29b09eb49ae4ae1fc3ad83b0742f7c8d216b27b6e1f7"],
+        "ghcr.io/rootcx/postgresql@sha256:0b6588e34adb8ba0b34b87cb9799e0b1c6d56fec6397a8b0fb1a3874dd523c4d"],
         check=True, stdout=subprocess.DEVNULL)
     try:
         addr = subprocess.check_output(["docker","port",db,"5432"],text=True).strip()
@@ -147,8 +147,8 @@ def verify(state, tenant):
     package.mkdir(exist_ok=True)
     (package/"workload.json").write_text(json.dumps({"image":ref}))
     p.app_tls(app)
-    def sync():
-        p.operate("sync",package,"--chart",p.app_chart,"--token-file",p.refresh_token())
+    def sync(rid):
+        p.operate("sync",package,"--deployment",rid,"--chart",p.app_chart,"--token-file",p.refresh_token())
     with development(state) as (dev,sql), endpoint(p) as server, tempfile.TemporaryDirectory() as work:
         cli=["node",os.environ.get("GOVERUN_TEST_CLI",str(ROOT/"cli/bin.mjs"))]
         env={"PATH":os.environ["PATH"],"HOME":work,"KUBECONFIG":os.devnull,"GOVERUN_DEV_DATABASE_URL":dev}
@@ -181,14 +181,19 @@ def verify(state, tenant):
         rid,plan=propose()
         employee(lea,"approve",rid,"--plan",plan,error="HTTP 403")
         employee(reviewer,"approve",rid,"--plan","0"*64,error="HTTP 409")
-        sync()
+        try:
+            sync(rid)
+        except subprocess.CalledProcessError:
+            pass
+        else:
+            raise AssertionError("an unreviewed deployment must be refused")
         assert p.t.sql("SELECT to_regnamespace('claims') IS NULL")=="t"
         employee(reviewer,"reject",rid,"--plan",plan)
         assert p.t.sql("SELECT state FROM rootcx_system.oci_deployments WHERE id='"+rid+"'")=="denied"
         def release():
             rid,plan=propose()
             employee(reviewer,"approve",rid,"--plan",plan)
-            sync()
+            sync(rid)
             assert employee(lea,"status",rid).endswith(" deployed")
             return plan
         initial=release()
@@ -220,7 +225,7 @@ def verify(state, tenant):
         batch.write_text(json.dumps({"table":"receipts","rows":rows}))
         rid,second=propose("--adoption",str(batch))
         employee(reviewer,"approve",rid,"--plan",second)
-        sync()
+        sync(rid)
         assert employee(lea,"status",rid).endswith(" deployed")
         selected=json.loads(p.run("get","svc","rx-claims","-o","json"))["spec"]["selector"]
         assert selected["goverun.io/rollout"]==UUID(rid).hex

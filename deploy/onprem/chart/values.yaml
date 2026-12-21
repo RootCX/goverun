@@ -1,15 +1,26 @@
+# all runs the tenant and any enabled builder together. Split installations
+# use tenant and builder in separate releases of this same chart.
+components: all
+# assigned delegates UID and volume group allocation to cluster admission.
+podIdentity: fixed
+# DNS destination after Service translation. Override for a different DNS provider.
+global:
+  dns:
+    namespace: kube-system
+    podLabels: {} # defaults to k8s-app: kube-dns
+    port: 53
 # Supply images by digest. localImages permits versioned tags for offline qualification.
 coreImage: ""
 # Enable the internal, application-authenticated HTTPS port and its dedicated Secret.
 directApi: false
 connectorImage: ""
-postgresImage: ghcr.io/rootcx/postgresql:16-pgmq-cron@sha256:4b23550ec657c2b6171d29b09eb49ae4ae1fc3ad83b0742f7c8d216b27b6e1f7
+postgresImage: ghcr.io/rootcx/postgresql:16-pgmq1.5.0-rootcx1@sha256:0b6588e34adb8ba0b34b87cb9799e0b1c6d56fec6397a8b0fb1a3874dd523c4d
 localImages: false
 coreStorage: 4Gi
 postgresStorage: 20Gi
 storageClass: ""
 maintenance: false
-# Install the goverun-database release first in this namespace.
+# Route Core to CloudNativePG. Include database.enabled for a new cluster.
 cloudNativePG: false
 # For approved stateless OCI workloads with PostgreSQL-backed storage.
 replicatedCore: false
@@ -20,6 +31,7 @@ ingressPeer: {}
 # Optional wildcard HTTPS entry for registered workloads. Keep the control API on a separate hostname.
 # webIngress:
 #   domain: apps.example.com
+#   perApp: true # create exact host rules at deploy time when wildcard routing is disabled
 #   className: ingress
 #   tlsSecret: wildcard-apps
 #   namespaceLabels: {kubernetes.io/metadata.name: ingress-system}
@@ -48,3 +60,49 @@ console:
   live: false
   logs: false
   apiServer: [] # One {cidr: IP/32 or IPv6/128, port: 443} per API destination
+
+# Optional API ingress for Core. Supply host, className and tlsSecret.
+# Limit accepted traffic with ingressPeer. Leave empty for an existing route.
+coreIngress: {}
+
+# Include the CloudNativePG Cluster in this release. Requires cloudNativePG
+# and replicatedCore. Supply apiCidrs and storage in this section.
+database:
+  enabled: false
+  image: ghcr.io/rootcx/postgresql:16.14@sha256:0b6588e34adb8ba0b34b87cb9799e0b1c6d56fec6397a8b0fb1a3874dd523c4d
+
+# standard runs apps on the cluster default. hardened also sandboxes every app pod.
+# Use an installed, independently qualified sandbox runtime (e.g. kata).
+isolation:
+  profile: standard
+  runtimeClassName: ""
+
+# Remote Dockerfile builds run in a dedicated <tenant>-builds namespace.
+# Use an isolated RuntimeClass for untrusted workloads and a separate registry
+# project per tenant. The operator owns push credentials. Never include them here.
+builds:
+  enabled: false
+  # On OpenShift with the sandboxed containers Operator, opt in to a dedicated
+  # build-only SCC. Set isolation.runtimeClassName to kata once for hardened
+  # apps and builds. Verify support for rootless UID/GID mappings first.
+  openShiftSandbox: false
+  # Reserves per-pod Kata configuration cluster-wide for this release.
+  # Requires a dedicated build namespace and approval for same-cluster builds.
+  # Drain builds and pending publications before changing this setting.
+  kataFileCapabilities: false
+  allowExternalImages: false
+  requireSourceApproval: false # require a hash computed from an independently trusted checkout
+  repositoryPrefix: "" # registry.example.com/team
+  runtimeClassName: "" # Optional build-specific override for isolation.runtimeClassName
+  image: docker.io/moby/buildkit:v0.35.2-rootless@sha256:0d706fe3ed5604c894881c3c2b15a15f786f90520c3e40d3954b93c03db52585
+  https: [] # Explicit mirror destinations, e.g. [{host: mirror.example.com, ip: 192.0.2.10}]
+  caBundle: "" # Optional public CA certificates for these mirrors
+  pullSecret: "" # Optional read-only image pull Secret in the application namespace
+  workerImage: "" # Set by the release package. Override with a digest for a private mirror.
+  pushSecret: "" # Required dockerconfigjson Secret for this tenant's registry project
+  # API, registry and Core HTTPS. Use {cidr: IP/32 or IPv6/128, port: 443}
+  # or {namespace: registry, podLabels: {app: registry}, port: 5000}.
+  controllerEgress: []
+  ingressIP: "" # Internal ingress Service IP for Core HTTPS, if split DNS is unavailable
+  ingressPort: 443 # Ingress pod HTTPS target port for the internal route
+  controllerCA: "" # Optional public CA certificates for Core and registry HTTPS

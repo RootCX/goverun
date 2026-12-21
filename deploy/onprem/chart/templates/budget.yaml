@@ -1,3 +1,4 @@
+{{- if ne .Values.components "builder" }}
 {{- if and .Values.replicatedCore (not .Values.maintenance) }}
 apiVersion: policy/v1
 kind: PodDisruptionBudget
@@ -5,4 +6,5 @@ metadata: {name: core}
 spec:
   minAvailable: 1
   selector: {matchLabels: {component: core}}
+{{- end }}
 {{- end }}

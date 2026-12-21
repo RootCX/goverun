@@ -153,18 +153,19 @@ class Tenant:
         return self.read("exec","-i","deploy/postgres","--","sh","-ec",
             'export PGPASSWORD="$POSTGRES_PASSWORD"; exec psql -XqAt -v ON_ERROR_STOP=1 -h /tmp -U rootcx -d rootcx',body=sql)
 
-    def apply_reviewed(self,app,request_id,image,token):
-        # The Kubernetes operator chooses the repository. The digest, schema,
-        # column grants and parent revision are checked again by the Core.
+    def delivery(self, app, request_id, image, token, action, **extra):
         result=self.read("exec","-i","deploy/core","-c","sql-gateway","--","python3","-c",
             """import json,sys,urllib.request
-app,rid,digest,token=json.load(sys.stdin)
-url=f'http://127.0.0.1:9100/api/v1/apps/{app}/deployments/{rid}/apply'
-req=urllib.request.Request(url,data=json.dumps(dict(digest=digest)).encode(),
+app,rid,data,token,action=json.load(sys.stdin)
+url=f'http://127.0.0.1:9100/api/v1/apps/{app}/deployments/{rid}/{action}'
+req=urllib.request.Request(url,data=json.dumps(data).encode(),
     headers={'Content-Type':'application/json','Authorization':'Bearer '+token})
 with urllib.request.urlopen(req,timeout=60) as r: print(r.read().decode())""",
-            body=json.dumps([app,str(request_id),image.rpartition("@")[2],token]))
-        accepted=json.loads(result)
+            body=json.dumps([app,str(request_id),dict(digest=image.rpartition("@")[2],**extra),token,action]))
+        return json.loads(result)
+
+    def apply_reviewed(self,app,request_id,image,token):
+        accepted=self.delivery(app,request_id,image,token,"apply")
         if UUID(accepted["revision"])!=request_id or accepted["appId"]!=app:
             raise RuntimeError("unexpected revision")
         return projections(accepted,accepted["collections"],reviewed=True)
@@ -362,13 +363,50 @@ LIVE_REVIEW = """d.actor<>d.reviewer
                OR rootcx_system.has_permission(u.id,p.perm||':'||d.app_id))))"""
 
 
-def activate(t,app,secret,address,grants,callbacks,policy,revision=None):
+def wait_for_image(t, request_id):
+    # Keep the existing app available until the approved archive reaches the registry.
+    deadline = time.monotonic() + 180
+    while True:
+        state = t.sql(f"""SELECT CASE
+          WHEN NOT rootcx_system.delivery_allowed(d.id) THEN 'denied'
+          WHEN d.build_id IS NULL OR b.published_at IS NOT NULL THEN 'ready'
+          ELSE 'wait' END FROM rootcx_system.oci_deployments d
+          LEFT JOIN rootcx_system.source_builds b ON b.id=d.build_id
+          WHERE d.id='{UUID(str(request_id))}'""")
+        if state == 'ready':
+            return
+        if state != 'wait' or time.monotonic() >= deadline:
+            raise RuntimeError("release denied or staged image unavailable")
+        time.sleep(2)
+
+
+def final_gate(request_id, app):
+    if not request_id:
+        return ""
+    return f"""DO $$ BEGIN
+      UPDATE rootcx_system.oci_deployments d SET state='deployed',finished_at=clock_timestamp()
+      WHERE d.id='{UUID(str(request_id))}' AND d.app_id='{app}'
+        AND rootcx_system.delivery_allowed(d.id)
+        AND (d.build_id IS NULL OR EXISTS (SELECT FROM rootcx_system.source_builds b
+             WHERE b.id=d.build_id AND b.published_at IS NOT NULL))
+        AND (d.contract IS NULL OR EXISTS (SELECT FROM rootcx_system.orm_revisions r
+             WHERE r.id=d.id AND r.app_id=d.app_id AND r.plan=d.plan AND r.digest=d.digest
+               AND r.actor=d.actor AND r.reviewer=d.reviewer AND r.executor=d.operator_id));
+      IF NOT FOUND THEN RAISE EXCEPTION 'Deployment expired or authority withdrawn'; END IF;
+    END $$;"""
+
+
+def activate(t,app,secret,address,grants,callbacks,policy,revision=None,request_id=None):
     login="pool_"+app
     if not grants:
         if policy:
             raise ValueError("HTTP-only workloads do not receive direct API credentials")
-        installed = t.sql(f"""INSERT INTO pooled.workloads SELECT id,'{address}'::inet
-            FROM rootcx_system.app_installations WHERE app_id='{app}' AND active RETURNING installation;""")
+        installed = t.sql(f"""BEGIN; INSERT INTO pooled.workloads SELECT id,'{address}'::inet
+            FROM rootcx_system.app_installations WHERE app_id='{app}' AND active RETURNING installation;
+            DO $$ BEGIN IF NOT EXISTS (SELECT FROM pooled.workloads w JOIN rootcx_system.app_installations i
+              ON i.id=w.installation WHERE i.app_id='{app}' AND i.active)
+              THEN RAISE EXCEPTION 'active installation required'; END IF; END $$;
+            {final_gate(request_id,app)} COMMIT;""")
         if not installed:
             raise RuntimeError("active installation required")
         return
@@ -450,21 +488,13 @@ def activate(t,app,secret,address,grants,callbacks,policy,revision=None):
           DO $$ BEGIN
             UPDATE rootcx_system.orm_contracts SET enabled=true WHERE app_id='{app}' AND revision='{revision}';
             IF NOT FOUND THEN RAISE EXCEPTION 'Stale revision'; END IF;
-            UPDATE rootcx_system.oci_deployments d SET state='deployed',finished_at=clock_timestamp()
-            FROM rootcx_system.orm_revisions r JOIN rootcx_system.users u ON u.id=r.executor
-            WHERE d.id='{revision}' AND d.app_id='{app}' AND d.state='applying' AND d.expires_at>clock_timestamp()
-              AND r.id=d.id AND r.app_id=d.app_id AND r.plan=d.plan AND r.digest=d.digest
-              AND r.actor=d.actor AND r.reviewer=d.reviewer AND r.executor NOT IN (d.actor,d.reviewer)
-              AND u.kind='human' AND NOT u.is_system AND u.disabled_at IS NULL
-              AND NOT EXISTS (SELECT FROM rootcx_system.public_execution_principals WHERE user_id=u.id)
-              AND rootcx_system.has_permission(u.id,'*') AND {LIVE_REVIEW};
-            IF NOT FOUND THEN RAISE EXCEPTION 'Deployment expired or authority withdrawn'; END IF;
           END $$;""")
+    sql.append(final_gate(request_id or revision,app))
     sql.append("COMMIT;")
     t.sql("\n".join(sql))
 
 
-def claim(t, app, image):
+def claim(t, app, image, *, deployment, require_build=False):
     """Only operator-owned input selects the image repository, chart and grants."""
     digest = image.rpartition("@")[2]
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
@@ -472,13 +502,16 @@ def claim(t, app, image):
     result = t.sql(f"""WITH decision AS (
         SELECT id, CASE
           WHEN expires_at<=clock_timestamp() THEN 'expired'
-          WHEN digest='{digest}' AND ((d.contract IS NOT NULL AND {LIVE_REVIEW}) OR (d.contract IS NULL AND EXISTS (
+          WHEN digest='{digest}' AND (NOT {str(require_build).lower()} OR EXISTS (
+              SELECT FROM rootcx_system.source_builds b WHERE b.id=d.build_id AND b.actor=d.actor
+                AND b.request_id=d.request_id AND b.digest=d.digest AND b.app_id=d.app_id AND b.state='ready'
+          )) AND ((d.contract IS NOT NULL AND {LIVE_REVIEW}) OR (d.contract IS NULL AND EXISTS (
             SELECT 1 FROM rootcx_system.users u WHERE u.id=d.actor AND u.disabled_at IS NULL
               AND NOT EXISTS (SELECT FROM rootcx_system.public_execution_principals WHERE user_id=u.id)
               AND (rootcx_system.has_permission(u.id, 'admin:workloads.deploy:{app}')
                 OR rootcx_system.has_permission(u.id, 'admin:workloads.deploy'))
           ))) THEN 'applying' ELSE 'denied' END result
-        FROM rootcx_system.oci_deployments d WHERE app_id='{app}' AND state='pending'
+        FROM rootcx_system.oci_deployments d WHERE app_id='{app}' AND id='{UUID(str(deployment))}' AND state='pending'
           AND (contract IS NULL OR reviewer IS NOT NULL OR expires_at<=clock_timestamp()) FOR UPDATE
       )
       UPDATE rootcx_system.oci_deployments d SET state=decision.result,
@@ -491,9 +524,8 @@ def claim(t, app, image):
     return UUID(request_id) if state == "applying" else None
 
 
-def finish(t, request_id, state):
-    if state not in ("failed", "deployed"):
-        raise ValueError("invalid deployment result")
+def fail_deployment(t, request_id):
+    state = "failed"
     if not t.sql(f"""UPDATE rootcx_system.oci_deployments SET state='{state}', finished_at=clock_timestamp()
         WHERE id='{UUID(str(request_id))}' AND state='applying' RETURNING id;"""):
         raise RuntimeError("check the operator journal before retrying")
@@ -522,6 +554,8 @@ def ready_address(config, deployment, service, pods, slices):
             or state.get("phase") != "Running" or not any(c["type"]=="Ready" and c["status"]=="True"
                                                          for c in state.get("conditions",[]))):
             return None
+        if config.get("runtimeClassName") and pod["spec"].get("runtimeClassName") != config["runtimeClassName"]:
+            raise RuntimeError("pod is missing the approved application sandbox")
         images = {c["name"]:c["image"] for c in pod["spec"]["containers"]}
         if images.get("app") != config["image"] or images.get("connector") != config["connectorImage"]:
             raise RuntimeError("unexpected workload image")
@@ -581,6 +615,25 @@ def run(args):
             raise ValueError("tenant is in maintenance")
         config={"appId":app,"rolloutId":secrets.token_hex(16),"replicas":args.replicas,"image":work["image"],"connectorImage":values["connectorImage"],"localImages":values["localImages"],
                 "gatewayIP":address,"sqlAccess":bool(grants),"command":work.get("command",[]),"arguments":work.get("arguments",[])}
+        config["webIngress"] = values.get("webIngress") or {}
+        config["podIdentity"] = values.get("podIdentity", "fixed")
+        isolation = values.get("isolation", {"profile":"standard"})
+        if isolation["profile"] == "hardened":
+            config["runtimeClassName"] = isolation.get("runtimeClassName")
+            if not config["runtimeClassName"]:
+                raise ValueError("hardened isolation requires an application sandbox")
+        elif isolation["profile"] != "standard":
+            raise ValueError("unknown application isolation profile")
+        builds=values.get("builds") or {}
+        if args.action=="sync":
+            if builds.get("requireSourceApproval") and not args.source_sha256:
+                raise ValueError("supply --source-sha256 from a trusted checkout")
+            if args.source_sha256 and not re.fullmatch("[a-f0-9]{64}", args.source_sha256):
+                raise ValueError("invalid approved source hash")
+        if builds.get("enabled") and not builds.get("allowExternalImages") and args.action=="deploy":
+            raise ValueError("use sync to activate an approved Goverun build")
+        if builds.get("enabled") and builds.get("pullSecret"):
+            config["pullSecret"]=builds["pullSecret"]
         policy = direct_policy(args.direct_policy) if args.direct_policy else None
         if policy:
             if not grants: raise ValueError("direct API requires a governed data contract")
@@ -606,9 +659,17 @@ def run(args):
         # Interrupting an upgrade leaves native access closed until reconciled.
         if args.action in ("deploy", "sync"):
             if args.action == "sync":
-                request_id = claim(t, app, work["image"])
+                require_build = builds.get("enabled") and not builds.get("allowExternalImages")
+                if require_build and work["image"].partition("@")[0] != builds["repositoryPrefix"]+"/"+app.replace("_","-"):
+                    raise ValueError("use the tenant build repository for this app")
+                request_id = claim(t, app, work["image"], deployment=args.deployment, require_build=bool(require_build))
                 if not request_id:
-                    return
+                    raise ValueError("deployment unavailable, denied, expired or awaiting review")
+                approved = t.delivery(app,request_id,work["image"],token,"authorize",
+                                      source_sha256=args.source_sha256)
+                if UUID(approved["id"]) != request_id:
+                    raise RuntimeError("unexpected deployment approval")
+                wait_for_image(t,request_id)
                 config["rolloutId"]=request_id.hex
             reviewed = request_id and t.sql(
                 f"SELECT contract IS NOT NULL FROM rootcx_system.oci_deployments WHERE id='{request_id}'"
@@ -631,8 +692,8 @@ def run(args):
             subprocess.run(t.h+["upgrade","--install",release,chart,"-f","-","--wait","--timeout","4m"],
                            input=json.dumps(config),text=True,check=True)
             address=verify_rollout(t,release,config)
-            activate(t,app,secret,address,grants,callbacks,policy,request_id if reviewed else None)
-            if reviewed:
+            activate(t,app,secret,address,grants,callbacks,policy,request_id if reviewed else None,request_id)
+            if request_id:
                 print(request_id, "deployed", flush=True)
                 request_id=None
         else:
@@ -643,11 +704,8 @@ def run(args):
             subprocess.run(t.h+["uninstall",release,"--ignore-not-found","--wait"],check=True)
     except Exception:
         if request_id:
-            finish(t, request_id, "failed")
+            fail_deployment(t, request_id)
         raise
-    else:
-        if request_id:
-            finish(t, request_id, "deployed")
     finally:
         if uid == t.read("get","configmap",lock,"-o","jsonpath={.metadata.uid}"):
             t.read("delete","configmap",lock)
@@ -667,22 +725,15 @@ def main():
     dep.add_argument("--token-file",required=True,type=Path)
     sub.add_parser("deploy", parents=[dep], help="Install an approved package as operator")
     sync=sub.add_parser("sync", parents=[dep], help="Apply a matching user request for an operator-approved package")
-    sync.add_argument("--watch",action="store_true",help="Reconcile incoming requests until stopped")
+    sync.add_argument("--deployment",type=UUID,required=True,help="Approve this exact pending deployment once")
+    sync.add_argument("--source-sha256",help="Hash from a trusted checkout using goverun source-hash")
     rem=sub.add_parser("revoke")
     rem.add_argument("app_id")
     args=parser.parse_args()
-    if args.action=="sync" and args.watch:
-        tenant=Tenant(args)
-        app=package(args.directory)[0]
-        while True:
-            pending=tenant.sql(f"""SELECT 1 FROM rootcx_system.oci_deployments
-                WHERE app_id='{app}' AND state='pending'
-                  AND (contract IS NULL OR reviewer IS NOT NULL OR expires_at<=clock_timestamp())""")
-            if pending and not tenant.read("get","configmap","rootcx-onprem-operation","-o","name","--ignore-not-found"):
-                run(args)
-            time.sleep(10)
-    else:
+    try:
         run(args)
+    except (ValueError, RuntimeError) as error:
+        raise SystemExit(str(error)) from None
 
 
 if __name__=="__main__":

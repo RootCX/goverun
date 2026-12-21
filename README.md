@@ -8,7 +8,7 @@ Give every team the freedom to build with the tools they choose, while keeping y
 
 Enforce access policies across applications, data, and tools. Manage identities, delegate permissions, and audit who did what, when, and on whose behalf.
 
-[Governance model](./GOVERNANCE-MODEL.md) · [Getting started](#getting-started) · [How it works](#how-it-works) · [Examples](#examples) · [Kubernetes](#kubernetes)
+[Governance model](./GOVERNANCE-MODEL.md) · [Getting started](#getting-started) · [How it works](#how-it-works) · [Examples](#examples) · [Kubernetes and OpenShift](#kubernetes-and-openshift)
 
 ## Getting started
 
@@ -54,7 +54,7 @@ Anonymous        Denied by Goverun · Request
 
 ## Deploy your app
 
-You can deploy an HTTP app in any language. Start [Goverun locally](#getting-started) before connecting your project.
+You can deploy an HTTP app in any language. For a [company deployment](#kubernetes-and-openshift), use a linked checkout. To try it locally, [start Goverun](#getting-started) before connecting your project.
 
 Install the [Goverun skill](./skills/goverun/SKILL.md) bundled with the CLI. Choose Claude Code, Cursor, Codex, OpenCode, or [another supported agent](https://github.com/vercel-labs/skills/blob/main/docs/agents.md) when prompted.
 
@@ -68,9 +68,9 @@ Open your app’s directory in a new agent session and send this prompt.
 Use the Goverun skill to connect my existing app.
 ```
 
-Your agent adapts your app and deploys a temporary copy. It checks that Goverun blocks anonymous requests and that a signed-in user can open the same page. For PostgreSQL apps, it also checks that the database transaction runs under that user’s identity.
+Your agent adapts your app. For a local trial, it deploys a temporary copy using Docker. It checks that Goverun blocks anonymous requests and that a signed-in user can open the same page. For PostgreSQL apps, it also checks that the database transaction runs under that user’s identity.
 
-Review the code and access rules. Once the checks pass, deploy from **your app’s directory**.
+Review the code and access rules. For a company server, follow [Deploy from your checkout](./deploy/onprem/README.md#deploy-from-your-checkout). For a local installation, run these commands from **your app’s directory** once the checks pass.
 
 ```sh
 goverun deploy
@@ -85,7 +85,7 @@ Goverun sits between your users and the apps you deploy. Your app handles busine
 
 ![Goverun connects internal apps and AI agents to databases, files, tools, and integrations.](./assets/goverun.svg)
 
-1. **Deployment.** Goverun runs each app in its own container. On Kubernetes, the operator deploys an approved image in the tenant’s namespace. Users share the app’s pods. Network policies limit which services those pods can reach.
+1. **Deployment.** Goverun runs each app in its own container. On Kubernetes, Goverun can build your app from source in a separate namespace. The operator deploys the approved image in the tenant’s namespace. Users share the app’s pods. Network policies limit which services those pods can reach.
 2. **Identity.** Core authenticates each request and checks the caller’s roles. If the caller has access, Core forwards their identity and a short-lived ticket to the app. Revoking access blocks the next request.
 3. **Data access.** Your app binds the ticket to each transaction through a local SQL connector. PostgreSQL enforces row and column permissions on governed tables, even when a query omits a filter. The next transaction needs its own ticket binding, even on a reused connection.
 4. **Delegation.** Core checks permissions for files, tools, and workflows. When an agent acts on a user’s behalf, both the user and every agent in the chain must have permission. Delegation can only narrow access.
@@ -164,19 +164,32 @@ Run `goverun init tasks` to create and deploy a Next.js task list. Open it with 
 
 Run `goverun up` for local development. Stop with `goverun down` and restart with `goverun up`. Both commands keep your data.
 
-### Kubernetes
+### Kubernetes and OpenShift
 
-The CLI includes the [official Helm charts](./deploy/onprem/README.md#helm-charts) for Core, apps, and replicated PostgreSQL. Your platform team [installs Goverun once per tenant](./deploy/onprem/README.md#install-a-tenant). Developers [deploy approved images](./deploy/onprem/README.md#deploy-an-app) with their company account.
+Install [one Helm chart](./deploy/onprem/README.md#install-a-tenant) on Kubernetes or OpenShift. Developers run `goverun deploy` from their checkout. Goverun builds the image in an isolated Job and waits for approval before publishing it. On OpenShift, use [Kata on the same cluster](./deploy/onprem/README.md#build-on-the-same-openshift-cluster) or a [separate build cluster](./deploy/onprem/README.md#separate-build-cluster).
 
-Use your organization’s Core URL to sign in and list your apps.
+[Prepare the namespace and HTTPS settings](./deploy/onprem/README.md#prepare-the-namespace), [choose an isolation profile](./deploy/onprem/README.md#choose-an-isolation-profile) and [enable source builds](./deploy/onprem/README.md#enable-source-builds) in `tenant.yaml`. Replace `onprem` and `tenant-a` with your context and namespace.
 
 ```sh
-export GOVERUN_SERVER=https://core.example.com
-goverun login
-goverun ps
+helm upgrade --install goverun oci://ghcr.io/rootcx/charts/goverun \
+  --version "$(goverun --version)" --kube-context onprem --namespace tenant-a \
+  --values tenant.yaml --wait --timeout 10m
 ```
 
-Run `unset GOVERUN_SERVER` to return to your local installation.
+In your app’s Git checkout, sign in and [link the directory](./deploy/onprem/README.md#deploy-from-your-checkout) once. Replace `portal` with the app ID your platform team gave you.
+
+```sh
+goverun login --server https://core.example.com
+goverun link --server https://core.example.com --app portal
+```
+
+Commit your changes, including your Dockerfile. For each deployment, run one command.
+
+```sh
+goverun deploy
+```
+
+Goverun checks your permissions, builds the image in an isolated Job and waits for your platform team to approve this deployment and its exact image. You don’t need Docker, a CI pipeline or Kubernetes credentials. [ORM deployments](./deploy/onprem/README.md#review-an-orm-deployment) also require a migrated development database, `psql` and independent review.
 
 [CLI reference](./cli/README.md) · [Sign-in options](./cli/README.md#sign-in-options) · [Identity providers](./deploy/onprem/README.md#connect-your-identity-provider)
 

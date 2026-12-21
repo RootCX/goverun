@@ -65,7 +65,9 @@ function verify() {
     return
   }
   console.log(done)
-  console.log('Local administrator verified. Run goverun deploy'+(values.app === undefined ? '' : ' --app '+values.app))
+  const target = spawnSync(cli,['link'],{env,encoding:'utf8'})
+  const local = target.status === 0 && target.stdout.trim() === 'No company deployment link.' ? '' : ' --local'
+  console.log('Local administrator verified. Run goverun deploy'+local+(values.app === undefined ? '' : ' --app '+values.app))
 }
 
 try { verify() } catch (error) {

@@ -80,8 +80,14 @@ def leader(p):
         if not r["metadata"].get("deletionTimestamp")
     }
     assert len(names) == 2
-    address = p.t.sql("""SELECT host(s.client_addr) FROM pg_locks l JOIN pg_stat_activity s USING(pid)
-        WHERE s.application_name LIKE 'goverun-%' AND l.locktype='advisory' AND l.granted""")
+    # A working leader can mask a second Core still issuing unusable grants
+    # after promotion. Both dedicated sessions must be on the new primary.
+    sessions = json.loads(p.t.sql("""SELECT json_agg(json_build_array(host(s.client_addr),
+        EXISTS (SELECT FROM pg_locks l WHERE l.pid=s.pid AND l.locktype='advisory' AND l.granted)))
+        FROM pg_stat_activity s WHERE s.datname=current_database() AND s.usename=current_user
+        AND s.application_name LIKE 'goverun-%' AND s.backend_type='client backend'"""))
+    assert sorted(ip for ip, _ in sessions) == sorted(names), sessions
+    (address,) = [ip for ip, elected in sessions if elected]
     return names[address]
 
 

@@ -107,9 +107,18 @@ pub async fn serve(runtime: SharedRuntime, port: u16) -> Result<(), std::io::Err
     }
     if crate::governance::pooled::ingress_enabled() {
         if std::env::var("GOVERUN_DELIVERY").as_deref() == Ok("1") {
+            if std::env::var("GOVERUN_BUILDS").is_ok() {
+                router = router
+                    .route("/api/v1/build-worker/claim", post(routes::builds::claim))
+                    .route("/api/v1/build-worker/{id}/publication", post(routes::builds::publication).layer(DefaultBodyLimit::max(1024)))
+                    .route("/api/v1/build-worker/{id}", post(routes::builds::finish).layer(DefaultBodyLimit::max(1024)))
+                    .route("/api/v1/apps/{app_id}/deployments/builds/{id}",
+                    get(routes::builds::status).post(routes::builds::submit));
+            }
             router = router
                 .route("/api/v1/apps/{app_id}/deployments", post(routes::delivery::request).layer(DefaultBodyLimit::max(256*1024)))
                 .route("/api/v1/apps/{app_id}/deployments/{id}/review", get(routes::delivery::review).post(routes::delivery::decide).layer(DefaultBodyLimit::max(1024)))
+                .route("/api/v1/apps/{app_id}/deployments/{id}/authorize", post(routes::delivery::authorize_release).layer(DefaultBodyLimit::max(1024)))
                 .route("/api/v1/apps/{app_id}/deployments/{id}/apply", post(routes::delivery::apply).layer(DefaultBodyLimit::max(1024)))
                 .route("/api/v1/apps/{app_id}/deployments/{id}/import", get(routes::delivery::import_plan).post(routes::delivery::import_rows).layer(DefaultBodyLimit::max(1024*1024)))
                 .route("/api/v1/apps/{app_id}/deployments/{id}", get(routes::delivery::status));
