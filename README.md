@@ -15,7 +15,7 @@ Enforce access policies across applications, data, and tools. Manage identities,
 To run Goverun locally, you’ll need Node.js 22.20+, Bash, OpenSSL, and Docker with Compose 2.33.1+. Ports `9100` and `9101` must be free.
 
 ```sh
-npm install -g goverun@0.3.1
+npm install -g goverun@0.3.2
 goverun up
 ```
 

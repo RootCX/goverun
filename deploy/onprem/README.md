@@ -61,7 +61,7 @@ The default `components: all` runs the enabled services together. For a separate
 Run these commands in one Bash session. Replace `onprem` with your Kubernetes context and `tenant-a` with a dedicated namespace. Choose [replication](#replicate-core-and-postgresql) or [OpenID Connect](#connect-your-identity-provider) before bootstrap if you need them.
 
 ```bash
-npm install -g goverun@0.3.1
+npm install -g goverun@0.3.2
 conf="$HOME/.kube/config"
 ctx=onprem
 ns=tenant-a

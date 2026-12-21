@@ -2,10 +2,6 @@ name: Release Goverun
 on:
   workflow_dispatch:
     inputs:
-      npm_preflight_only:
-        description: Check npm trusted publishing without building or publishing
-        type: boolean
-        default: false
       verify_only:
         description: Verify the current CLI release on npm without building or publishing
         type: boolean
@@ -16,7 +12,7 @@ on:
     tags: ['v*']
 permissions:
   contents: read
-concurrency: ${{ inputs.npm_preflight_only && 'goverun-npm-check' || (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'goverun-release' || github.ref }}
+concurrency: ${{ (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'goverun-release' || github.ref }}
 env:
   REGISTRY: ghcr.io/rootcx/goverun
 jobs:
@@ -49,51 +45,11 @@ jobs:
           python3 -B deploy/onprem/tests/build_contract.py
           python3 -B deploy/onprem/tests/direct_contract.py
           python3 -B deploy/onprem/tests/replica_contract.py
-  npm-preflight:
-    if: >-
-      github.repository == 'RootCX/goverun' &&
-      (inputs.npm_preflight_only || (github.event_name == 'push' && github.ref_type == 'tag'))
-    needs: checks
-    outputs:
-      authorized: ${{ steps.registry.outputs.authorized }}
-    runs-on: ubuntu-24.04
-    permissions:
-      id-token: write
-    steps:
-      - name: Require manual npm publication
-        if: vars.GOVERUN_NPM_OIDC != 'true' && !inputs.npm_preflight_only
-        run: echo "Publish the tested CLI manually and run the npm verification workflow."
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        if: vars.GOVERUN_NPM_OIDC == 'true' || inputs.npm_preflight_only
-        with:
-          node-version: 24
-          package-manager-cache: false
-      - name: Verify npm accepts this workflow for goverun
-        id: registry
-        if: vars.GOVERUN_NPM_OIDC == 'true' || inputs.npm_preflight_only
-        env:
-          VERSION: ${{ needs.checks.outputs.version }}
-        run: |
-          # Let the same npm CLI as the publish job negotiate OIDC without uploading anything.
-          jq -n --arg version "$VERSION" '{name:"goverun",version:$version}' > package.json
-          log="$RUNNER_TEMP/npm-preflight.log"
-          npm publish --dry-run --access public --ignore-scripts --loglevel=verbose 2>"$log"
-          # A dry run alone succeeds even when the registry refuses the identity.
-          if ! grep -Eq 'POST 2[0-9]{2} https://registry[.]npmjs[.]org/-/npm/v1/oidc/token/exchange/package/goverun( |$)' "$log"; then
-            grep -E 'Failed token exchange request with body message:|POST [45][0-9]{2} https://registry[.]npmjs[.]org/-/npm/v1/oidc/token/' "$log" | sed -E 's/[A-Za-z0-9_-]{30,}/[redacted]/g' || true
-            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-              echo "::error::npm did not confirm the trusted publisher for goverun"
-              exit 1
-            fi
-            echo "::warning::npm refused OIDC. Publish the release archive with a passkey, then verify it."
-            exit 0
-          fi
-          echo "authorized=true" >> "$GITHUB_OUTPUT"
   # Build once on main. A version tag promotes the tested archives for the same commit.
   images:
     if: >-
       github.repository == 'RootCX/goverun' && github.event_name == 'workflow_dispatch' &&
-      github.ref == 'refs/heads/main' && !inputs.npm_preflight_only && !inputs.verify_only
+      github.ref == 'refs/heads/main' && !inputs.verify_only
     needs: checks
     strategy:
       fail-fast: false
@@ -259,9 +215,35 @@ jobs:
             docker buildx imagetools create -t "$REGISTRY/$image:$VERSION" "$(jq -r --arg key "$image" '.[$key]' images.json)"
           done
           helm push "goverun-$VERSION.tgz" oci://ghcr.io/rootcx/charts
+  npm:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [checks, publish]
+    environment: npm
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: distribution
+          path: dist
+      - name: Publish the tested archive with npm trusted publishing
+        working-directory: dist
+        env:
+          VERSION: ${{ needs.checks.outputs.version }}
+        run: |
+          sha256sum -c SHA256SUMS
+          npm publish --ignore-scripts --access public --provenance "./goverun-cli-$VERSION.tgz"
   release:
-    if: github.ref_type == 'tag'
-    needs: publish
+    needs: npm
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -290,34 +272,11 @@ jobs:
           sed -i "s/VERSION/$version/g" notes.md
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Goverun $version" --notes-file notes.md *.tgz images.json SHA256SUMS
-  npm:
-    needs: [release, npm-preflight]
-    if: github.ref_type == 'tag' && needs.npm-preflight.outputs.authorized == 'true'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 24
-          package-manager-cache: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: distribution
-          path: dist
-      - run: |
-          cd dist
-          sha256sum -c SHA256SUMS
-          npm publish --ignore-scripts --access public --provenance goverun-cli-*.tgz
   verify-npm:
-    needs: [checks, npm]
+    needs: [checks, release]
     if: >-
       ${{ !cancelled() && needs.checks.result == 'success' &&
-          (inputs.verify_only || needs.npm.result == 'success') }}
+          (inputs.verify_only || needs.release.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -337,7 +296,11 @@ jobs:
         run: |
           # npm can acknowledge publication before latest points to the new version.
           for attempt in {1..40}; do
-            if curl -fsS --max-time 10 https://registry.npmjs.org/goverun | jq -e --arg v "$VERSION" '."dist-tags".latest == $v' >/dev/null; then
+            if curl -fsS --max-time 10 https://registry.npmjs.org/goverun |
+              jq -e --arg v "$VERSION" '
+                ."dist-tags".latest == $v and
+                .versions[$v].dist.attestations.provenance.predicateType == "https://slsa.dev/provenance/v1"
+              ' >/dev/null; then
               npm pack goverun@latest --ignore-scripts --registry=https://registry.npmjs.org/
               cmp "goverun-$VERSION.tgz" "goverun-cli-$VERSION.tgz"
               test "$(npx --offline --yes --package="./goverun-$VERSION.tgz" goverun --version)" = "$VERSION"
@@ -346,5 +309,5 @@ jobs:
             fi
             sleep 15
           done
-          echo "::error::npm latest did not reach $VERSION"
+          echo "::error::npm latest did not reach $VERSION with provenance"
           exit 1
