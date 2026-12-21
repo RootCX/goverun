@@ -40,6 +40,7 @@ pub(super) fn client() -> Client {
         name: "Client".into(),
         policy: "staff".into(),
         client_secret_sha256: None,
+        metadata_document: false,
         scopes: vec!["mcp:read".into()],
         redirect_uris: vec!["https://client.test/return".into()],
     }

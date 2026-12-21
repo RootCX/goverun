@@ -401,7 +401,9 @@ def activate(t,app,secret,address,grants,callbacks,policy,revision=None,request_
     if not grants:
         if policy:
             raise ValueError("HTTP-only workloads do not receive direct API credentials")
-        installed = t.sql(f"""BEGIN; INSERT INTO pooled.workloads SELECT id,'{address}'::inet
+        deployment = f"'{UUID(str(request_id))}'::uuid" if request_id else "NULL::uuid"
+        installed = t.sql(f"""BEGIN; INSERT INTO pooled.workloads(installation,address,deployment_id)
+            SELECT id,'{address}'::inet,{deployment}
             FROM rootcx_system.app_installations WHERE app_id='{app}' AND active RETURNING installation;
             DO $$ BEGIN IF NOT EXISTS (SELECT FROM pooled.workloads w JOIN rootcx_system.app_installations i
               ON i.id=w.installation WHERE i.app_id='{app}' AND i.active)

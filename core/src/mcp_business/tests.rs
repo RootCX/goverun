@@ -79,6 +79,7 @@ fn rejects_ambiguous_destinations_and_unapproved_shapes() {
 
 fn request(name: &str, amount: &str) -> CreateOwnInput {
     CreateOwnInput {
+        record: None,
         operation: name.into(),
         request_id: Uuid::new_v4(),
         values: Map::from_iter([("amount".into(), json!(amount))]),
@@ -91,7 +92,8 @@ fn approve(grant: &Grant, req: &CreateOwnInput) -> Decision {
         request_id: req.request_id,
         operation: req.operation.clone(),
         values: req.values.clone(),
-        approve: true,
+        approve: Some(true),
+        record: req.record.clone(),
     }
 }
 
@@ -173,6 +175,7 @@ impl Fixture {
 async fn read_projects_only_owned_rows_for_each_principal_even_with_full_read() {
     let f = fixture().await;
     let input = ListOwnInput {
+        record: None,
         operation: "expenses".into(),
     };
     sqlx::query(
@@ -232,6 +235,7 @@ async fn read_projects_only_owned_rows_for_each_principal_even_with_full_read() 
 async fn operator_row_limit_refuses_ambiguous_results_instead_of_truncating() {
     let mut f = fixture().await;
     let input = ListOwnInput {
+        record: None,
         operation: "expenses".into(),
     };
     let (_, permissions) = authority::resolve_permissions(&f.pool, f.lea.identity.user_id)
@@ -359,7 +363,7 @@ async fn approval_binds_mandate_target_and_parameters_under_an_independent_signe
     let (a, b) = tokio::join!(f.review(&decision), f.review(&decision));
     assert_eq!(a.unwrap(), b.unwrap());
     assert_eq!(f.create(&f.lea, &req).await.unwrap()["status"], "created");
-    decision.approve = false;
+    decision.approve = Some(false);
     assert!(f.review(&decision).await.is_err());
     let metadata: Vec<Value> = sqlx::query_scalar(
         "SELECT details FROM rootcx_system.governance_evidence
@@ -380,7 +384,7 @@ async fn approval_binds_mandate_target_and_parameters_under_an_independent_signe
     let reject = request("reimbursement", "23");
     f.create(&f.lea, &reject).await.unwrap();
     let mut denied = approve(&f.lea, &reject);
-    denied.approve = false;
+    denied.approve = Some(false);
     assert_eq!(f.review(&denied).await.unwrap()["status"], "rejected");
     assert!(f.review(&approve(&f.lea, &reject)).await.is_err());
     assert_eq!(f.count("reimbursement").await, 1);
@@ -404,6 +408,18 @@ async fn approval_rolls_back_if_the_database_changes_the_approved_value() {
     let decision = approve(&f.lea, &req);
     assert!(f.review(&decision).await.is_err());
     assert_eq!(f.create(&f.lea, &req).await.unwrap()["status"], "pending");
+    assert_eq!(f.count("reimbursement").await, 0);
+    sqlx::raw_sql(&format!(
+        "DROP TRIGGER adjust ON {app}.reimbursement;
+         CREATE OR REPLACE FUNCTION {app}.adjust() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $$
+         BEGIN UPDATE {app}.reimbursement SET amount=amount+1 WHERE id=NEW.id; RETURN NEW; END $$;
+         CREATE TRIGGER adjust AFTER INSERT ON {app}.reimbursement
+         FOR EACH ROW EXECUTE FUNCTION {app}.adjust();"
+    ))
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    assert!(f.review(&decision).await.is_err());
     assert_eq!(f.count("reimbursement").await, 0);
     sqlx::query(&format!("DROP TRIGGER adjust ON {app}.reimbursement"))
         .execute(&f.pool)
@@ -560,8 +576,17 @@ async fn orm_v2_enforces_activation_column_acl_and_invoke_in_the_same_transactio
     regular["insert"] = json!(["employeeId", "lineAmount"]);
     let mut protected = base;
     protected["protectedRead"] = json!(true);
+    let mapped = json!({
+        "scope":"mapped","owner":"customerId","select":["id","title"],
+        "columns":[
+            {"name":"customerId","type":"bigint","required":true},
+            {"name":"id","type":"bigint","default":"identity","required":true},
+            {"name":"internal","type":"text","required":false},
+            {"name":"title","type":"text","required":true}
+        ]
+    });
     let contract: orm::Contract = serde_json::from_value(json!({
-        "version":2,"tables":{"items":regular,"protected":protected}
+        "version":2,"tables":{"items":regular,"protected":protected,"orders":mapped}
     }))
     .unwrap();
     let plan = contract.hash(&app, "local", None, id, owner);
@@ -601,6 +626,7 @@ async fn orm_v2_enforces_activation_column_acl_and_invoke_in_the_same_transactio
     )
     .unwrap();
     let input = ListOwnInput {
+        record: None,
         operation: "items".into(),
     };
     let read = Call::List(&f.lea, &input, None);
@@ -687,4 +713,297 @@ async fn orm_v2_enforces_activation_column_acl_and_invoke_in_the_same_transactio
             .is_empty()
     );
     assert!(read.run(&f.pool, &rules).await.is_err());
+    verify_mapped_shop(&f, &app).await;
+}
+
+async fn verify_mapped_shop(f: &Fixture, app: &str) {
+    // Adjacent keys too large to survive an f64 round trip.
+    let mut rules = policy::parse(
+        &json!([{
+            "policy":"pilot","operation":"orders","appId":app,"entity":"orders",
+            "fields":["id","title"],"mapped":true,"recordSelection":true
+        }])
+        .to_string(),
+    )
+    .unwrap();
+    let input = ListOwnInput {
+        operation: "orders".into(),
+        record: None,
+    };
+    let lea = Call::List(&f.lea, &input, None);
+    let paul = Call::List(&f.paul, &input, None);
+    assert!(lea.run(&f.pool, &rules).await.is_err());
+    let all = ["*".to_string()];
+    assert!(
+        available(&f.pool, &f.lea, &all, &rules)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    sqlx::query(
+        "INSERT INTO rootcx_system.orm_identities(app_id,user_id,customer_id)
+        VALUES ($1,$2,9007199254740992),($1,$3,9007199254740993)",
+    )
+    .bind(app)
+    .bind(f.lea.identity.user_id)
+    .bind(f.paul.identity.user_id)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    sqlx::query(&format!(
+        r#"INSERT INTO {app}.orders(id,"customerId",title,internal)
+        OVERRIDING SYSTEM VALUE VALUES (9007199254740992,9007199254740992,'L','hidden L'),
+        (9007199254740993,9007199254740993,'P','hidden P')"#
+    ))
+    .execute(&f.pool)
+    .await
+    .unwrap();
+
+    assert_eq!(
+        available(&f.pool, &f.lea, &all, &rules).await.unwrap()[0]["mapped"],
+        true
+    );
+    let (a, b) = tokio::join!(lea.run(&f.pool, &rules), paul.run(&f.pool, &rules));
+    let a = a.unwrap();
+    let b = b.unwrap();
+    for (reply, key, title) in [(&a, "9007199254740992", "L"), (&b, "9007199254740993", "P")] {
+        assert_eq!(reply["records"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            reply["records"][0]["values"],
+            json!({"id":key,"title":title})
+        );
+    }
+    let selected = ListOwnInput {
+        record: Some(serde_json::from_value(a["records"][0]["record"].clone()).unwrap()),
+        ..input.clone()
+    };
+    assert!(
+        Call::List(&f.paul, &selected, None)
+            .run(&f.pool, &rules)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        Call::List(&f.lea, &selected, None)
+            .run(&f.pool, &rules)
+            .await
+            .unwrap(),
+        json!({"records":[{"id":"9007199254740992","title":"L"}]})
+    );
+
+    // The usual worker context may not activate this RLS branch. The marker
+    // cannot be installed by app SQL even with a wildcard application role.
+    let state = ContextState {
+        user_id: Some(f.lea.identity.user_id),
+        is_delegated: true,
+        effective_perms: vec![rules[0].own_key("read"), rules[0].invoke()],
+        ..Default::default()
+    };
+    let mut tx = DataAccess::app(app, &state, "worker", TIMEOUT_INTERACTIVE_MS)
+        .begin(&f.pool)
+        .await
+        .unwrap();
+    let customer: Option<i64> = sqlx::query_scalar("SELECT rootcx_system.orm_customer_id($1)")
+        .bind(app)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(customer, None);
+    assert!(
+        sqlx::query("SELECT set_config('rootcx.mcp_mapping',$1,true)")
+            .bind(format!("{app}:{}", f.lea.identity.user_id))
+            .execute(&mut *tx)
+            .await
+            .is_err()
+    );
+    tx.rollback().await.unwrap();
+
+    rules[0].record_selection = false;
+    rules[0].fields = vec!["title".into()];
+    assert_eq!(
+        lea.run(&f.pool, &rules).await.unwrap(),
+        json!({"records":[{"title":"L"}]})
+    );
+    rules[0].mapped = false;
+    assert!(lea.run(&f.pool, &rules).await.is_err());
+    rules[0].mapped = true;
+    for name in ["customerId", "internal", "missing"] {
+        rules[0].fields = vec![name.into()];
+        assert!(lea.run(&f.pool, &rules).await.is_err());
+    }
+    rules[0].fields = vec!["title".into()];
+    sqlx::query("DELETE FROM rootcx_system.orm_identities WHERE app_id=$1 AND user_id=$2")
+        .bind(app)
+        .bind(f.lea.identity.user_id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert!(lea.run(&f.pool, &rules).await.is_err());
+}
+
+#[test]
+fn record_selection_requires_an_approved_id_and_unambiguous_source() {
+    let mut config: Value = serde_json::from_str(RULES).unwrap();
+    config[0]["fields"] = json!(["id", "amount"]);
+    config[0]["recordSelection"] = json!(true);
+    config[1]["sourceOperation"] = json!("expenses");
+    assert!(policy::parse(&config.to_string()).is_ok());
+    for (n, field, value) in [
+        (0, "recordSelection", json!(false)),
+        (0, "fields", json!(["amount"])),
+        (0, "mapped", json!(true)),
+        (1, "approvalRequired", json!(false)),
+        (1, "sourceOperation", Value::Null),
+        (1, "sourceOperation", json!("missing")),
+        (1, "appId", json!("other")),
+        (1, "policy", json!("other")),
+    ] {
+        let mut bad = config.clone();
+        bad[n][field] = value;
+        assert!(policy::parse(&bad.to_string()).is_err(), "{field}");
+    }
+    let mut alias = config[1].clone();
+    alias["operation"] = json!("bypass");
+    alias.as_object_mut().unwrap().remove("sourceOperation");
+    config.as_array_mut().unwrap().push(alias);
+    assert!(policy::parse(&config.to_string()).is_err());
+    for record in [
+        Value::Null,
+        json!({"id":"missing_version"}),
+        json!({"id":"x","version":"x","userId":"x"}),
+    ] {
+        assert!(
+            serde_json::from_value::<ListOwnInput>(json!({"operation":"expenses","record":record}))
+                .is_err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn decisions_are_pinned_to_a_live_record_and_to_one_effect_per_destination() {
+    let mut f = fixture().await;
+    f.rules[0].fields.push("id".into());
+    f.rules[0].record_selection = true;
+    f.rules[1].source_operation = Some("expenses".into());
+    let mut req = request("reimbursement", "42.00");
+    assert!(f.create(&f.lea, &req).await.is_err());
+    let list = ListOwnInput {
+        operation: "expenses".into(),
+        record: None,
+    };
+    let read = Call::List(&f.lea, &list, None);
+    let load = || async {
+        let reply = read.run(&f.pool, &f.rules).await.unwrap();
+        let row = &reply["records"][0];
+        let reference: RecordRef = serde_json::from_value(row["record"].clone()).unwrap();
+        assert_eq!(row["values"], json!({"amount":"42.00","id":reference.id}));
+        reference
+    };
+    let reference = load().await;
+    let input = ListOwnInput {
+        record: Some(reference.clone()),
+        ..list.clone()
+    };
+    let exact = Call::List(&f.lea, &input, None);
+    assert_eq!(
+        exact.run(&f.pool, &f.rules).await.unwrap()["records"][0]["id"],
+        reference.id
+    );
+    assert!(
+        Call::List(&f.paul, &input, None)
+            .run(&f.pool, &f.rules)
+            .await
+            .is_err()
+    );
+    req.record = Some(reference.clone());
+    req.values.insert("amount".into(), json!("99.00"));
+    assert!(f.create(&f.lea, &req).await.is_err());
+    req.values.insert("amount".into(), json!("42.00"));
+    assert_eq!(f.create(&f.lea, &req).await.unwrap()["status"], "pending");
+    let decision = approve(&f.lea, &req);
+    let mut preview = approve(&f.lea, &req);
+    preview.approve = None;
+    assert!(f.review(&preview).await.is_err());
+    sqlx::query("UPDATE rootcx_system.rbac_roles SET permissions=array_append(permissions,$1) WHERE name=$2")
+        .bind(f.rules[1].permission("review")).bind(format!("{}_reviewer",f.app))
+        .execute(&f.pool).await.unwrap();
+    let review = f.review(&preview).await.unwrap();
+    assert_eq!(
+        review["source"],
+        json!({"id":reference.id,"amount":"42.00"})
+    );
+    assert_eq!(review["status"], "pending");
+    assert_eq!(f.count("reimbursement").await, 0);
+
+    // Updating hidden fields or changing and restoring the amount never
+    // revives a former version, even when updated_at is not application-managed.
+    let change = format!("UPDATE {}.expense SET amount=$2 WHERE id=$1", f.app);
+    for amount in [85, 42] {
+        sqlx::query(&change)
+            .bind(reference.id.parse::<Uuid>().unwrap())
+            .bind(amount)
+            .execute(&f.pool)
+            .await
+            .unwrap();
+    }
+    assert!(exact.run(&f.pool, &f.rules).await.is_err());
+    assert!(f.review(&decision).await.is_err());
+    assert!(f.review(&preview).await.is_err());
+    let current = load().await;
+    assert_ne!(reference.version, current.version);
+    req.record = Some(current.clone());
+    assert!(f.create(&f.lea, &req).await.is_err());
+    req.request_id = Uuid::new_v4();
+    assert_eq!(f.create(&f.lea, &req).await.unwrap()["status"], "pending");
+    let mut other = req.clone();
+    other.request_id = Uuid::new_v4();
+    assert_eq!(f.create(&f.lea, &other).await.unwrap()["status"], "pending");
+    let first = approve(&f.lea, &req);
+    let second = approve(&f.lea, &other);
+    let app = &f.app;
+    // Refuse rather than decide against a writer's uncommitted source.
+    let mut racing = f.pool.begin().await.unwrap();
+    sqlx::query(&format!("UPDATE {app}.expense SET memo='busy'"))
+        .execute(&mut *racing)
+        .await
+        .unwrap();
+    assert!(f.review(&first).await.is_err());
+    racing.rollback().await.unwrap();
+    for change in [
+        "reimbursement SET amount=999",
+        "expense SET memo='different'",
+    ] {
+        sqlx::raw_sql(&format!(
+            "CREATE OR REPLACE FUNCTION {app}.adjust() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $$
+             BEGIN UPDATE {app}.{change}; RETURN NEW; END $$;
+             CREATE TRIGGER adjust AFTER INSERT ON {app}.reimbursement
+             FOR EACH ROW EXECUTE FUNCTION {app}.adjust();"
+        )).execute(&f.pool).await.unwrap();
+        assert!(f.review(&first).await.is_err());
+        assert_eq!(f.count("reimbursement").await, 0);
+        sqlx::query(&format!("DROP TRIGGER adjust ON {app}.reimbursement"))
+            .execute(&f.pool)
+            .await
+            .unwrap();
+    }
+    let (a, b) = tokio::join!(f.review(&first), f.review(&second));
+    assert_ne!(a.is_ok(), b.is_ok());
+    let approved = if a.is_ok() { &first } else { &second };
+    assert_eq!(f.review(approved).await.unwrap()["status"], "created");
+    assert_eq!(f.count("reimbursement").await, 1);
+    let row: (String,String,Uuid) = sqlx::query_as(
+        "SELECT source_record,source_version,effect_id FROM rootcx_system.mcp_writes WHERE request_id=$1")
+        .bind(approved.request_id).fetch_one(&f.pool).await.unwrap();
+    assert_eq!(row.0, current.id);
+    assert_eq!(row.1, current.version);
+    let details: Value = sqlx::query_scalar(
+        "SELECT details FROM rootcx_system.governance_evidence WHERE kind='mcp.business'
+         AND details->>'effect_id'=$1 AND action='approve' AND allowed",
+    )
+    .bind(row.2.to_string())
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(details["record"], json!(current));
+    assert!(!details.to_string().contains("42.00"));
 }

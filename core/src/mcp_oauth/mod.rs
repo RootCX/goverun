@@ -24,7 +24,9 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 pub(crate) use browser::{bind_oidc, oidc_return, verify_oidc};
-pub(crate) use grant::{Grant, authenticate, require_managed_issuer, revalidate, revalidate_in};
+pub(crate) use grant::{
+    Grant, authenticate, human_permissions, locked_permissions, revalidate, revalidate_in,
+};
 #[cfg(test)]
 pub(crate) use tests::test_grant;
 
@@ -51,6 +53,8 @@ pub(crate) fn router() -> Router<SharedRuntime> {
         .route("/oauth/token", post(token::exchange))
         .route("/oauth/revoke", post(token::revoke))
         .route("/api/v1/mcp/grants", get(grant::list))
+        .route("/api/v1/mcp/admin/grants", get(grant::inventory))
+        .route("/api/v1/mcp/admin/grants/revoke", post(grant::intervene))
         .route(
             "/api/v1/mcp/grants/{id}",
             axum::routing::delete(grant::disconnect),
@@ -94,9 +98,9 @@ async fn metadata(axum::Extension(conf): Settings) -> Json<serde_json::Value> {
         "token_endpoint": format!("{origin}/oauth/token"),
         "revocation_endpoint": format!("{origin}/oauth/revoke"),
         "authorization_response_iss_parameter_supported": true,
-        // Client ID Metadata Documents §9.2. The operator pre-registers
-        // URL identifiers and their metadata. Never fetch client input.
-        "client_id_metadata_document_supported": conf.clients.iter().any(|c| c.client_id.starts_with("https://")),
+        // draft-ietf-oauth-client-id-metadata-document-03 §9.2 permits
+        // pre-registration. Resolve only operator-pinned metadata locally.
+        "client_id_metadata_document_supported": conf.clients.iter().any(|c| c.metadata_document),
         "token_endpoint_auth_methods_supported": methods,
         "revocation_endpoint_auth_methods_supported": methods,
         "response_types_supported": ["code"],

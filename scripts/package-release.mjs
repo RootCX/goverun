@@ -35,7 +35,7 @@ const save = (path, data) => writeFileSync(join(dist, path), data)
 try {
   mkdirSync(join(dist,'runtime/docker'), { recursive: true })
   for (const file of ['package.json','bin.mjs','project.mjs','remote.mjs','schema.mjs','source.mjs','compose-source.mjs','samples.mjs','check.mjs','trial.mjs','console.mjs','company.mjs','local.mjs','down.mjs','display.mjs','accounts.mjs','authenticator.mjs','passkeys.mjs','vendor/uqr.mjs','mounts.mjs']) copy('cli/'+file, join(dist,file))
-  copyFiles('skills/goverun', join(dist,'skills/goverun'), ['SKILL.md', 'scripts/ready.mjs', 'agents/openai.yaml', 'references/postgresql.md', 'references/operations.md'])
+  copyFiles('skills/goverun', join(dist,'skills/goverun'), ['SKILL.md', 'scripts/ready.mjs', 'agents/openai.yaml', 'references/postgresql.md', 'references/operations.md', 'references/assistants.md'])
   copy('NOTICE',join(dist,'NOTICE'))
   copy('LICENSE.md',join(dist,'LICENSE.md'))
   copy('cli/README.md',join(dist,'README.md'))

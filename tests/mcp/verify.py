@@ -249,6 +249,10 @@ def delegation(a, b, sql, admin, lea, c, provider):
         provider.mode = mode
         invoke(False)
     for remove in ["role", "grant"]:
+        # Reconnect within the paused turn. A new authenticator window can
+        # take longer than the provider's timeout on a fast test machine.
+        if remove == "grant":
+            lea.wait_for_code()
         provider.mode = "pause"
         provider.entered.clear()
         provider.resume.clear()

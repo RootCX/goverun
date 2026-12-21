@@ -1,13 +1,16 @@
 use super::*;
 use crate::{
     api_error::ApiError,
-    auth::identity::Identity,
-    governance::{audit, request_audit},
+    auth::identity::{ExpiringIdentity, Identity},
+    governance::{audit, authority, request_audit},
 };
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State, rejection::JsonRejection},
     http::request::Parts,
 };
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, Row};
 use std::collections::HashSet;
 
@@ -123,10 +126,7 @@ pub(crate) async fn revalidate_in(db: &mut PgConnection, id: Uuid) -> Result<Gra
     live(db, Some(id), None).await
 }
 
-pub(crate) async fn require_managed_issuer(
-    db: &mut PgConnection,
-    user: Uuid,
-) -> Result<(), ApiError> {
+async fn require_managed_issuer(db: &mut PgConnection, user: Uuid) -> Result<(), ApiError> {
     if crate::extensions::oidc::managed_tenant() {
         sqlx::query(
             "SELECT p.id FROM rootcx_system.users u JOIN rootcx_system.oidc_providers p
@@ -141,6 +141,55 @@ pub(crate) async fn require_managed_issuer(
         .ok_or_else(unauthorized)?;
     }
     Ok(())
+}
+
+// Keep assignments and inherited grants stable until the checked effect commits.
+pub(crate) async fn locked_permissions(
+    db: &mut PgConnection,
+    user: Uuid,
+) -> Result<Vec<String>, sqlx::Error> {
+    let roles: Vec<String> = sqlx::query_scalar(
+        "SELECT role FROM rootcx_system.rbac_assignments WHERE user_id=$1 ORDER BY role FOR SHARE",
+    )
+    .bind(user)
+    .fetch_all(&mut *db)
+    .await?;
+    sqlx::query(
+        "SELECT name FROM rootcx_system.rbac_roles
+         WHERE name=ANY(rootcx_system.expand_roles($1)) ORDER BY name FOR SHARE",
+    )
+    .bind(roles)
+    .execute(&mut *db)
+    .await?;
+    sqlx::query_scalar("SELECT rootcx_system.resolve_permissions($1)")
+        .bind(user)
+        .fetch_one(db)
+        .await
+}
+
+// A direct approval or tenant-wide intervention requires a revocable human
+// session, including on federated installations. A service JWT is insufficient.
+pub(crate) async fn human_permissions(
+    db: &mut PgConnection,
+    caller: &ExpiringIdentity,
+) -> Result<Vec<String>, ApiError> {
+    let user = caller.identity.user_id;
+    sqlx::query(
+        "SELECT u.id FROM rootcx_system.users u
+         JOIN rootcx_system.sessions s ON s.user_id=u.id AND s.id=$3
+         WHERE u.id=$1 AND u.kind='human' AND NOT u.is_system AND u.disabled_at IS NULL
+           AND clock_timestamp() < least(to_timestamp($2),s.expires_at)
+           AND NOT EXISTS (SELECT FROM rootcx_system.public_execution_principals WHERE user_id=u.id)
+         FOR SHARE OF u,s",
+    )
+    .bind(user)
+    .bind(caller.expires_at as f64)
+    .bind(caller.session_id)
+    .fetch_optional(&mut *db)
+    .await?
+    .ok_or_else(|| ApiError::Forbidden("A human session is required".into()))?;
+    require_managed_issuer(db, user).await?;
+    Ok(locked_permissions(db, user).await?)
 }
 
 async fn live(
@@ -238,4 +287,232 @@ pub(super) async fn disconnect(
     }
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Filter {
+    user: Option<Uuid>,
+    client: Option<String>,
+    policy: Option<String>,
+    after: Option<Uuid>,
+}
+
+// Make a missing or ambiguous selector an error, never a tenant-wide default.
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+enum Target {
+    Grant { id: Uuid },
+    User { id: Uuid },
+    Client { id: String },
+    Policy { id: String },
+    All {},
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Revocation {
+    target: Target,
+    confirm: Option<String>,
+}
+
+struct Operator {
+    actor: Uuid,
+    trace: Uuid,
+    permission: &'static str,
+}
+
+impl Operator {
+    async fn begin(
+        pool: &PgPool,
+        caller: &ExpiringIdentity,
+        permission: &'static str,
+        action: &str,
+    ) -> Result<(Self, sqlx::Transaction<'static, sqlx::Postgres>), ApiError> {
+        let op = Self {
+            actor: caller.identity.user_id,
+            trace: audit::trace().unwrap_or_else(Uuid::new_v4),
+            permission,
+        };
+        let mut tx = pool.begin().await?;
+        let allowed = match human_permissions(&mut tx, caller).await {
+            Ok(perms) => authority::has_permission(&perms, permission),
+            Err(ApiError::Forbidden(_) | ApiError::Unauthorized(_)) => false,
+            Err(e) => return Err(e),
+        };
+        if !allowed {
+            op.event(&mut tx, action, false, json!({})).await?;
+            tx.commit().await?;
+            return Err(ApiError::Forbidden("MCP administration denied".into()));
+        }
+        Ok((op, tx))
+    }
+
+    async fn event(
+        &self,
+        db: &mut PgConnection,
+        action: &str,
+        allowed: bool,
+        details: Value,
+    ) -> Result<(), ApiError> {
+        sqlx::query("SELECT rootcx_system.append_evidence('mcp.oauth',$1,$2,NULL,$3,$4,$5,$6)")
+            .bind(self.trace)
+            .bind(self.actor)
+            .bind(action)
+            .bind(allowed)
+            .bind(self.permission)
+            .bind(details)
+            .execute(db)
+            .await?;
+        Ok(())
+    }
+}
+
+// Inventory includes unredeemed grants and grants suspended by a role change.
+// They must remain revocable even when they cannot currently authorize a call.
+pub(super) async fn inventory(
+    State(rt): State<SharedRuntime>,
+    axum::Extension(conf): Settings,
+    caller: ExpiringIdentity,
+    Query(filter): Query<Filter>,
+) -> Result<Json<Value>, ApiError> {
+    let (op, mut tx) = Operator::begin(rt.pool(), &caller, "admin:mcp.read", "inventory").await?;
+    // Restrict evidence to registered identifiers. Never store raw query text.
+    if filter
+        .client
+        .as_ref()
+        .is_some_and(|id| conf.client(id).is_none())
+        || filter
+            .policy
+            .as_ref()
+            .is_some_and(|id| !conf.clients.iter().any(|c| c.policy == *id))
+    {
+        op.event(
+            &mut tx,
+            "inventory",
+            false,
+            json!({"reason":"unknown_target"}),
+        )
+        .await?;
+        tx.commit().await?;
+        return Err(ApiError::BadRequest("Unknown MCP client or policy".into()));
+    }
+    let mut grants: Vec<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('id',g.id,'user_id',g.user_id,'email',u.email,
+            'client_id',g.client_id,'policy',g.policy,'scope',g.scope,
+            'created_at',g.created_at,'expires_at',g.expires_at)
+         FROM rootcx_system.mcp_grants g JOIN rootcx_system.users u ON u.id=g.user_id
+         WHERE g.revoked_at IS NULL AND g.expires_at>statement_timestamp()
+           AND ($1::uuid IS NULL OR g.user_id=$1) AND ($2::text IS NULL OR g.client_id=$2)
+           AND ($3::text IS NULL OR g.policy=$3) AND ($4::uuid IS NULL OR g.id>$4)
+         ORDER BY g.id LIMIT 201",
+    )
+    .bind(filter.user)
+    .bind(&filter.client)
+    .bind(&filter.policy)
+    .bind(filter.after)
+    .fetch_all(&mut *tx)
+    .await?;
+    let next = (grants.len() > 200).then(|| grants[199]["id"].clone());
+    grants.truncate(200);
+    op.event(
+        &mut tx,
+        "inventory",
+        true,
+        json!({
+            "count":grants.len(),"after":filter.after,"user_id":filter.user,
+            "client_id":filter.client,"policy":filter.policy
+        }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"grants":grants,"next":next,"trace":op.trace})))
+}
+
+pub(super) async fn intervene(
+    State(rt): State<SharedRuntime>,
+    axum::Extension(conf): Settings,
+    caller: ExpiringIdentity,
+    input: Result<Json<Revocation>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Json(Revocation { target, confirm }) =
+        input.map_err(|_| ApiError::BadRequest("Specify one MCP revocation target".into()))?;
+    let permission = match target {
+        Target::Grant { .. } => "admin:mcp.revoke",
+        _ => "admin:mcp.revoke_all",
+    };
+    let action = if confirm.is_some() {
+        "revoke"
+    } else {
+        "preview"
+    };
+    let (op, mut tx) = Operator::begin(rt.pool(), &caller, permission, action).await?;
+    let (grant, user, client, policy) = match &target {
+        Target::Grant { id } => (Some(*id), None, None, None),
+        Target::User { id } => (None, Some(*id), None, None),
+        Target::Client { id } if conf.client(id).is_some() => (None, None, Some(id), None),
+        Target::Policy { id } if conf.clients.iter().any(|c| c.policy == *id) => {
+            (None, None, None, Some(id))
+        }
+        Target::All {} => (None, None, None, None),
+        _ => {
+            op.event(&mut tx, action, false, json!({"reason":"unknown_target"}))
+                .await?;
+            tx.commit().await?;
+            return Err(ApiError::BadRequest("Unknown MCP client or policy".into()));
+        }
+    };
+    // The operator confirms the exact set on this tenant. Never widen the
+    // update to a new consent that arrives between selection and commit.
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM rootcx_system.mcp_grants
+         WHERE revoked_at IS NULL AND expires_at>statement_timestamp()
+           AND ($1::uuid IS NULL OR id=$1) AND ($2::uuid IS NULL OR user_id=$2)
+           AND ($3::text IS NULL OR client_id=$3) AND ($4::text IS NULL OR policy=$4)
+         ORDER BY id FOR UPDATE",
+    )
+    .bind(grant)
+    .bind(user)
+    .bind(client)
+    .bind(policy)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut hash = Sha256::new();
+    hash.update(json!(["mcp.revoke", conf.origin, op.actor, target]).to_string());
+    for id in &ids {
+        hash.update(id.as_bytes());
+    }
+    let plan = hex::encode(hash.finalize());
+    let matched = confirm.as_ref().is_none_or(|value| *value == plan);
+    let details = json!({"target":target,"count":ids.len(),"plan_sha256":plan});
+    op.event(&mut tx, action, matched, details).await?;
+    if !matched {
+        tx.commit().await?;
+        return Err(ApiError::Conflict(
+            "Review the current MCP revocation plan".into(),
+        ));
+    }
+    if confirm.is_some() {
+        sqlx::query(
+            "WITH revoked AS (
+                UPDATE rootcx_system.mcp_grants SET revoked_at=clock_timestamp()
+                WHERE id=ANY($1) AND revoked_at IS NULL
+                RETURNING id,user_id,client_id,scope,policy,revision)
+             SELECT rootcx_system.append_evidence('mcp.oauth',$2,$3,user_id,'admin_disconnect',true,$4,
+                jsonb_build_object('grant_id',id,'client_id',client_id,'scope',scope,
+                    'policy',policy,'policy_revision',revision))
+             FROM revoked",
+        )
+        .bind(&ids)
+        .bind(op.trace)
+        .bind(op.actor)
+        .bind(permission)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(Json(
+        json!({"target":target,"count":ids.len(),"plan":plan,"trace":op.trace,
+        "revoked":confirm.is_some()}),
+    ))
 }

@@ -88,10 +88,14 @@ Goverun sits between your users and the apps you deploy. Your app handles busine
 1. **Deployment.** Goverun runs each app in its own container. On Kubernetes, Goverun can build your app from source in a separate namespace. The operator deploys the approved image in the tenant’s namespace. Users share the app’s pods. Network policies limit which services those pods can reach.
 2. **Identity.** Core authenticates each request and checks the caller’s roles. If the caller has access, Core forwards their identity and a short-lived ticket to the app. Revoking access blocks the next request.
 3. **Data access.** Your app binds the ticket to each transaction through a local SQL connector. PostgreSQL enforces row and column permissions on governed tables, even when a query omits a filter. The next transaction needs its own ticket binding, even on a reused connection.
-4. **Delegation.** Core checks permissions for files, tools, and workflows. When an agent acts on a user’s behalf, both the user and every agent in the chain must have permission. Delegation can only narrow access. [Connect an assistant over MCP](./deploy/onprem/README.md#connect-an-assistant) to let employees use approved tools with their own account.
+4. **Delegation.** Core checks permissions for files, tools, and workflows. When an agent acts on a user’s behalf, both the user and every agent in the chain must have permission. Delegation can only narrow access.
 5. **Audit.** A trace ID links requests to access decisions and committed changes. PostgreSQL writes the audit entry in the same transaction as the tracked change. If the transaction rolls back, so does the entry.
 
 The [governance model](./GOVERNANCE-MODEL.md) explains how to protect individual reads, restrict transfers, and [handle data once it reaches your app](./GOVERNANCE-MODEL.md#trust-boundaries).
+
+### Connect an assistant
+
+Employees can use [approved tools from their assistant](./deploy/onprem/README.md#connect-an-assistant) with a personal connection. For a shared agent, [deploy a compatible HTTP service](./deploy/onprem/README.md#host-an-agent-on-the-cluster) and authorize that deployment. Core keeps the employee’s identity while the agent proposes tool calls. An independent reviewer can [approve a request tied to a specific record](./cli/README.md#review-a-proposed-record).
 
 ### Connect your ORM
 

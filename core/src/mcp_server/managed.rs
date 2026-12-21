@@ -130,10 +130,12 @@ impl Assistant {
         let live = mcp_oauth::revalidate(self.runtime.pool(), grant.id)
             .await
             .map_err(|_| "connection unavailable")?;
+        let tasks = mcp_agents::preview(&live.policy, &permissions);
         Ok(Json(ToolOutput {
             result: json!({
                 "operations": operations,
-                "agents": mcp_agents::preview(&live.policy, &permissions)
+                "agents": tasks.iter().map(|t|&t.agent).collect::<Vec<_>>(),
+                "tasks": tasks
             }),
         }))
     }

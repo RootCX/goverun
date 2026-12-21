@@ -1,7 +1,7 @@
-use super::{Call, Denied, ExpiringIdentity, Grant, Operation, Result, locked_permissions};
+use super::{Call, Denied, ExpiringIdentity, Grant, Operation, RecordRef, Result, Target};
 use crate::{
     data_types::{FieldType, FieldTypes},
-    governance::{authority, cross_app_mutations},
+    governance::{authority, collection_reads, cross_app_mutations},
 };
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -37,42 +37,30 @@ pub(super) async fn reviewer(
     db: &mut PgConnection,
     reviewer: &ExpiringIdentity,
     rule: &Operation,
+    review: bool,
 ) -> Result<()> {
-    let signer = reviewer.identity.user_id;
-    // Even a still-valid Core access token must have a revocable session,
-    // including on federated installations.
-    let session_id = reviewer.session_id.ok_or(Denied)?;
-    sqlx::query(
-        "SELECT u.id FROM rootcx_system.users u
-         JOIN rootcx_system.sessions s ON s.user_id=u.id AND s.id=$3
-         WHERE u.id=$1 AND u.kind='human' AND NOT u.is_system AND u.disabled_at IS NULL
-           AND clock_timestamp() < least(to_timestamp($2),s.expires_at)
-           AND NOT EXISTS (SELECT FROM rootcx_system.public_execution_principals WHERE user_id=u.id)
-         FOR SHARE OF u,s",
-    )
-    .bind(signer)
-    .bind(reviewer.expires_at as f64)
-    .bind(session_id)
-    .fetch_one(&mut *db)
-    .await?;
-    crate::mcp_oauth::require_managed_issuer(db, signer)
+    let perms = crate::mcp_oauth::human_permissions(db, reviewer)
         .await
         .map_err(|_| Denied)?;
-    let perms = locked_permissions(db, signer).await?;
-    if !authority::has_permission(&perms, &rule.permission("approve")) {
+    if !authority::has_permission(&perms, &rule.permission("approve"))
+        || (review || rule.source_operation.is_some())
+            && !authority::has_permission(&perms, &rule.permission("review"))
+    {
         return Err(Denied);
     }
     Ok(())
 }
 
 pub(super) struct Write<'a> {
-    id: Uuid,
+    pub id: Uuid,
     pub values: &'a Map<String, Value>,
-    decision: Option<(Uuid, bool)>,
+    pub record: Option<&'a RecordRef>,
+    decision: Option<(Uuid, Option<bool>)>,
 }
 
 pub(super) enum Transition {
     Pending,
+    Review,
     Create,
     Reject,
     Replay(String),
@@ -84,19 +72,34 @@ impl<'a> Write<'a> {
             Call::Create(_, input) => Self {
                 id: input.request_id,
                 values: &input.values,
+                record: input.record.as_ref(),
                 decision: None,
             },
             Call::Decision(reviewer, d) => Self {
                 id: d.request_id,
                 values: &d.values,
+                record: d.record.as_ref(),
                 decision: Some((reviewer.identity.user_id, d.approve)),
             },
             _ => return Err(Denied),
         };
-        if write.id.is_nil() {
+        if write.id.is_nil() || write.record.is_some_and(|r| !r.valid()) {
             return Err(Denied);
         }
         Ok(write)
+    }
+
+    // A linked request may add approved input fields, but a value that
+    // also appears in the source projection cannot be silently replaced.
+    pub fn check_source(&self, types: &FieldTypes, source: &Value) -> Result<()> {
+        for (name, value) in self.values {
+            if let Some(actual) = source.get(name)
+                && !same_value(&types.get(name).ok_or(Denied)?.field_type, value, actual)
+            {
+                return Err(Denied);
+            }
+        }
+        Ok(())
     }
 
     pub async fn reserve(
@@ -104,10 +107,11 @@ impl<'a> Write<'a> {
         db: &mut PgConnection,
         grant: &Grant,
         rule: &Operation,
-        installation: Uuid,
-        manifest: &Value,
+        target: &Target,
+        source: Option<&Operation>,
     ) -> Result<Transition> {
         let user = grant.identity.user_id;
+        let installation = target.installation;
         // Exact parameter equality, independent of JSON object key order. No
         // raw values are retained in the ledger or business decision evidence.
         let ordered: std::collections::BTreeMap<_, _> = self.values.iter().collect();
@@ -118,19 +122,28 @@ impl<'a> Write<'a> {
             self.id,
             rule,
             installation,
-            manifest,
+            &target.binding,
             ordered,
         ))
         .map_err(|_| Denied)?;
-        let binding = Sha256::digest(data).to_vec();
+        let mut digest = Sha256::new().chain_update(data);
+        if let Some(record) = self.record {
+            digest.update(serde_json::to_vec(&(source, record)).map_err(|_| Denied)?);
+        }
+        let binding = digest.finalize().to_vec();
         if self.decision.is_none() {
             let inserted = sqlx::query(
                 "INSERT INTO rootcx_system.mcp_writes
-                    (requester_id,request_id,mandate_id,installation_id,operation,binding,expires_at)
-                 VALUES($1,$2,$3,$4,$5,$6,least(to_timestamp($7),clock_timestamp()+interval '15 minutes'))
+                    (requester_id,request_id,mandate_id,installation_id,operation,binding,expires_at,
+                     source_operation,source_entity,source_record,source_version,effect_entity)
+                 VALUES($1,$2,$3,$4,$5,$6,least(to_timestamp($7),clock_timestamp()+interval '15 minutes'),
+                        $8,$9,$10,$11,$12)
                  ON CONFLICT DO NOTHING",
             ).bind(user).bind(self.id).bind(grant.id).bind(installation).bind(&rule.operation)
-                .bind(&binding).bind(grant.expires_at as f64).execute(&mut *db).await?;
+                .bind(&binding).bind(grant.expires_at as f64)
+                .bind(&rule.source_operation).bind(source.map(|s| &s.entity))
+                .bind(self.record.map(|r| &r.id)).bind(self.record.map(|r| &r.version))
+                .bind(source.map(|_| &rule.entity)).execute(&mut *db).await?;
             if inserted.rows_affected() == 1 {
                 return Ok(if rule.approval_required {
                     Transition::Pending
@@ -153,6 +166,11 @@ impl<'a> Write<'a> {
         .fetch_one(db)
         .await?;
         if let Some((reviewer, allowed)) = self.decision {
+            let Some(allowed) = allowed else {
+                return (status == "pending" && source.is_some())
+                    .then_some(Transition::Review)
+                    .ok_or(Denied);
+            };
             if status == "pending" {
                 return Ok(if allowed {
                     Transition::Create
@@ -200,11 +218,36 @@ impl<'a> Write<'a> {
         {
             return Err(Denied);
         }
-        row["id"]
+        let effect = row["id"]
             .as_str()
             .ok_or(Denied)?
-            .parse()
-            .map_err(|_| Denied)
+            .parse::<Uuid>()
+            .map_err(|_| Denied)?;
+        if rule.approval_required {
+            // RETURNING precedes AFTER triggers. Confirm the final projected
+            // values using the same scoped mutation context before attesting.
+            sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
+                .execute(&mut *db)
+                .await?;
+            let projection = columns.keys().cloned().collect::<Vec<_>>();
+            let persisted = collection_reads::published(
+                db,
+                &columns,
+                &rule.app_id,
+                &rule.entity,
+                &projection,
+                &json!({"id":effect,(owner):user}),
+                &json!({}),
+                &Map::new(),
+                collection_reads::PublicationRead::One,
+            )
+            .await
+            .map_err(|_| Denied)?;
+            if persisted != row {
+                return Err(Denied);
+            }
+        }
+        Ok(effect)
     }
 
     pub async fn finish(
@@ -216,6 +259,7 @@ impl<'a> Write<'a> {
     ) -> Result<(Value, &'static str)> {
         let (status, event) = match transition {
             Transition::Pending => ("pending", "pending"),
+            Transition::Review => ("pending", "reviewed"),
             Transition::Replay(status) => (status.as_str(), "replay"),
             Transition::Create => ("created", "created"),
             Transition::Reject => ("rejected", "rejected"),

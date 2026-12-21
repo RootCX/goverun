@@ -1,8 +1,12 @@
 //! A hosted agent proposes function calls. Only Core owns credentials,
 //! chooses the next destination and dispatches the authorized operation.
+mod resources;
 mod responses;
+mod workload;
+pub(crate) use workload::reserved;
 
 use std::{
+    collections::BTreeSet,
     sync::{Arc, OnceLock},
     time::Duration,
 };
@@ -29,13 +33,24 @@ const MAX_DEPTH: usize = 4;
 const MAX_CALLS: u8 = 12;
 const DENIED: &str = "Agent task unavailable or not permitted";
 static AGENTS: OnceLock<Vec<Agent>> = OnceLock::new();
+// Same bounded admission as native ingress. Queue time is charged to the
+// task deadline, and admission revalidates the entire connection after waiting.
+static ADMISSION: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(128);
 static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(32);
 
 #[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct InvokeInput {
     /// An entry point returned by list_operations. The operator fixes the task.
     agent: String,
+    /// Exact record returned by list_own when the task requires a selection.
+    #[serde(default)]
+    #[schemars(with = "mcp_business::RecordRef")]
+    record: Option<mcp_business::RecordRef>,
+    /// Only for a configured file inspection. The model cannot change this ID.
+    #[serde(default)]
+    #[schemars(with = "String")]
+    file_id: Option<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -45,11 +60,15 @@ struct Agent {
     agent: String,
     #[serde(default)]
     entry: bool,
-    endpoint: String,
+    source_operation: Option<String>,
+    endpoint: Option<String>,
+    workload: Option<workload::Workload>,
     model: String,
     instructions: String,
     #[serde(default)]
     operations: Vec<String>,
+    #[serde(default)]
+    resources: Vec<resources::Resource>,
     #[serde(default)]
     children: Vec<String>,
     outcomes: Vec<String>,
@@ -73,15 +92,9 @@ fn find<'a>(all: &'a [Agent], policy: &str, id: &str) -> Option<&'a Agent> {
 fn parse(raw: &str, local: bool) -> Option<Vec<Agent>> {
     let rules: Vec<Agent> = serde_json::from_str(raw).ok()?;
     for (index, r) in rules.iter().enumerate() {
-        let endpoint = url::Url::parse(&r.endpoint).ok()?;
-        let local_http =
-            local && endpoint.scheme() == "http" && endpoint.host_str() == Some("127.0.0.1");
-        if !(endpoint.scheme() == "https" || local_http)
-            || !endpoint.username().is_empty()
-            || endpoint.password().is_some()
-            || endpoint.query().is_some()
-            || endpoint.fragment().is_some()
-            || !endpoint.path().ends_with("/responses")
+        if r.resources.iter().enumerate().any(|(i, res)| {
+            !res.valid() || r.resources[..i].iter().any(|other| other.name == res.name)
+        }) || !workload::valid(r, local)
             || r.token
                 .as_ref()
                 .is_some_and(|t| t.is_empty() || !t.bytes().all(|b| b.is_ascii_graphic()))
@@ -111,8 +124,44 @@ fn parse(raw: &str, local: bool) -> Option<Vec<Agent>> {
     // Check the graph at installation as well as during admission.
     for rule in &rules {
         scope(&rules, rule)?;
+        if rule.source_operation.is_some() && !rule.entry {
+            return None;
+        }
+        if rule.entry {
+            projections(&rules, rule)?;
+        }
     }
     Some(rules)
+}
+
+// An entry selects either one operation and one record across the graph,
+// or only operations whose policy allows a collection read.
+fn projections(all: &[Agent], entry: &Agent) -> Option<BTreeSet<&'static str>> {
+    let mut result = BTreeSet::new();
+    let source = entry.source_operation.as_deref();
+    let mut pending = vec![entry];
+    let mut seen = std::collections::HashSet::new();
+    let mut has_source = false;
+    while let Some(node) = pending.pop() {
+        if !seen.insert(&node.agent) {
+            continue;
+        }
+        if source.is_some() && !node.resources.is_empty() {
+            return None;
+        }
+        result.extend(node.resources.iter().map(resources::Resource::projection));
+        for op in &node.operations {
+            let selected = mcp_business::record_selection(&entry.policy, op);
+            if selected != source.is_some() || source.is_some_and(|s| s != op) {
+                return None;
+            }
+            has_source |= selected;
+        }
+        for child in &node.children {
+            pending.push(find(all, &entry.policy, child)?);
+        }
+    }
+    (has_source == source.is_some()).then_some(result)
 }
 
 // The task ceiling includes only the reachable graph. Memoize the largest
@@ -136,6 +185,7 @@ fn scope(all: &[Agent], node: &Agent) -> Option<Vec<String>> {
         } else {
             seen.push((node.agent.clone(), depth));
             out.push(format!("app:{}:invoke", node.principal()));
+            out.extend(node.resources.iter().flat_map(resources::Resource::scope));
             for op in &node.operations {
                 out.extend(mcp_business::read_scope(&node.policy, op)?);
             }
@@ -170,6 +220,12 @@ pub(crate) async fn install(pool: &PgPool) -> Result<(), RuntimeError> {
             .ok_or_else(|| RuntimeError::Config("Invalid GOVERUN_MCP_AGENTS policy".into()))?;
         let mut tx = pool.begin().await.map_err(RuntimeError::Schema)?;
         for agent in &rules {
+            if let Some(workload) = &agent.workload {
+                workload
+                    .reserve(&mut tx)
+                    .await
+                    .map_err(RuntimeError::Schema)?;
+            }
             let name = agent.principal();
             let id = agent_user_id(&name);
             let email = format!("agent+{name}@localhost");
@@ -189,7 +245,28 @@ pub(crate) async fn install(pool: &PgPool) -> Result<(), RuntimeError> {
     Ok(())
 }
 
-pub(crate) fn preview(policy: &str, permissions: &[String]) -> Vec<String> {
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TaskInfo {
+    pub agent: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_operation: Option<String>,
+    pub inspections: BTreeSet<&'static str>,
+    pub accepts_file_id: bool,
+}
+
+impl TaskInfo {
+    pub fn label(&self) -> String {
+        let mut parts = vec![self.agent.clone()];
+        if let Some(op) = &self.source_operation {
+            parts.push(format!("one selected {op} record"));
+        }
+        parts.extend(self.inspections.iter().map(|s| s.to_string()));
+        parts.join(" · ")
+    }
+}
+
+pub(crate) fn preview(policy: &str, permissions: &[String]) -> Vec<TaskInfo> {
     AGENTS
         .get()
         .into_iter()
@@ -199,7 +276,15 @@ pub(crate) fn preview(policy: &str, permissions: &[String]) -> Vec<String> {
                 && a.entry
                 && has_permission(permissions, &format!("app:{}:invoke", a.principal()))
         })
-        .map(|a| a.agent.clone())
+        .filter_map(|a| {
+            let inspections = projections(AGENTS.get()?, a)?;
+            Some(TaskInfo {
+                agent: a.agent.clone(),
+                source_operation: a.source_operation.clone(),
+                accepts_file_id: inspections.contains("file size"),
+                inspections,
+            })
+        })
         .collect()
 }
 
@@ -238,12 +323,24 @@ struct Task<'a> {
     trace: Uuid,
     frames: Vec<Uuid>,
     budget: u8,
+    target: Option<mcp_business::RecordRef>,
+    selected: bool,
+    file: Option<Uuid>,
 }
 
 // Do not forward cached data or a previous tool result after a reduction
 // in authority, even when the remaining rights still allow invocation.
 async fn live_rights(auth: &AgentAuthority, pool: &PgPool) -> Result<Vec<String>, String> {
     let current = auth.revalidate(pool).await.map_err(|_| DENIED)?;
+    for principal in auth.lineage() {
+        let node = AGENTS
+            .get()
+            .and_then(|agents| agents.iter().find(|a| a.principal() == *principal))
+            .ok_or(DENIED)?;
+        if let Some(workload) = &node.workload {
+            workload.address(pool).await?;
+        }
+    }
     if auth
         .ceiling()
         .iter()
@@ -267,9 +364,14 @@ impl Task<'_> {
         } else {
             path.last().map(|id| agent_user_id(id))
         };
-        let details = json!({"grant_id":self.grant.id,"client_id":self.grant.client_id,
+        let workload = path
+            .last()
+            .and_then(|id| self.rules.iter().find(|r| r.principal() == *id))
+            .and_then(|r| r.workload.as_ref());
+        let details = json!({"workload_app_id":workload.map(|w|&w.app_id),"deployment_id":workload.map(|w|w.deployment_id),"grant_id":self.grant.id,"client_id":self.grant.client_id,
             "policy":self.grant.policy, "execution":self.frames.last(),
-            "parent_execution":self.frames.iter().rev().nth(1),"chain":path,"effective":rights,"app_id":path.last()});
+            "parent_execution":self.frames.iter().rev().nth(1),"chain":path,"effective":rights,"app_id":path.last(),
+            "file_id":self.file,"selected":self.selected});
         sqlx::query("SELECT rootcx_system.append_evidence('mcp.agent',$1,$2,$3,$4,$5,NULL,$6)")
             .bind(self.trace)
             .bind(actor)
@@ -329,16 +431,40 @@ impl Task<'_> {
         loop {
             self.budget = self.budget.checked_sub(1).ok_or(DENIED)?;
             live_rights(auth, self.pool).await?;
-            let proposal = conversation.next().await?;
+            let proposal = conversation.next(self.pool).await?;
             let permissions = live_rights(auth, self.pool).await?;
             let result = match proposal {
                 responses::Proposal::Done(outcome) => return Ok(outcome),
-                responses::Proposal::Read(input) if agent.operations.contains(&input.operation) => {
+                responses::Proposal::Read(operation) if agent.operations.contains(&operation) => {
+                    let input = mcp_business::ListOwnInput {
+                        operation,
+                        record: self.target.clone(),
+                    };
                     let result =
                         mcp_business::list_own(self.pool, self.grant, input, Some(&permissions))
                             .await;
                     self.record(auth.lineage(), "list_own", result.is_ok(), &permissions)
                         .await?;
+                    let data = result?;
+                    self.selected |= self.target.is_some();
+                    data
+                }
+                responses::Proposal::Inspect(name) => {
+                    let resource = agent
+                        .resources
+                        .iter()
+                        .find(|r| r.name == name)
+                        .ok_or(DENIED)?;
+                    let result = resource
+                        .read(self.pool, auth, &permissions, self.file)
+                        .await;
+                    self.record(
+                        auth.lineage(),
+                        &format!("inspect:{}", resource.name),
+                        result.is_ok(),
+                        &permissions,
+                    )
+                    .await?;
                     result?
                 }
                 responses::Proposal::Child(id)
@@ -362,7 +488,7 @@ pub(crate) async fn invoke(
     input: InvokeInput,
     trace: Uuid,
 ) -> Result<Value, String> {
-    let _slot = SLOTS.try_acquire().map_err(|_| "Agent capacity reached")?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     let rules = AGENTS.get().map(Vec::as_slice).unwrap_or_default();
     let mut task = Task {
         pool,
@@ -371,10 +497,30 @@ pub(crate) async fn invoke(
         trace,
         frames: Vec::new(),
         budget: MAX_CALLS,
+        target: input.record,
+        file: input.file_id,
+        selected: false,
     };
-    let Some(agent) = find(rules, &grant.policy, &input.agent).filter(|r| r.entry) else {
+    let Some(agent) = find(rules, &grant.policy, &input.agent).filter(|r| {
+        r.entry
+            && r.source_operation.is_some() == task.target.is_some()
+            && task
+                .target
+                .as_ref()
+                .is_none_or(mcp_business::RecordRef::valid)
+            && (task.file.is_none()
+                || projections(rules, r).is_some_and(|p| p.contains("file size")))
+    }) else {
         task.record(&[], "invoke", false, &[]).await?;
         return Err(DENIED.into());
+    };
+    let Ok(_admission) = ADMISSION.try_acquire() else {
+        task.record(&[], "capacity", false, &[]).await?;
+        return Err("Agent capacity reached".into());
+    };
+    let Ok(Ok(_slot)) = tokio::time::timeout(Duration::from_secs(8), SLOTS.acquire()).await else {
+        task.record(&[], "capacity", false, &[]).await?;
+        return Err("Agent capacity reached".into());
     };
     let origin = Origin {
         grant: grant.id,
@@ -382,7 +528,11 @@ pub(crate) async fn invoke(
         policy: grant.policy.clone(),
     };
     let run = task.run(agent, AgentSource::Origin(Arc::new(origin)));
-    match tokio::time::timeout(Duration::from_secs(60), run).await {
+    match tokio::time::timeout_at(deadline, run).await {
+        Ok(Ok(_)) if task.target.is_some() && !task.selected => {
+            task.record(&[], "selection", false, &[]).await?;
+            Err(DENIED.into())
+        }
         Ok(Ok(outcome)) => Ok(json!({"outcome":outcome})),
         Ok(Err(_)) => Err(DENIED.into()),
         Err(_) => {

@@ -145,6 +145,16 @@ impl Contract {
             .is_some_and(|t| t.protected_read == Some(true))
     }
 
+    pub(crate) fn mapped_read_owner(&self, table: &str, fields: &[String]) -> Option<&str> {
+        let t = self.tables.get(table)?;
+        (self.version == 2
+            && t.scope == Some(Scope::Mapped)
+            && !self.protected_read(table)
+            && t.owner != "id"
+            && fields.iter().all(|f| t.select.contains(f)))
+        .then_some(&t.owner)
+    }
+
     /// A direct user collection may expose only explicit ORM projections.
     /// The implicit ID and owner grants are for internal use. Recorded write
     /// effects require a UUID key, and fixed inputs cannot omit required data.

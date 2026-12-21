@@ -9,11 +9,16 @@ use url::Url;
 #[serde(deny_unknown_fields)]
 pub(super) struct Client {
     pub client_id: String,
+    #[serde(alias = "client_name")]
     pub name: String,
     pub redirect_uris: Vec<String>,
     pub scopes: Vec<String>,
     pub policy: String,
     pub client_secret_sha256: Option<String>,
+    // The operator has verified and pinned the document's ID, name and
+    // redirect URIs out of band. An HTTPS client ID alone is not evidence.
+    #[serde(default)]
+    pub metadata_document: bool,
 }
 
 pub(super) struct Config {
@@ -122,6 +127,7 @@ fn clients(raw: &str) -> Option<Vec<Client>> {
             && Url::parse(&client.client_id)
                 .is_ok_and(|uri| uri.path() != "/" && uri.query().is_none());
         if (!key(&client.client_id, 128) && !url_id)
+            || (client.metadata_document && (!url_id || client.client_secret_sha256.is_some()))
             || !ids.insert(&client.client_id)
             || crate::manifest::validate_new_ident(&client.policy, "policy").is_err()
             || client.name.trim().is_empty()
@@ -226,6 +232,28 @@ mod tests {
             "https://core.test?x",
         ] {
             assert!(!valid_origin(origin));
+        }
+    }
+
+    #[test]
+    fn only_a_pinned_public_document_enables_cimd() {
+        let mut entry = json!({"client_id":"https://client.test/metadata.json","client_name":"Client",
+            "policy":"staff","scopes":["mcp:read"],"redirect_uris":["https://client.test/callback"]});
+        assert!(!clients(&json!([entry]).to_string()).unwrap()[0].metadata_document);
+        entry["metadata_document"] = json!(true);
+        assert!(clients(&json!([entry]).to_string()).unwrap()[0].metadata_document);
+        for (field, invalid) in [
+            ("client_secret_sha256", json!("0".repeat(64))),
+            ("client_id", json!("opaque")),
+            ("client_id", json!("https://client.test")),
+            ("client_name", json!(" ")),
+            ("name", json!("other")),
+            ("redirect_uris", json!([])),
+            ("metadata_document", json!("yes")),
+        ] {
+            let mut item = entry.clone();
+            item[field] = invalid;
+            assert!(clients(&json!([item]).to_string()).is_none(), "{field}");
         }
     }
 

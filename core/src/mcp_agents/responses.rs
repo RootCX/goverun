@@ -1,15 +1,16 @@
 //! Stateless, client-executed function tools using the Responses wire format.
 //! Rebuild history from validated calls; never follow a provider-supplied
 //! continuation, URL, role, bearer token or executable tool definition.
-use super::{Agent, DENIED, InvokeInput};
-use crate::mcp_business::ListOwnInput;
+use super::{Agent, DENIED};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::OnceLock;
 
 const LIMIT: usize = 256 * 1024;
 
 pub(super) enum Proposal {
-    Read(ListOwnInput),
+    Read(String),
+    Inspect(String),
     Child(String),
     Done(String),
 }
@@ -33,6 +34,14 @@ impl<'a> Conversation<'a> {
         if !agent.operations.is_empty() {
             tools.push(function("list_own", "operation", &agent.operations));
         }
+        if !agent.resources.is_empty() {
+            let names = agent
+                .resources
+                .iter()
+                .map(|r| r.name.clone())
+                .collect::<Vec<_>>();
+            tools.push(function("inspect_resource", "name", &names));
+        }
         if !agent.children.is_empty() {
             tools.push(function("invoke_agent", "agent", &agent.children));
         }
@@ -45,7 +54,7 @@ impl<'a> Conversation<'a> {
         }
     }
 
-    pub async fn next(&mut self) -> Result<Proposal, String> {
+    pub async fn next(&mut self, pool: &sqlx::PgPool) -> Result<Proposal, String> {
         static HTTP: OnceLock<Result<reqwest::Client, reqwest::Error>> = OnceLock::new();
         let http = HTTP
             .get_or_init(|| {
@@ -56,7 +65,11 @@ impl<'a> Conversation<'a> {
             })
             .as_ref()
             .map_err(|_| DENIED)?;
-        let mut request = http.post(&self.agent.endpoint);
+        let mut request = match (&self.agent.endpoint, &self.agent.workload) {
+            (Some(endpoint), None) => http.post(endpoint),
+            (None, Some(workload)) => workload.request(pool).await?,
+            _ => return Err(DENIED.into()),
+        };
         if let Some(token) = self.agent.token.as_ref() {
             request = request.bearer_auth(token);
         }
@@ -101,12 +114,36 @@ impl<'a> Conversation<'a> {
                     .as_str()
                     .filter(|v| v.len() <= 512)
                     .ok_or(DENIED)?;
+                // A model can select a configured edge, never supply a record,
+                // identity or any other field accepted on the public MCP API.
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Read {
+                    operation: String,
+                }
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Child {
+                    agent: String,
+                }
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Inspect {
+                    name: String,
+                }
                 let action = match item["name"].as_str() {
-                    Some("list_own") => {
-                        Proposal::Read(serde_json::from_str(args).map_err(|_| DENIED)?)
-                    }
+                    Some("inspect_resource") => Proposal::Inspect(
+                        serde_json::from_str::<Inspect>(args)
+                            .map_err(|_| DENIED)?
+                            .name,
+                    ),
+                    Some("list_own") => Proposal::Read(
+                        serde_json::from_str::<Read>(args)
+                            .map_err(|_| DENIED)?
+                            .operation,
+                    ),
                     Some("invoke_agent") => Proposal::Child(
-                        serde_json::from_str::<InvokeInput>(args)
+                        serde_json::from_str::<Child>(args)
                             .map_err(|_| DENIED)?
                             .agent,
                     ),

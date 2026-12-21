@@ -101,10 +101,14 @@ impl Access {
         let connect = authority::has_permission(&rights, &client.permission());
         let write = scope.split(' ').any(|s| s == "mcp:write");
         let (operations, agents) = if connect {
-            let operations = crate::mcp_business::preview(pool, &client.policy, write, &rights)
-                .await
-                .map_err(|_| INTERNAL)?;
-            let agents = crate::mcp_agents::preview(&client.policy, &rights);
+            let operations =
+                crate::mcp_business::preview(pool, subject, &client.policy, write, &rights)
+                    .await
+                    .map_err(|_| INTERNAL)?;
+            let agents = crate::mcp_agents::preview(&client.policy, &rights)
+                .into_iter()
+                .map(|a| a.label())
+                .collect();
             (operations, agents)
         } else {
             (vec![], vec![])
@@ -145,7 +149,7 @@ impl Access {
                         .map(escape)
                         .collect::<Vec<_>>()
                         .join(", ");
-                    let restriction = match key {
+                    let mut restriction = match key {
                         "createFields" if op["approvalRequired"] == true => {
                             " · separate approval required".to_owned()
                         }
@@ -156,6 +160,17 @@ impl Access {
                         },
                         _ => String::new(),
                     };
+                    if key == "fields" {
+                        if op["mapped"] == true {
+                            restriction.push_str(" · your linked customer account only");
+                        }
+                        if op["recordSelection"] == true {
+                            restriction
+                                .push_str(" · includes versions for selecting individual records");
+                        }
+                    } else if let Some(source) = op["sourceOperation"].as_str() {
+                        restriction.push_str(&format!(" · tied to one version of {}. Authorized reviewers can see the selected fields.", escape(source)));
+                    }
                     html.push_str(&format!(
                         "<li>{verb} <strong>{name}</strong> ({names}){restriction}</li>"
                     ));
@@ -234,13 +249,16 @@ mod tests {
             connect: true,
             write: true,
             operations: vec![
-                json!({"operation":"claims","fields":["amount"],"maxRows":1,"createFields":["price"],"approvalRequired":true}),
+                json!({"operation":"claims","mapped":true,"recordSelection":true,"sourceOperation":"<items>","fields":["amount"],"maxRows":1,"createFields":["price"],"approvalRequired":true}),
             ],
             agents: vec!["<agent>".into()],
         };
         let details = access.details();
         for word in [
             "claims",
+            "linked customer account",
+            "includes versions",
+            "one version of &lt;items&gt;",
             "amount",
             "price",
             "blocked if more than one record matches",

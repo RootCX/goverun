@@ -23,8 +23,10 @@ class Handler(BaseHTTPRequestHandler):
         assert req["store"] is False
         finance = req["model"] == "finance"
         name = "invoke_agent" if finance else "list_own"
-        assert [x["name"] for x in req["tools"]] == [name]
         args = {"agent": "travel"} if finance else {"operation": "expenses"}
+        if not finance and state.resource is not None:
+            name, args = "inspect_resource", state.resource
+        assert [x["name"] for x in req["tools"]] == [name]
         item = {
             "type": "function_call",
             "call_id": "c",
@@ -61,10 +63,20 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
 
+class TestServer(ThreadingHTTPServer):
+    request_queue_size = 128
+
+    def handle_error(self, request, client_address):
+        self.failed = True
+        super().handle_error(request, client_address)
+
+
 @contextmanager
 def inference():
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+    with TestServer(("127.0.0.1", 0), Handler) as server:
+        server.failed = False
         server.returned = []
+        server.resource = None
         server.entered, server.resume = Event(), Event()
         server.mode = "normal"
         thread = Thread(target=server.serve_forever, daemon=True)
@@ -75,3 +87,4 @@ def inference():
             server.resume.set()
             server.shutdown()
             thread.join()
+        assert not server.failed, "The model fixture failed while serving a request"

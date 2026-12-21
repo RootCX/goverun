@@ -28,11 +28,15 @@ class Person:
         self.seed = secrets.token_hex(20)
         self.step = 0
 
-    def credentials(self):
-        step = max(self.step + 1, int(time.time()) // 30 - 1)
-        while step > int(time.time()) // 30 + 1:
+    def wait_for_code(self):
+        while self.step >= int(time.time()) // 30 + 1:
             time.sleep(0.25)
-        self.step = step
+
+    def credentials(self):
+        self.wait_for_code()
+        # A previous-window code can expire while a busy Core verifies the password.
+        self.step = max(self.step + 1, int(time.time()) // 30)
+        step = self.step
         mac = hmac.digest(bytes.fromhex(self.seed), struct.pack(">Q", step), hashlib.sha1)
         value = struct.unpack_from(">I", mac, mac[-1] & 15)[0] & 0x7FFFFFFF
         return dict(email=self.email, password=self.password, code=f"{value % 1000000:06}")

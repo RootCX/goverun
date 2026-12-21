@@ -449,7 +449,7 @@ goverun roles assign expense_assistant "$EMAIL"
 
 Add `https://core.example.com/mcp` as a remote Streamable HTTP server in the assistant. Choose the registered OAuth client and sign in. Call `list_operations` and then `list_own` with `{"operation":"expenses"}`. Core selects the owner from the authorization. Clients cannot supply a user, filter or SQL statement.
 
-Managed mode replaces the workspace tools on `/mcp`. Leave `mcpSecret` unset to retain the existing workspace endpoint. Only pre-registered client IDs and redirects are accepted. For a Client ID Metadata Document, verify its HTTPS URL, client name and redirect URIs out of band and register them together. Core resolves only these local entries. There is no dynamic registration or fetching of client documents.
+Managed mode replaces the workspace tools on `/mcp`. Leave `mcpSecret` unset to retain the existing workspace endpoint. Only pre-registered client IDs and redirects are accepted. For a public client that requires a [Client ID Metadata Document](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-client-id-metadata-document-03#section-9.2), verify the document out of band. Pin its HTTPS URL as `client_id`, copy its `client_name` and `redirect_uris`, and set `"metadata_document": true`. Only verified public registrations enable this discovery flag. Omit the client secret for this flow. Core resolves only these local entries. There is no dynamic registration or fetching of client documents.
 
 A public client ID identifies a configuration. It does not attest a particular device, process or person at the keyboard. Do not share a personal connection across users.
 
@@ -483,7 +483,18 @@ The client calls `create_own` with `operation`, a fresh UUID `requestId` and `va
 
 Approval creates one record. It does not execute a payment or approve a pre-existing row. The approval policy covers that MCP operation. Review other permissions separately, including direct application writes. Core stores a binding to the request, so your review flow must supply the original values.
 
-Only directly owned entities with supported scalar fields qualify. For ORM contracts use active user scope and explicit selectable or insertable columns. Shared, mapped, parent-owned and protected fields require a different policy. A read limit is a count, never a selector for a particular document version.
+For ORM access, start with a directly owned entity and explicit selectable or insertable columns. A v2 mapped table can opt into read-only access with `"mapped": true` if it has a separate owner column, a verified customer link and no protected read. Shared and parent-owned tables, implicit fields and mapped writes are outside this contract.
+
+### Bind an approval to one record
+
+For two expenses with the same amount, the amount alone cannot identify the one to reimburse.
+
+1. Add `"recordSelection": true` and `"fields": ["id", "amount"]` to the `expenses` read operation. The source must have change tracking enabled.
+2. Add `"sourceOperation": "expenses"` to the `reimbursement` operation above. Both operations must use the same app. Keep `approvalRequired` enabled. Grant the independent reviewer both `app:mcp_expenses:mcp:reimbursement.review` and `app:mcp_expenses:mcp:reimbursement.approve`.
+3. Reconnect after updating the policy. From `list_own`, select one result and pass its exact `record` object, including the version, to `create_own`. Send the returned `proposal` privately to the [reviewer](../../cli/README.md#review-a-proposed-record).
+4. The reviewer signs in separately and runs `goverun approvals review < proposal.json`. Check the requester, original record, proposed values and server. Approve with the review fingerprint or reject the request.
+
+Core rechecks the source, both accounts and the proposal before committing. A source change requires a new proposal. Matching field names must have matching values. The effect ledger permits one creation per source row and destination entity in that installation. A busy source table can temporarily block a versioned read. Retry after concurrent writes finish. A creation here records a request. Any external payment needs its own controls.
 
 ### Run a delegated task
 
@@ -523,6 +534,41 @@ goverun roles assign travel_read agent+mcp.pilot.travel@localhost
 
 Call `invoke_agent` with `{"agent":"finance"}`. The endpoint must return a single proposed function call or an allowed final message per turn. Core supplies function outputs on the next request. Hosted tasks are read-only and bounded to four levels, twelve turns and sixty seconds. An interrupted task must be started again. A new task has no access to the old conversation. Native internal tools or subagents inside a provider do not acquire a Goverun identity.
 
+To restrict the whole chain to a selected record, add `"sourceOperation": "expenses"` to the Finance entry and enable record selection on the read operation. Pass the original `record` to `invoke_agent`. Core supplies it to each read. A selected task cannot mix operations or inspect separate resources.
+
+### Host an agent on the cluster
+
+Use the [normal app deployment](#deploy-an-app). The agent must accept `POST /v1/responses` on port 8080, suspend for client-executed functions and accept their results. Deploy an HTTP-only image without database credentials. Do not grant users direct invocation of the hosting app.
+
+After `goverun deploy`, the operator checks the approved deployment ID and its image. In the corresponding agent entry, replace `endpoint` and `token` with this field, using your own IDs.
+
+```json
+{
+  "workload": {
+    "appId": "travel_agent",
+    "deploymentId": "04707a92-e4c0-49bf-a11f-dbb22f54ff83"
+  }
+}
+```
+
+Roll out the new policy to all Core replicas. The agent uses the existing workload mTLS route. Core sends no employee ticket to it. This activation is reserved for delegated use, including after a policy rollback. A replacement deployment needs a new approval and pin, even with the same image digest. Use a new deployment to return to ordinary application access. Upgrade all Core replicas and the operator before enabling this feature.
+
+### Limit what a task can inspect
+
+A task may inspect a file size, an owned workflow's latest status or the availability of one action. Add a `resources` array to the agent entry. For example, grant `app:mcp_expenses:invoke`, `app:mcp_expenses:mcp:document.inspect` and `app:mcp_expenses:files:read:own` to every principal in a file inspection.
+
+```json
+[
+  { "name": "document", "appId": "mcp_expenses", "read": { "kind": "fileSize" } },
+  { "name": "travel", "appId": "mcp_expenses", "read": { "kind": "workflowStatus", "workflow": "5e8a68aa-1ec3-4877-8f77-c64b89757042" } },
+  { "name": "review", "appId": "mcp_expenses", "read": { "kind": "actionAvailable", "action": "review" } }
+]
+```
+
+Each entry needs its own `app:APP:mcp:NAME.inspect` permission and `app:APP:invoke`. Action availability also requires `tool:list_actions`. The client selects its own file via `fileId` on `invoke_agent`. The agent can only propose `inspect_resource` with a configured name. File content, workflow inputs, outputs, errors and action execution remain outside these projections. `list_operations` returns the input requirements in `tasks`.
+
+Each Core replica accepts up to 128 tasks, with 32 running at once. Queued tasks wait at most eight seconds within the 60-second task budget. Reduce concurrency on a capacity refusal. Never automatically replay an ambiguous outcome.
+
 ### Review a connection
 
 ```sh
@@ -531,7 +577,7 @@ goverun connections revoke "$ID"
 goverun connections trace "$TRACE" --json
 ```
 
-The first two commands manage your own authorizations. Disconnect in Core even if you already signed out of the assistant. Trace lookup requires `admin:audit.read`. Use the trace from the HTTP response to inspect the subject, grant, policy, execution chain and decisions. A valid grant proves which authorization was used. Only a committed write proves a data change.
+The first two commands manage your own authorizations. For tenant-wide inventory and targeted or bulk revocation, use [the administrative commands](../../cli/README.md#manage-connections-across-a-tenant). Disconnect in Core even if you already signed out of the assistant. Trace lookup requires `admin:audit.read`. Use the trace from the HTTP response to inspect the subject, grant, policy, execution chain and decisions. A valid grant proves which authorization was used. Only a committed write proves a data change.
 
 ## Review an ORM deployment
 
@@ -910,6 +956,9 @@ restore_helm=(helm --kubeconfig "$conf" --kube-context "$ctx" -n "$destination")
 Verify a read and a write as a limited user before reopening traffic.
 
 ### Upgrade and rotate credentials
+
+Take an encrypted backup and test restoration before upgrading. An older Core may refuse an upgraded database when it does not recognize an applied migration. To return to that version, restore its backup onto fresh volumes with the matching keys. Account for writes since the backup before switching traffic.
+
 
 Take a backup and retain the current charts and images before `helm upgrade`. Freeze writes or plan to replay changes after the snapshot. If the previous Core cannot read a migrated schema, restore the pre-upgrade snapshot with its original binaries in a fresh namespace. Verify recovery before switching traffic.
 

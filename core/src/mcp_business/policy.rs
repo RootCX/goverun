@@ -22,11 +22,21 @@ pub(super) struct Operation {
     pub app_id: String,
     pub entity: String,
     pub fields: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub record_selection: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mapped: bool,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub source_operation: Option<String>,
     /// Reject the whole read if more matching rows exist. This is never
     /// supplied by a tool caller and cannot be used to select a single row.
     #[serde(
         default,
-        deserialize_with = "max_rows",
+        deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
     pub max_rows: Option<u16>,
@@ -38,8 +48,10 @@ pub(super) struct Operation {
 
 // Omission is intentional. A malformed limit (including null) must not
 // silently grant the broader default collection access.
-fn max_rows<'de, D: serde::Deserializer<'de>>(de: D) -> std::result::Result<Option<u16>, D::Error> {
-    u16::deserialize(de).map(Some)
+pub(super) fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    de: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(de).map(Some)
 }
 
 pub(super) fn parse(raw: &str) -> Result<Vec<Operation>> {
@@ -58,6 +70,13 @@ pub(super) fn parse(raw: &str) -> Result<Vec<Operation>> {
                 .max_rows
                 .is_some_and(|n| rule.fields.is_empty() || !(1..=1000).contains(&n))
             || rule.approval_required && rule.create_fields.is_empty()
+            || rule.record_selection && !rule.fields.iter().any(|name| name == "id")
+            || rule.mapped && !rule.create_fields.is_empty()
+            || rule.source_operation.is_some()
+                && (!rule.approval_required
+                    || rule.source(&rules).is_none_or(|source| {
+                        !source.record_selection || source.mapped || source.entity == rule.entity
+                    }))
         {
             return Err(Denied);
         }
@@ -66,9 +85,9 @@ pub(super) fn parse(raw: &str) -> Result<Vec<Operation>> {
         if !rule.create_fields.is_empty()
             && let Some(previous) = approvals.insert(
                 (&rule.policy, &rule.app_id, &rule.entity),
-                rule.approval_required,
+                (rule.approval_required, &rule.source_operation),
             )
-            && previous != rule.approval_required
+            && previous != (rule.approval_required, &rule.source_operation)
         {
             return Err(Denied);
         }
@@ -107,6 +126,13 @@ pub(super) fn rules() -> &'static [Operation] {
 }
 
 impl Operation {
+    pub fn source<'a>(&self, rules: &'a [Operation]) -> Option<&'a Operation> {
+        let name = self.source_operation.as_ref()?;
+        rules
+            .iter()
+            .find(|r| r.policy == self.policy && r.app_id == self.app_id && &r.operation == name)
+    }
+
     pub fn permission(&self, action: &str) -> String {
         format!("app:{}:mcp:{}.{}", self.app_id, self.operation, action)
     }
@@ -151,6 +177,15 @@ impl Operation {
                 "createFields": if create { self.create_fields.as_slice() } else { &[] },
                 "approvalRequired": create && self.approval_required,
             });
+            if read && self.record_selection {
+                description["recordSelection"] = json!(true);
+            }
+            if read && self.mapped {
+                description["mapped"] = json!(true);
+            }
+            if create && let Some(source) = &self.source_operation {
+                description["sourceOperation"] = json!(source);
+            }
             if read && let Some(max_rows) = self.max_rows {
                 description["maxRows"] = json!(max_rows);
             }
@@ -161,6 +196,11 @@ impl Operation {
     pub fn contract(&self, entity: &EntityContract) -> Result<(String, FieldTypes)> {
         row_access::validate_owner_field(entity).map_err(|_| Denied)?;
         let owner = row_access::owner_field(entity).ok_or(Denied)?;
+        let types = self.projection(entity, owner)?;
+        Ok((owner.into(), types))
+    }
+
+    pub fn projection(&self, entity: &EntityContract, owner: &str) -> Result<FieldTypes> {
         let types = data_types::field_types(entity).map_err(|_| Denied)?;
         if entity.is_derived()
             || row_access::owner_parent(entity).is_some()
@@ -187,7 +227,7 @@ impl Operation {
                 return Err(Denied);
             }
         }
-        Ok((owner.into(), types))
+        Ok(types)
     }
 
     pub fn check_values(&self, entity: &EntityContract, values: &Map<String, Value>) -> Result<()> {
@@ -237,4 +277,10 @@ pub(crate) fn read_scope(policy: &str, operation: &str) -> Option<[String; 3]> {
         .iter()
         .find(|r| r.policy == policy && r.operation == operation && !r.fields.is_empty())
         .map(|r| [r.permission("read"), r.own_key("read"), r.invoke()])
+}
+
+pub(crate) fn record_selection(policy: &str, operation: &str) -> bool {
+    rules()
+        .iter()
+        .any(|r| r.policy == policy && r.operation == operation && r.record_selection)
 }

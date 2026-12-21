@@ -5,6 +5,12 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+/// Use the same tenant CA and workload identity as the web ingress.
+pub(crate) fn agent_request(app: &str, address: &str) -> Result<reqwest::RequestBuilder, crate::api_error::ApiError> {
+    let (client, host) = super::native_ingress::upstream(&format!("pool_{app}"), address, true)?;
+    Ok(client.post(format!("https://{host}:8443/v1/responses")))
+}
+
 pub(crate) fn ingress_enabled() -> bool {
     std::env::var("ROOTCX_POOLED_INGRESS").as_deref() == Ok("1")
 }
@@ -28,6 +34,10 @@ pub(crate) async fn bootstrap(pool: &PgPool) -> Result<(), sqlx::Error> {
     let version: Option<i32> = sqlx::query_scalar("SELECT max(version) FROM pooled.version")
         .fetch_one(&mut *tx).await?;
     if version != Some(1) { return Err(sqlx::Error::Protocol("unsupported pooled schema revision".into())); }
+    // A replacement outside reviewed delivery has no deployment pin.
+    sqlx::query("ALTER TABLE pooled.workloads ADD COLUMN IF NOT EXISTS deployment_id uuid,
+        ADD COLUMN IF NOT EXISTS agent_only boolean NOT NULL DEFAULT false")
+        .execute(&mut *tx).await?;
     sqlx::raw_sql("CREATE TABLE IF NOT EXISTS pooled.http_audit (
         trace uuid PRIMARY KEY, started_at timestamptz NOT NULL DEFAULT clock_timestamp(), finished_at timestamptz,
         verb text NOT NULL, route text NOT NULL, actor uuid, status integer);
