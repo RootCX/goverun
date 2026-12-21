@@ -54,7 +54,7 @@ def sha(path):
 
 
 def sql(op, text):
-    return op.kube(*op.primary(), "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-d", "rootcx", body=text)
+    return op.kube(*op.primary("psql"), "-XqAt", "-v", "ON_ERROR_STOP=1", body=text)
 
 
 def image(op):
@@ -128,8 +128,8 @@ def backup(op):
         }
         dump = (
             op.k
-            + op.primary()
-            + ["pg_dump", "-Fc", "-d", "rootcx", "--no-subscriptions", "--no-publications"]
+            + op.primary("pg_dump")
+            + ["-Fc", "--no-subscriptions", "--no-publications"]
             + ["--exclude-table-data=" + name for name in VOLATILE]
         )
         target = dst / "database.cms"
@@ -224,7 +224,7 @@ def restore(op):
             access.append(f"""ALTER ROLE "pool_{app}" LOGIN PASSWORD '{password}';""")
         sql(op, "BEGIN;\n" + "\n".join(roles) + "\nCOMMIT;")
         subprocess.run(
-            op.k + op.primary() + ["pg_restore", "--single-transaction", "--exit-on-error", "-d", "rootcx"],
+            op.k + op.primary("pg_restore") + ["--single-transaction", "--exit-on-error"],
             stdin=clear,
             check=True,
         )

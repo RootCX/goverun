@@ -26,6 +26,15 @@ def render(chart, *settings):
 
 
 class Recovery(unittest.TestCase):
+    def test_database_client_role_is_independent_of_the_pod_uid(self):
+        operations = runpy.run_path(ONPREM / "recovery.py")["Operations"]
+        op = Mock()
+        op.kube.return_value = "pg-2"
+        for tool in ("psql", "pg_dump", "pg_restore"):
+            command = operations.primary(op, tool)
+            self.assertIn("pg-2", command)
+            self.assertEqual(command[command.index("--") + 1:], [tool, "-U", "postgres", "-d", "rootcx"])
+
     def test_restore_uses_target_routing_and_preserves_sandbox_requirement(self):
         operations = runpy.run_path(ONPREM / "recovery.py")["Operations"]
         op = Mock(h=["helm"], values=dict(podIdentity="assigned", webIngress={"perApp":True}))

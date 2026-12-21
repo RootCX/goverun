@@ -110,11 +110,12 @@ class Operations:
         return {"format":1,"namespace":self.a.namespace,"apps":apps,"secrets":protected,
                 "coreImage":self.values["coreImage"],"postgresImage":self.values["postgresImage"]}
 
-    def primary(self):
+    def primary(self, tool):
         pod=self.kube("get","clusters.postgresql.cnpg.io","pg","-o","jsonpath={.status.currentPrimary}")
         if not re.fullmatch("pg-[1-9][0-9]*",pod):
             raise RuntimeError("no managed primary")
-        return ["exec","-i",pod,"-c","postgres","--"]
+        # OpenShift assigns a numeric UID. libpq would use it as the database role.
+        return ["exec","-i",pod,"-c","postgres","--",tool,"-U","postgres","-d","rootcx"]
 
     def metrics(self):
         labels=json.dumps(self.a.namespace)
@@ -163,7 +164,7 @@ class Operations:
             cmd=self.k+["exec","deploy/postgres","--","sh","-ec",
                 'PGPASSWORD="$POSTGRES_PASSWORD" exec psql -XqAt -v ON_ERROR_STOP=1 -h /tmp -U rootcx -d rootcx -c "$1"', "audit", query]
             if self.values.get("cloudNativePG"):
-                cmd=self.k+self.primary()+["psql","-XqAt","-v","ON_ERROR_STOP=1","-d","rootcx","-c",query]
+                cmd=self.k+self.primary("psql")+["-XqAt","-v","ON_ERROR_STOP=1","-c",query]
             with subprocess.Popen(cmd,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE) as rows:
                 try: subprocess.run(self.encrypt(path),stdin=rows.stdout,check=True)
                 finally: rows.stdout.close()
