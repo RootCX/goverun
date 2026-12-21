@@ -131,7 +131,7 @@ operator() {
 
 web_deploy() {
   [[ -f "$project/Dockerfile" ]] || { echo "Add $project/Dockerfile or run ./goverun create $app." >&2; exit 1; }
-  echo "Building $app…"
+  echo "Building ${app}…"
   local image="${COMPOSE_PROJECT_NAME:-goverun}-app-$app:local"
   docker build -q -t "$image" "$project" >/dev/null
   umask 077
