@@ -13,6 +13,31 @@ const RULES: &str = r#"[
 ]"#;
 
 #[test]
+fn submissions_require_one_versioned_source_and_one_approval_route() {
+    let mut config: Value = serde_json::from_str(RULES).unwrap();
+    config[0]["fields"] = json!(["id", "amount"]);
+    config[0]["recordSelection"] = json!(true);
+    config[1]["sourceOperation"] = json!("expenses");
+    config[1]["submitVia"] = json!({"agent":"finance","outcome":"submit"});
+    assert!(policy::parse(&config.to_string()).is_ok());
+    for (field, value) in [
+        ("approvalRequired", json!(false)),
+        ("sourceOperation", json!(null)),
+        ("submitVia", json!(null)),
+        ("createFields", json!(["amount", "unselected"])),
+    ] {
+        let mut bad = config.clone();
+        bad[1][field] = value;
+        assert!(policy::parse(&bad.to_string()).is_err(), "{field}");
+    }
+    let mut alias = config[1].clone();
+    alias["operation"] = json!("another");
+    alias.as_object_mut().unwrap().remove("submitVia");
+    config.as_array_mut().unwrap().push(alias);
+    assert!(policy::parse(&config.to_string()).is_err());
+}
+
+#[test]
 fn rejects_ambiguous_destinations_and_unapproved_shapes() {
     let rules = policy::parse(RULES).unwrap();
     let config: Value = serde_json::from_str(RULES).unwrap();
@@ -154,7 +179,9 @@ async fn fixture() -> Fixture {
 
 impl Fixture {
     async fn create(&self, grant: &Grant, req: &CreateOwnInput) -> Reply {
-        Call::Create(grant, req).run(&self.pool, &self.rules).await
+        Call::Create(grant, req, None)
+            .run(&self.pool, &self.rules)
+            .await
     }
 
     async fn review(&self, req: &Decision) -> Reply {
@@ -195,6 +222,25 @@ async fn read_projects_only_owned_rows_for_each_principal_even_with_full_read() 
     );
     assert_eq!(a.unwrap(), json!({"records":[{"amount":"42.00"}]}));
     assert_eq!(b.unwrap(), json!({"records":[{"amount":"15.50"}]}));
+    for grant in [&f.lea, &f.paul] {
+        let ids: Value = sqlx::query_scalar(
+            "SELECT details->'record_ids' FROM rootcx_system.governance_evidence
+             WHERE kind='mcp.business' AND allowed AND details->>'grant_id'=$1",
+        )
+        .bind(grant.id.to_string())
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+        let own: Vec<String> = sqlx::query_scalar(&format!(
+            "SELECT id::text FROM {}.expense WHERE owner_id=$1",
+            f.app
+        ))
+        .bind(grant.identity.user_id)
+        .fetch_all(&f.pool)
+        .await
+        .unwrap();
+        assert_eq!(ids, json!(own));
+    }
     let rule = &f.rules[0];
     let ceiling = [rule.permission("read"), rule.own_key("read"), rule.invoke()];
     for partial in [&ceiling[..2], &ceiling[1..], &ceiling[..1]] {
@@ -277,6 +323,7 @@ async fn operator_row_limit_refuses_ambiguous_results_instead_of_truncating() {
     .await
     .unwrap();
     assert_eq!(denied["max_rows"], 1);
+    assert!(denied.get("record_ids").is_none());
     assert_eq!(denied["outcome"], "denied");
     assert!(!denied.to_string().contains("9.99"));
     f.rules[0].max_rows = Some(2);
@@ -632,7 +679,7 @@ async fn orm_v2_enforces_activation_column_acl_and_invoke_in_the_same_transactio
     let read = Call::List(&f.lea, &input, None);
     let mut req = request("items", "42.00");
     req.values = Map::from_iter([("lineAmount".into(), json!("42.00"))]);
-    let create = Call::Create(&f.lea, &req);
+    let create = Call::Create(&f.lea, &req, None);
     let all = ["*".to_string()];
     assert!(
         available(&f.pool, &f.lea, &all, &rules)
@@ -688,7 +735,7 @@ async fn orm_v2_enforces_activation_column_acl_and_invoke_in_the_same_transactio
     req.request_id = Uuid::new_v4();
     req.values.insert("memo".into(), json!("not writable"));
     assert!(
-        Call::Create(&f.lea, &req)
+        Call::Create(&f.lea, &req, None)
             .run(&f.pool, &rules)
             .await
             .is_err()

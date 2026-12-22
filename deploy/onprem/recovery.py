@@ -8,6 +8,7 @@ import os
 import re
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -66,8 +67,9 @@ class Operations:
         config.update(gatewayIP=gateway, webIngress=self.values.get("webIngress") or {},
                       podIdentity=self.values.get("podIdentity", "fixed"),runtimeClassName=runtime,
                       pullSecret=builds.get("pullSecret","") if builds.get("enabled") else "")
+        # Reserve stdout for the machine-readable recovery receipt.
         subprocess.run(self.h+["install",release,str(self.a.workload_chart),"-f","-","--wait","--timeout","4m"],
-                       input=json.dumps(config),text=True,check=True)
+                       input=json.dumps(config),text=True,check=True,stdout=sys.stderr)
 
     def scale(self,component,n):
         self.kube("scale","deploy/"+component,"--replicas="+str(n))
@@ -279,7 +281,7 @@ class Operations:
                 for table in ("workloads","routes"):
                     sql.append(f"UPDATE pooled.{table} SET address='{address}' FROM rootcx_system.app_installations i WHERE installation=i.id AND i.active AND i.app_id='{app}';")
             self.kube("exec","-i","deploy/postgres","--","sh","-ec",'PGPASSWORD="$POSTGRES_PASSWORD" exec psql -Xq -v ON_ERROR_STOP=1 -h /tmp -U rootcx -d rootcx',body="\n".join(sql+["COMMIT;"]))
-            subprocess.run(self.h+["upgrade",self.release,str(a.tenant_chart),"--reuse-values","--set","maintenance=false","--wait","--timeout","4m"],check=True)
+            subprocess.run(self.h+["upgrade",self.release,str(a.tenant_chart),"--reuse-values","--set","maintenance=false","--wait","--timeout","4m"],check=True,stdout=sys.stderr)
         return {"seconds_to_ready":round(time.monotonic()-t0,2),"checkpoint_unix":meta["checkpoint_unix"],"workloads":len(meta["apps"])}
 
 

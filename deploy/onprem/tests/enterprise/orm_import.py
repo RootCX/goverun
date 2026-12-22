@@ -29,18 +29,21 @@ def development(state):
     run = ["docker", "run", "--pull=never", "--rm"]
     subprocess.run(run + ["-d", "--name", db, "--tmpfs", "/data:rw,size=256m",
         "-p", "127.0.0.1::5432", "-e", "POSTGRES_DB=development", "-e", "POSTGRES_PASSWORD="+password,
-        "--user", "root", "--entrypoint", "/pg-entrypoint.sh",
+        "-e", "PGDATA=/data/pgdata", "--entrypoint", "/pg-entrypoint.sh",
         "ghcr.io/rootcx/postgresql@sha256:0b6588e34adb8ba0b34b87cb9799e0b1c6d56fec6397a8b0fb1a3874dd523c4d"],
         check=True, stdout=subprocess.DEVNULL)
     try:
         addr = subprocess.check_output(["docker","port",db,"5432"],text=True).strip()
         assert re.fullmatch(r"127\.0\.0\.1:\d+",addr)
         url = f"postgresql://postgres:{password}@{addr}/development"
-        conn = ["docker","exec",db,"psql","-XqAt","-v","ON_ERROR_STOP=1","-U","postgres","-d","development","-c"]
+        env = dict(PATH=os.environ["PATH"], PGHOST="127.0.0.1", PGPORT=addr.split(":")[1],
+                   PGUSER="postgres", PGDATABASE="development", PGPASSWORD=password)
+        def sql(statement, **options):
+            return subprocess.run(["psql", "-XqAtw", "-v", "ON_ERROR_STOP=1", "-c", statement],
+                                  env=env, **options)
+
         for _ in range(60):
-            if subprocess.run(["psql","-XqAtw","-c","SELECT 1"],env=dict(os.environ,PGHOST="127.0.0.1",
-                    PGPORT=addr.split(":")[1],PGUSER="postgres",PGDATABASE="development",PGPASSWORD=password),
-                    stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode == 0:
+            if sql("SELECT 1", capture_output=True).returncode == 0:
                 break
             time.sleep(.5)
         else:
@@ -48,8 +51,8 @@ def development(state):
         subprocess.run(run+["--network","container:"+db,"-e","DATABASE_URL",
             "goverun-claims:development-"+name, "python3","/app.py","migrate"],
             env=dict(os.environ,DATABASE_URL=f"postgresql://postgres:{password}@127.0.0.1:5432/development"),check=True)
-        subprocess.run(conn+["INSERT INTO expenses(employee_id,title) VALUES(gen_random_uuid(),'dev row')"],check=True)
-        yield url, lambda sql: subprocess.run(conn+[sql],check=True)
+        sql("INSERT INTO expenses(employee_id,title) VALUES(gen_random_uuid(),'dev row')", check=True)
+        yield url, lambda statement: sql(statement, check=True)
     finally:
         subprocess.run(["docker","stop",db],stdout=subprocess.DEVNULL,check=True)
 

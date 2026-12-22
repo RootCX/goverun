@@ -94,25 +94,16 @@ impl Target {
         tx = self
             .restrict(tx, rule, "read", subject, audit.trace)
             .await?;
-        let mut rows = if rule.record_selection || rule.mapped {
-            self.select(&mut tx, rule, subject, record).await?
-        } else {
-            read_projection(&mut tx, &self.types, rule, &self.owner, subject).await?
-        };
+        let (ids, mut data) = self.select(&mut tx, rule, subject, record).await?;
         restore_core(&mut tx).await?;
-        let data = rows.as_array_mut().ok_or(Denied)?;
         if rule.record_selection {
-            let ids = data
-                .iter()
-                .map(|row| row["id"].as_str().ok_or(Denied))
-                .collect::<Result<Vec<_>>>()?;
             let versions: HashMap<String, i64> = sqlx::query_as(
                 "SELECT record_id,max(id) FROM rootcx_system.audit_log
                  WHERE table_schema=$1 AND table_name=$2 AND record_id=ANY($3) GROUP BY record_id",
             )
             .bind(&rule.app_id)
             .bind(&rule.entity)
-            .bind(ids)
+            .bind(&ids)
             .fetch_all(&mut *tx)
             .await?
             .into_iter()
@@ -128,7 +119,7 @@ impl Target {
                 ))
                 .map_err(|_| Denied)?,
             );
-            for row in &mut *data {
+            for row in &mut data {
                 let id = row["id"].as_str().ok_or(Denied)?.to_owned();
                 let change = versions.get(&id).copied().unwrap_or_default();
                 let version = hex::encode(
@@ -147,10 +138,14 @@ impl Target {
                 }
             }
         }
-        audit.details["row_count"] = json!(data.len());
-        if (rule.mapped || rule.record_selection) && rows.to_string().len() > 4 * 1024 * 1024 {
+        let rows = Value::Array(data);
+        if rows.to_string().len() > 4 * 1024 * 1024 {
             return Err(Denied);
         }
+        // Capture keys from the same authorized snapshot without expanding
+        // the fields returned to the assistant or recording business values.
+        audit.details["row_count"] = json!(ids.len());
+        audit.details["record_ids"] = json!(ids);
         Ok((tx, rows))
     }
 
@@ -160,13 +155,13 @@ impl Target {
         rule: &Operation,
         subject: Uuid,
         record: Option<&RecordRef>,
-    ) -> Result<Value> {
+    ) -> Result<(Vec<String>, Vec<Value>)> {
         // Generic collection filters treat numeric IDs as floats. Compare
         // native UUIDs and mapped integer keys without precision loss.
         let mut fields = self.types.clone();
         fields.retain(|name, _| rule.fields.contains(name));
         let projection = data_types::row_json("t", &fields);
-        let projection = if fields.contains_key("id") {
+        let projection = if (rule.record_selection || rule.mapped) && fields.contains_key("id") {
             format!("({projection}) || jsonb_build_object('id',t.id::text)")
         } else {
             projection
@@ -192,15 +187,20 @@ impl Target {
         } else {
             usize::from(rule.max_rows.unwrap_or(10_000))
         };
+        let order = if rule.record_selection || rule.mapped {
+            "t.id".to_owned()
+        } else {
+            format!("t.{} DESC, t.id", q(rule.fields.first().ok_or(Denied)?))
+        };
         let sql = format!(
-            "SELECT {projection} FROM ONLY {}.{} t WHERE t.{}=$1::text::{owner_type}
-             AND ($2::text IS NULL OR t.id=$2::text::{key_type}) ORDER BY t.id LIMIT {}",
+            "SELECT t.id::text, {projection} FROM ONLY {}.{} t WHERE t.{}=$1::text::{owner_type}
+             AND ($2::text IS NULL OR t.id=$2::text::{key_type}) ORDER BY {order} LIMIT {}",
             q(&rule.app_id),
             q(&rule.entity),
             q(&self.owner),
             limit + 1
         );
-        let rows: Vec<Value> = sqlx::query_scalar(&sql)
+        let rows: Vec<(String, Value)> = sqlx::query_as(&sql)
             .bind(
                 self.mapping
                     .map(|id| id.to_string())
@@ -212,7 +212,7 @@ impl Target {
         if rows.len() > limit || record.is_some() && rows.len() != 1 {
             return Err(Denied);
         }
-        Ok(Value::Array(rows))
+        Ok(rows.into_iter().unzip())
     }
 }
 

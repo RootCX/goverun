@@ -1,14 +1,16 @@
 //! A hosted agent proposes function calls. Only Core owns credentials,
 //! chooses the next destination and dispatches the authorized operation.
+mod admission;
 mod resources;
 mod responses;
+mod submission;
 mod workload;
+pub(crate) use submission::Submission;
 pub(crate) use workload::reserved;
 
 use std::{
     collections::BTreeSet,
     sync::{Arc, OnceLock},
-    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -33,16 +35,21 @@ const MAX_DEPTH: usize = 4;
 const MAX_CALLS: u8 = 12;
 const DENIED: &str = "Agent task unavailable or not permitted";
 static AGENTS: OnceLock<Vec<Agent>> = OnceLock::new();
-// Same bounded admission as native ingress. Queue time is charged to the
-// task deadline, and admission revalidates the entire connection after waiting.
-static ADMISSION: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(128);
-static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(32);
+pub(crate) async fn drain() {
+    if let Some(admission) = admission::ADMISSION.get() {
+        admission.drain().await;
+    }
+}
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct InvokeInput {
     /// An entry point returned by list_operations. The operator fixes the task.
     agent: String,
+    /// Required for tasks with a submission operation. Reuse this UUID on retries.
+    #[serde(default)]
+    #[schemars(with = "String")]
+    request_id: Option<Uuid>,
     /// Exact record returned by list_own when the task requires a selection.
     #[serde(default)]
     #[schemars(with = "mcp_business::RecordRef")]
@@ -51,6 +58,14 @@ pub(crate) struct InvokeInput {
     #[serde(default)]
     #[schemars(with = "String")]
     file_id: Option<Uuid>,
+}
+
+impl InvokeInput {
+    pub(crate) fn submission_agent(&self) -> Option<&str> {
+        self.request_id
+            .filter(|id| !id.is_nil())
+            .map(|_| self.agent.as_str())
+    }
 }
 
 #[derive(Deserialize)]
@@ -131,6 +146,7 @@ fn parse(raw: &str, local: bool) -> Option<Vec<Agent>> {
             projections(&rules, rule)?;
         }
     }
+    submission::validate(&rules)?;
     Some(rules)
 }
 
@@ -185,6 +201,11 @@ fn scope(all: &[Agent], node: &Agent) -> Option<Vec<String>> {
         } else {
             seen.push((node.agent.clone(), depth));
             out.push(format!("app:{}:invoke", node.principal()));
+            if depth == 1
+                && let Some(op) = mcp_business::submission(&node.policy, &node.agent)
+            {
+                out.extend([op.permission("create"), op.own_key("create"), op.invoke()]);
+            }
             out.extend(node.resources.iter().flat_map(resources::Resource::scope));
             for op in &node.operations {
                 out.extend(mcp_business::read_scope(&node.policy, op)?);
@@ -210,6 +231,14 @@ pub(crate) async fn install(pool: &PgPool) -> Result<(), RuntimeError> {
     {
         return Err(RuntimeError::Config(
             "MCP policies require GOVERUN_MCP_CLIENTS".into(),
+        ));
+    }
+    admission::Admission::install()?;
+    if std::env::var_os("GOVERUN_MCP_AGENTS").is_none()
+        && mcp_business::submissions().next().is_some()
+    {
+        return Err(RuntimeError::Config(
+            "submitVia requires a configured agent".into(),
         ));
     }
     if let Some(raw) = std::env::var_os("GOVERUN_MCP_AGENTS") {
@@ -251,6 +280,8 @@ pub(crate) struct TaskInfo {
     pub agent: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_operation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub submission: Option<String>,
     pub inspections: BTreeSet<&'static str>,
     pub accepts_file_id: bool,
 }
@@ -261,12 +292,15 @@ impl TaskInfo {
         if let Some(op) = &self.source_operation {
             parts.push(format!("one selected {op} record"));
         }
+        if let Some(op) = &self.submission {
+            parts.push(format!("submit {op} for independent approval"));
+        }
         parts.extend(self.inspections.iter().map(|s| s.to_string()));
         parts.join(" · ")
     }
 }
 
-pub(crate) fn preview(policy: &str, permissions: &[String]) -> Vec<TaskInfo> {
+pub(crate) fn preview(policy: &str, permissions: &[String], operations: &[Value]) -> Vec<TaskInfo> {
     AGENTS
         .get()
         .into_iter()
@@ -278,8 +312,13 @@ pub(crate) fn preview(policy: &str, permissions: &[String]) -> Vec<TaskInfo> {
         })
         .filter_map(|a| {
             let inspections = projections(AGENTS.get()?, a)?;
+            let submission = mcp_business::submission(policy, &a.agent);
+            if submission.is_some() && !operations.iter().any(|op| op["submitVia"] == a.agent) {
+                return None;
+            }
             Some(TaskInfo {
                 agent: a.agent.clone(),
+                submission: submission.map(|op| op.operation.clone()),
                 source_operation: a.source_operation.clone(),
                 accepts_file_id: inspections.contains("file size"),
                 inspections,
@@ -325,6 +364,8 @@ struct Task<'a> {
     budget: u8,
     target: Option<mcp_business::RecordRef>,
     selected: bool,
+    submission: Option<Submission>,
+    values: Option<Value>,
     file: Option<Uuid>,
 }
 
@@ -391,8 +432,7 @@ impl Task<'_> {
             _ => Vec::new(),
         };
         path.push(agent.principal());
-        // The entire task is read-only. Each hop is also checked against the
-        // immediate parent's configured edges, never an address from the model.
+        // Only Core can turn the entry agent's final outcome into a proposal.
         let ceiling = if matches!(source, AgentSource::Child(_)) {
             None // AgentAuthority inherits the parent's already-restricted task.
         } else {
@@ -412,6 +452,18 @@ impl Task<'_> {
             self.frames.pop();
             return Err(DENIED.into());
         };
+        if let Some(submission) = &mut self.submission {
+            if self.frames.len() == 1
+                && !mcp_business::submission(&agent.policy, &agent.agent)
+                    .is_some_and(|op| op.allowed(self.grant, auth.ceiling(), "create"))
+            {
+                auth.finish();
+                self.record(&path, "invoke", false, &[]).await?;
+                self.frames.pop();
+                return Err(DENIED.into());
+            }
+            submission.enter(agent, &self.frames, &auth)?;
+        }
         self.record(&path, "invoke", true, auth.ceiling()).await?;
         let result = self.turn(agent, &auth).await;
         let live = live_rights(&auth, self.pool).await;
@@ -419,7 +471,12 @@ impl Task<'_> {
         let ok = result.is_ok() && live.is_ok();
         self.record(&path, "result", ok, live.as_deref().unwrap_or(&[]))
             .await?;
-        self.frames.pop();
+        let frame = self.frames.pop().ok_or(DENIED)?;
+        if let Some(submission) = &mut self.submission
+            && let Ok(outcome) = &result
+        {
+            submission.step(frame)?.outcome = outcome.clone();
+        }
         if !ok {
             return Err(DENIED.into());
         }
@@ -446,6 +503,10 @@ impl Task<'_> {
                     self.record(auth.lineage(), "list_own", result.is_ok(), &permissions)
                         .await?;
                     let data = result?;
+                    if let Some(submission) = &mut self.submission {
+                        submission.step(*self.frames.last().ok_or(DENIED)?)?.read = true;
+                        self.values = Some(data["records"][0].clone());
+                    }
                     self.selected |= self.target.is_some();
                     data
                 }
@@ -488,7 +549,6 @@ pub(crate) async fn invoke(
     input: InvokeInput,
     trace: Uuid,
 ) -> Result<Value, String> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     let rules = AGENTS.get().map(Vec::as_slice).unwrap_or_default();
     let mut task = Task {
         pool,
@@ -500,6 +560,8 @@ pub(crate) async fn invoke(
         target: input.record,
         file: input.file_id,
         selected: false,
+        submission: None,
+        values: None,
     };
     let Some(agent) = find(rules, &grant.policy, &input.agent).filter(|r| {
         r.entry
@@ -514,11 +576,18 @@ pub(crate) async fn invoke(
         task.record(&[], "invoke", false, &[]).await?;
         return Err(DENIED.into());
     };
-    let Ok(_admission) = ADMISSION.try_acquire() else {
-        task.record(&[], "capacity", false, &[]).await?;
-        return Err("Agent capacity reached".into());
-    };
-    let Ok(Ok(_slot)) = tokio::time::timeout(Duration::from_secs(8), SLOTS.acquire()).await else {
+    let operation = mcp_business::submission(&agent.policy, &agent.agent);
+    if operation.is_some() != input.request_id.is_some()
+        || input
+            .request_id
+            .is_some_and(|id| id.is_nil() || !grant.scopes.contains("mcp:write"))
+    {
+        task.record(&[], "invoke", false, &[]).await?;
+        return Err(DENIED.into());
+    }
+    task.submission = operation.map(|_| Submission::new(trace));
+    let admission = admission::ADMISSION.get().ok_or(DENIED)?;
+    let Some((_admitted, _slot, deadline)) = admission.enter().await else {
         task.record(&[], "capacity", false, &[]).await?;
         return Err("Agent capacity reached".into());
     };
@@ -527,13 +596,27 @@ pub(crate) async fn invoke(
         root: agent.principal(),
         policy: grant.policy.clone(),
     };
-    let run = task.run(agent, AgentSource::Origin(Arc::new(origin)));
-    match tokio::time::timeout_at(deadline, run).await {
-        Ok(Ok(_)) if task.target.is_some() && !task.selected => {
+    let run = async {
+        let outcome = task
+            .run(agent, AgentSource::Origin(Arc::new(origin)))
+            .await?;
+        if task.target.is_some() && !task.selected {
             task.record(&[], "selection", false, &[]).await?;
-            Err(DENIED.into())
+            return Err(DENIED.to_string());
         }
-        Ok(Ok(outcome)) => Ok(json!({"outcome":outcome})),
+        if let (Some(op), Some(id), Some(submission)) =
+            (operation, input.request_id, &task.submission)
+            && op
+                .submit_via
+                .as_ref()
+                .is_some_and(|via| via.outcome == outcome)
+        {
+            return submission.propose(&task, op, id).await;
+        }
+        Ok(json!({"outcome":outcome}))
+    };
+    match tokio::time::timeout_at(deadline, run).await {
+        Ok(Ok(result)) => Ok(result),
         Ok(Err(_)) => Err(DENIED.into()),
         Err(_) => {
             task.record(&[], "timeout", false, &[]).await?;

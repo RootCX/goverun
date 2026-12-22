@@ -62,8 +62,8 @@ metadata:
   name: {{ $name }}
   labels: {rootcx.io/workload: {{ $app | quote }} }
 spec:
-  {{- $replicas := int (.Values.replicas | default 1) }}
-  {{- if not (has $replicas (list 1 2)) }}{{ fail "use one or two replicas" }}{{ end }}
+  {{- if not (has (toJson .Values.replicas) (list "1" "2")) }}{{ fail "use one or two replicas" }}{{ end }}
+  {{- $replicas := int .Values.replicas }}
   replicas: {{ $replicas }}
   {{- if eq $replicas 2 }}
   strategy: {type: RollingUpdate, rollingUpdate: {maxUnavailable: 1, maxSurge: 0}}
@@ -155,7 +155,9 @@ spec:
         - {name: direct, secret: {secretName: {{ $name }}-direct, defaultMode: 0440}}
         {{- end }}
         - {name: tls, secret: {secretName: {{ $name }}-tls, defaultMode: 0440}}
-        - {name: tmp, emptyDir: {sizeLimit: 64Mi}}
+        - name: tmp
+          emptyDir:
+            sizeLimit: {{ index .Values.resources.application.limits "ephemeral-storage" | default "64Mi" | quote }}
 
 {{- if eq $replicas 2 }}
 ---

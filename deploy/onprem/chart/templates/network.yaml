@@ -55,15 +55,19 @@ spec:
       ports: [{port: 9443}]
     {{- end }}
     {{- with .Values.webIngress }}
+    {{- if not (and (kindIs "map" .podLabels) .podLabels) }}{{ fail "web ingress pod labels required" }}{{ end }}
+    {{- if not (and (kindIs "map" .namespaceLabels) .namespaceLabels) }}{{ fail "web ingress namespace labels required" }}{{ end }}
     - from:
-        - namespaceSelector: {matchLabels: {{ required "web ingress namespace labels required" .namespaceLabels | toJson }} }
-          podSelector: {matchLabels: {{ required "web ingress pod labels required" .podLabels | toJson }} }
+        - namespaceSelector: {matchLabels: {{ .namespaceLabels | toJson }} }
+          podSelector: {matchLabels: {{ .podLabels | toJson }} }
       ports: [{port: 9101}]
     {{- end }}
     {{- with .Values.ingressPeer }}
+    {{- if not (and (kindIs "map" .podLabels) .podLabels) }}{{ fail "ingress pod labels required" }}{{ end }}
+    {{- if not (and (kindIs "map" .namespaceLabels) .namespaceLabels) }}{{ fail "ingress namespace labels required" }}{{ end }}
     - from:
-        - namespaceSelector: {matchLabels: {{ required "ingress namespace labels required" .namespaceLabels | toJson }} }
-          podSelector: {matchLabels: {{ required "ingress pod labels required" .podLabels | toJson }} }
+        - namespaceSelector: {matchLabels: {{ .namespaceLabels | toJson }} }
+          podSelector: {matchLabels: {{ .podLabels | toJson }} }
       ports: [{port: 9100}]
     {{- end }}
   egress:

@@ -12,7 +12,7 @@ use crate::{
 use axum::{
     Router,
     extract::Request,
-    http::{HeaderValue, header},
+    http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
@@ -27,7 +27,13 @@ use rmcp::{
     },
 };
 use serde_json::json;
+use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
+
+// The HTTP response is owned by the transport. Signal a scope challenge
+// from the typed tool handler without parsing a second copy of JSON-RPC.
+#[derive(Clone, Default)]
+struct WriteChallenge(Arc<OnceLock<()>>);
 
 pub(super) fn routes(runtime: SharedRuntime) -> Router<SharedRuntime> {
     let handler = Assistant {
@@ -55,10 +61,22 @@ async fn authorize(rt: SharedRuntime, request: Request, next: Next) -> Response 
     let (mut parts, body) = request.into_parts();
     let mut res = match mcp_oauth::authenticate(&parts, &rt).await {
         Ok(grant) => {
+            let challenge = WriteChallenge::default();
+            parts.extensions.insert(challenge.clone());
             parts.extensions.insert(grant);
             parts.headers.remove(header::AUTHORIZATION);
             parts.headers.remove(header::COOKIE);
-            next.run(Request::from_parts(parts, body)).await
+            let response = next.run(Request::from_parts(parts, body)).await;
+            if challenge.0.get().is_some() {
+                let resource = mcp_resource_url();
+                let origin = resource.trim_end_matches("/mcp");
+                let value = format!(
+                    r#"Bearer resource_metadata="{origin}/.well-known/oauth-protected-resource/mcp", error="insufficient_scope", scope="mcp:read mcp:write", error_description="Reconnect with write access and select the record again.""#
+                );
+                (StatusCode::FORBIDDEN, [(header::WWW_AUTHENTICATE, value)]).into_response()
+            } else {
+                response
+            }
         }
         Err(error) => {
             let unauthorized = matches!(error, ApiError::Unauthorized(_));
@@ -108,6 +126,40 @@ fn connection(ctx: &RequestContext<RoleServer>) -> Result<(&Grant, Uuid), String
     Ok((grant, trace))
 }
 
+// A scope challenge is only useful when fresh consent could authorize
+// this operation. Keep RBAC refusals and read-only clients as tool errors.
+async fn request_write(
+    rt: &SharedRuntime,
+    ctx: &RequestContext<RoleServer>,
+    grant: &Grant,
+    field: &str,
+    name: &str,
+) {
+    if !mcp_oauth::can_request_write(grant) {
+        return;
+    }
+    let subject = grant.identity.user_id;
+    let Ok((_, permissions)) = authority::resolve_permissions(rt.pool(), subject).await else {
+        return;
+    };
+    let Ok(ops) =
+        mcp_business::preview(rt.pool(), subject, &grant.policy, true, &permissions).await
+    else {
+        return;
+    };
+    if ops.iter().any(|op| {
+        op[field] == name
+            && (field == "submitVia" || op.get("submitVia").is_none())
+            && op["createFields"].as_array().is_some_and(|v| !v.is_empty())
+    }) && let Some(challenge) = ctx
+        .extensions
+        .get::<axum::http::request::Parts>()
+        .and_then(|parts| parts.extensions.get::<WriteChallenge>())
+    {
+        let _ = challenge.0.set(());
+    }
+}
+
 #[tool_router(router = tool_router)]
 impl Assistant {
     /// List the operations and agents allowed for this personal connection.
@@ -130,7 +182,7 @@ impl Assistant {
         let live = mcp_oauth::revalidate(self.runtime.pool(), grant.id)
             .await
             .map_err(|_| "connection unavailable")?;
-        let tasks = mcp_agents::preview(&live.policy, &permissions);
+        let tasks = mcp_agents::preview(&live.policy, &permissions, &operations);
         Ok(Json(ToolOutput {
             result: json!({
                 "operations": operations,
@@ -157,7 +209,7 @@ impl Assistant {
         Ok(Json(ToolOutput { result }))
     }
 
-    /// Request creation of your own record. Use only fields from list_operations.
+    /// Request creation of your own record. For submitVia operations use invoke_agent instead.
     /// Use the same requestId UUID on retries. Pending means approval is still required.
     #[tool(name = "create_own", annotations(read_only_hint = false, destructive_hint = false,
            idempotent_hint = true, open_world_hint = false), meta = oauth_tool_meta(&["mcp:read","mcp:write"]))]
@@ -167,15 +219,21 @@ impl Assistant {
         context: RequestContext<RoleServer>,
     ) -> Result<Json<ToolOutput>, String> {
         let (grant, trace) = connection(&context)?;
-        let result = audit::in_request(
+        let operation = input.operation.clone();
+        let reply = audit::in_request(
             trace,
             mcp_business::create_own(self.runtime.pool(), grant, input),
         )
-        .await?;
+        .await;
+        if reply.is_err() {
+            request_write(&self.runtime, &context, grant, "operation", &operation).await;
+        }
+        let result = reply?;
         Ok(Json(ToolOutput { result }))
     }
 
-    /// Run one approved agent task from list_operations. Only the configured outcome is returned.
+    /// Run a task from list_operations. For a submission pass the selected record and a fresh
+    /// requestId UUID. Reuse it for retries. A pending proposal requires independent approval.
     #[tool(name = "invoke_agent", annotations(read_only_hint = false, destructive_hint = false,
            idempotent_hint = false, open_world_hint = true), meta = oauth_tool_meta(&["mcp:read"]))]
     async fn invoke_agent(
@@ -184,11 +242,18 @@ impl Assistant {
         context: RequestContext<RoleServer>,
     ) -> Result<Json<ToolOutput>, String> {
         let (grant, trace) = connection(&context)?;
-        let result = audit::in_request(
+        let agent = input.submission_agent().map(str::to_owned);
+        let reply = audit::in_request(
             trace,
             mcp_agents::invoke(self.runtime.pool(), grant, input, trace),
         )
-        .await?;
+        .await;
+        if reply.is_err()
+            && let Some(agent) = agent
+        {
+            request_write(&self.runtime, &context, grant, "submitVia", &agent).await;
+        }
+        let result = reply?;
         Ok(Json(ToolOutput { result }))
     }
 }

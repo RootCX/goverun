@@ -211,8 +211,10 @@ pub(super) async fn login(
         let creds = json!({"email":f.required("email")?,"password":f.required("password")?,"code":f.required("code")?});
         accounts::login(State(rt.clone()), Bytes::from(creds.to_string())).await
     };
-    let Ok(Json(session)) = result else {
-        return Ok(page::login_failed());
+    let session = match result {
+        Ok(Json(session)) => session,
+        Err(ApiError::Unavailable(_)) => return Err(Error("temporarily_unavailable")),
+        Err(_) => return Ok(page::login_failed()),
     };
     // The full Core token never goes to the user agent or the OAuth client.
     let token = session["accessToken"].as_str().ok_or(DENIED)?;

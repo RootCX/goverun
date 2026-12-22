@@ -105,7 +105,7 @@ impl Access {
                 crate::mcp_business::preview(pool, subject, &client.policy, write, &rights)
                     .await
                     .map_err(|_| INTERNAL)?;
-            let agents = crate::mcp_agents::preview(&client.policy, &rights)
+            let agents = crate::mcp_agents::preview(&client.policy, &rights, &operations)
                 .into_iter()
                 .map(|a| a.label())
                 .collect();
@@ -169,6 +169,9 @@ impl Access {
                                 .push_str(" · includes versions for selecting individual records");
                         }
                     } else if let Some(source) = op["sourceOperation"].as_str() {
+                        if let Some(agent) = op["submitVia"].as_str() {
+                            restriction.push_str(&format!(" · only through {}", escape(agent)));
+                        }
                         restriction.push_str(&format!(" · tied to one version of {}. Authorized reviewers can see the selected fields.", escape(source)));
                     }
                     html.push_str(&format!(

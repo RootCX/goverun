@@ -14,12 +14,12 @@ ONPREM = Path(__file__).resolve().parents[1]
 read_policy = runpy.run_path(ONPREM.parents[1] / "crates/rootcx-cli/assets/onprem.py")["direct_policy"]
 
 
-def chart(name, enabled):
+def chart(name, enabled, *overrides):
     values = "localImages=true,connectorImage=connector:qa"
     values += ",coreImage=core:qa" if name == "chart" else ",image=app:qa,appId=travel_ledger,gatewayIP=10.10.1.1"
     if enabled:
         values += ",directApi=true"
-    return subprocess.check_output(["helm", "template", "qa", str(ONPREM / name), "--set", values], text=True)
+    return subprocess.check_output(["helm", "template", "qa", str(ONPREM / name), "--set", values, *overrides], text=True)
 
 
 class BootstrapCertificates(unittest.TestCase):
@@ -154,6 +154,11 @@ class OperatorPolicy(unittest.TestCase):
         self.assertEqual(ignored(chart("workload", False)),
                          ["ignore_startup_parameters = extra_float_digits"])
         self.assertEqual(ignored(chart("chart", False)), [])
+
+    def test_tmp_uses_the_application_storage_budget(self):
+        self.assertIn('sizeLimit: "64Mi"', chart("workload", False))
+        custom = chart("workload", False, "--set", "resources.application.limits.ephemeral-storage=512Mi")
+        self.assertIn('sizeLimit: "512Mi"', custom)
 
     def test_port_and_credentials_are_opt_in(self):
         for name, markers in [("chart", ("9443", "core-direct", "ROOTCX_DIRECT_API")),

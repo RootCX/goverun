@@ -61,23 +61,32 @@ impl Workload {
         Ok(())
     }
 
-    pub(super) async fn address(&self, pool: &PgPool) -> Result<String, String> {
-        // Delivery removes the route before replacement and atomically
-        // publishes the deployment with the new route. A different deployment
-        // or a new installation requires explicit operator approval again.
-        sqlx::query_scalar(
-            "SELECT host(w.address)
+    // Delivery removes the route before replacement and atomically publishes
+    // the deployment with the new route. Pin it until a decision commits.
+    const ROUTE: &'static str = "SELECT host(w.address)
             FROM pooled.workloads w JOIN rootcx_system.app_installations i ON i.id=w.installation
             JOIN rootcx_system.oci_deployments d ON d.app_id=i.app_id AND d.id=w.deployment_id
             WHERE i.app_id=$1 AND i.active AND w.agent_only AND d.id=$2 AND d.state='deployed'
               AND d.finished_at >= i.installed_at AND d.contract IS NULL
-              AND d.actor<>d.operator_id AND d.reviewer IS DISTINCT FROM d.operator_id",
-        )
-        .bind(&self.app_id)
-        .bind(self.deployment_id)
-        .fetch_one(pool)
-        .await
-        .map_err(|_| DENIED.to_string())
+              AND d.actor<>d.operator_id AND d.reviewer IS DISTINCT FROM d.operator_id";
+
+    pub(super) async fn lock(&self, db: &mut sqlx::PgConnection) -> Result<(), String> {
+        sqlx::query(&format!("{} FOR SHARE OF w,i,d", Self::ROUTE))
+            .bind(&self.app_id)
+            .bind(self.deployment_id)
+            .fetch_one(db)
+            .await
+            .map(|_| ())
+            .map_err(|_| DENIED.to_string())
+    }
+
+    pub(super) async fn address(&self, pool: &PgPool) -> Result<String, String> {
+        sqlx::query_scalar(Self::ROUTE)
+            .bind(&self.app_id)
+            .bind(self.deployment_id)
+            .fetch_one(pool)
+            .await
+            .map_err(|_| DENIED.to_string())
     }
 
     pub(super) async fn request(&self, pool: &PgPool) -> Result<reqwest::RequestBuilder, String> {

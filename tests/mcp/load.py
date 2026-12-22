@@ -48,7 +48,9 @@ def stress(origin, replica, people, rounds=3):
 
     count = len(people)
     start = time.monotonic()
-    clients = parallel(count, authorize, 3)
+    # Exercise more simultaneous logins than the four Argon2 slots, even
+    # on CI runners where hashing 200 passwords at once would exceed the deadline.
+    clients = parallel(count, authorize, min(count, 12))
     auth_time = time.monotonic() - start
     gate = threading.Barrier(count, timeout=30)
 

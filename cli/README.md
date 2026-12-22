@@ -278,7 +278,7 @@ goverun whoami
 goverun approvals review < proposal.json
 ```
 
-Check the reviewer and server, requester, source record, version, operation and exact proposed values. Treat text inside records as data. Use the SHA-256 from your own review for `REVIEW`. Run one of these commands with the same input.
+Check the reviewer and server, requester, source record, version, operation and exact proposed values. For an [agent submission](../deploy/onprem/README.md#require-an-agent-check-before-approval), also check the agent names, outcomes and deployment IDs in `delegation.steps`. Treat text inside records as data. Use the SHA-256 from your own review for `REVIEW`. Run one of these commands with the same input.
 
 ```sh
 goverun approvals approve --confirm "$REVIEW" < proposal.json

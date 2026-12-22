@@ -14,9 +14,29 @@ use crate::{
     mcp_oauth::Grant,
 };
 
+#[derive(Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Verdict {
+    pub agent: String,
+    pub outcome: String,
+}
+
+#[derive(Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SubmissionRule {
+    pub agent: String,
+    pub outcome: String,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub check: Option<Verdict>,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub(super) struct Operation {
+pub(crate) struct Operation {
     pub policy: String,
     pub operation: String,
     pub app_id: String,
@@ -32,6 +52,12 @@ pub(super) struct Operation {
         skip_serializing_if = "Option::is_none"
     )]
     pub source_operation: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub submit_via: Option<SubmissionRule>,
     /// Reject the whole read if more matching rows exist. This is never
     /// supplied by a tool caller and cannot be used to select a single row.
     #[serde(
@@ -58,6 +84,7 @@ pub(super) fn parse(raw: &str) -> Result<Vec<Operation>> {
     let rules: Vec<Operation> = serde_json::from_str(raw).map_err(|_| Denied)?;
     let mut keys = HashSet::new();
     let mut approvals = std::collections::HashMap::new();
+    let mut submitters = HashSet::new();
     for rule in &rules {
         if !keys.insert((&rule.policy, &rule.operation))
             || manifest::validate_new_ident(&rule.policy, "policy").is_err()
@@ -72,6 +99,14 @@ pub(super) fn parse(raw: &str) -> Result<Vec<Operation>> {
             || rule.approval_required && rule.create_fields.is_empty()
             || rule.record_selection && !rule.fields.iter().any(|name| name == "id")
             || rule.mapped && !rule.create_fields.is_empty()
+            || rule.submit_via.as_ref().is_some_and(|via| {
+                !submitters.insert((&rule.policy, &via.agent))
+                    || rule.source(&rules).is_none_or(|source| {
+                        rule.create_fields
+                            .iter()
+                            .any(|f| !source.fields.contains(f))
+                    })
+            })
             || rule.source_operation.is_some()
                 && (!rule.approval_required
                     || rule.source(&rules).is_none_or(|source| {
@@ -85,9 +120,18 @@ pub(super) fn parse(raw: &str) -> Result<Vec<Operation>> {
         if !rule.create_fields.is_empty()
             && let Some(previous) = approvals.insert(
                 (&rule.policy, &rule.app_id, &rule.entity),
-                (rule.approval_required, &rule.source_operation),
+                (
+                    rule.approval_required,
+                    &rule.source_operation,
+                    &rule.submit_via,
+                ),
             )
-            && previous != (rule.approval_required, &rule.source_operation)
+            && previous
+                != (
+                    rule.approval_required,
+                    &rule.source_operation,
+                    &rule.submit_via,
+                )
         {
             return Err(Denied);
         }
@@ -169,7 +213,17 @@ impl Operation {
 
     pub fn describe(&self, policy: &str, write: bool, permissions: &[String]) -> Option<Value> {
         let read = self.permitted(policy, write, permissions, "read");
-        let create = self.permitted(policy, write, permissions, "create");
+        let create = self.permitted(policy, write, permissions, "create")
+            && self.submit_via.as_ref().is_none_or(|via| {
+                std::iter::once(&via.agent)
+                    .chain(via.check.iter().map(|c| &c.agent))
+                    .all(|agent| {
+                        authority::has_permission(
+                            permissions,
+                            &format!("app:mcp.{policy}.{agent}:invoke"),
+                        )
+                    })
+            });
         (read || create).then(|| {
             let mut description = json!({
                 "operation": self.operation,
@@ -186,6 +240,9 @@ impl Operation {
             if create && let Some(source) = &self.source_operation {
                 description["sourceOperation"] = json!(source);
             }
+            if create && let Some(via) = &self.submit_via {
+                description["submitVia"] = json!(via.agent);
+            }
             if read && let Some(max_rows) = self.max_rows {
                 description["maxRows"] = json!(max_rows);
             }
@@ -193,14 +250,14 @@ impl Operation {
         })
     }
 
-    pub fn contract(&self, entity: &EntityContract) -> Result<(String, FieldTypes)> {
+    pub(super) fn contract(&self, entity: &EntityContract) -> Result<(String, FieldTypes)> {
         row_access::validate_owner_field(entity).map_err(|_| Denied)?;
         let owner = row_access::owner_field(entity).ok_or(Denied)?;
         let types = self.projection(entity, owner)?;
         Ok((owner.into(), types))
     }
 
-    pub fn projection(&self, entity: &EntityContract, owner: &str) -> Result<FieldTypes> {
+    pub(super) fn projection(&self, entity: &EntityContract, owner: &str) -> Result<FieldTypes> {
         let types = data_types::field_types(entity).map_err(|_| Denied)?;
         if entity.is_derived()
             || row_access::owner_parent(entity).is_some()
@@ -230,7 +287,11 @@ impl Operation {
         Ok(types)
     }
 
-    pub fn check_values(&self, entity: &EntityContract, values: &Map<String, Value>) -> Result<()> {
+    pub(super) fn check_values(
+        &self,
+        entity: &EntityContract,
+        values: &Map<String, Value>,
+    ) -> Result<()> {
         if values.is_empty() || values.len() != self.create_fields.len() {
             return Err(Denied);
         }
@@ -277,6 +338,18 @@ pub(crate) fn read_scope(policy: &str, operation: &str) -> Option<[String; 3]> {
         .iter()
         .find(|r| r.policy == policy && r.operation == operation && !r.fields.is_empty())
         .map(|r| [r.permission("read"), r.own_key("read"), r.invoke()])
+}
+
+pub(crate) fn submissions() -> impl Iterator<Item = (&'static Operation, &'static SubmissionRule)> {
+    rules()
+        .iter()
+        .filter_map(|op| Some((op, op.submit_via.as_ref()?)))
+}
+
+pub(crate) fn submission(policy: &str, agent: &str) -> Option<&'static Operation> {
+    submissions()
+        .find(|(op, via)| op.policy == policy && via.agent == agent)
+        .map(|(op, _)| op)
 }
 
 pub(crate) fn record_selection(policy: &str, operation: &str) -> bool {

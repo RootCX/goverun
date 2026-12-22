@@ -61,7 +61,7 @@ try {
   save('runtime/compose.yaml', compose)
   const charts = {
     database: ['cluster.yaml', 'network.yaml'],
-    chart: ['NOTES.txt', '_helpers.tpl', 'bootstrap.yaml', 'builds.yaml', 'builder.yaml', 'isolation.yaml', 'kata.yaml', 'openshift.yaml', 'budget.yaml', 'console.yaml', 'core.yaml', 'network.yaml',
+    chart: ['NOTES.txt', '_helpers.tpl', 'autoscaling.yaml', 'bootstrap.yaml', 'builds.yaml', 'builder.yaml', 'isolation.yaml', 'kata.yaml', 'openshift.yaml', 'budget.yaml', 'console.yaml', 'core.yaml', 'network.yaml',
       'postgres.yaml', 'services.yaml', 'storage.yaml', 'web.yaml'],
     workload: ['_helpers.tpl', 'app.yaml']
   }

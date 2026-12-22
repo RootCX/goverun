@@ -160,6 +160,13 @@ def grants(a, b, sql, admin, lea, paul, sarah):
     )
     pc.call("create_own", write(), allowed=False)
     assert count(sql, "expense") == 2
+    limited = Client(a.base)
+    limited.connect(paul, "mcp:read")
+    limited.call("create_own", write("unknown"), allowed=False)
+    limited.expect_write_challenge("create_own", write())
+    assert count(sql, "expense") == 2
+    assert own(limited) == rows[1]
+    revoke(limited)
     pc = login(a.base, paul)
     command = write()
     made = pc.call("create_own", command)

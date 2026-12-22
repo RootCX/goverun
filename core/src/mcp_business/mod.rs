@@ -27,15 +27,15 @@ use crate::{
     auth::identity::ExpiringIdentity,
     data_types::FieldTypes,
     governance::{
-        audit, authority, collection_reads,
+        audit, authority,
         enforcement::{Audit, ContextState, DataAccess, TIMEOUT_INTERACTIVE_MS},
         orm,
     },
+    mcp_agents::Submission,
     mcp_oauth::{Grant, locked_permissions, revalidate_in},
     routes::SharedRuntime,
 };
-use policy::Operation;
-pub(crate) use policy::{read_scope, record_selection};
+pub(crate) use policy::{Operation, read_scope, record_selection, submission, submissions};
 pub(crate) use records::RecordRef;
 
 #[derive(Debug)]
@@ -210,6 +210,7 @@ async fn descriptions(
         }
         if let Some(fields) = d.as_object_mut() {
             fields.remove("sourceOperation");
+            fields.remove("submitVia");
         }
         d["createFields"] = json!([]);
         d["approvalRequired"] = json!(false);
@@ -277,12 +278,25 @@ pub(crate) async fn list_own(
 }
 
 pub(crate) async fn create_own(pool: &PgPool, grant: &Grant, input: CreateOwnInput) -> Reply {
-    Call::Create(grant, &input).run(pool, policy::rules()).await
+    Call::Create(grant, &input, None)
+        .run(pool, policy::rules())
+        .await
+}
+
+pub(crate) async fn propose(
+    pool: &PgPool,
+    grant: &Grant,
+    input: &CreateOwnInput,
+    submission: &Submission,
+) -> Reply {
+    Call::Create(grant, input, Some(submission))
+        .run(pool, policy::rules())
+        .await
 }
 
 enum Call<'a> {
     List(&'a Grant, &'a ListOwnInput, Option<&'a [String]>),
-    Create(&'a Grant, &'a CreateOwnInput),
+    Create(&'a Grant, &'a CreateOwnInput, Option<&'a Submission>),
     Decision(&'a ExpiringIdentity, &'a Decision),
 }
 
@@ -313,6 +327,10 @@ impl Evidence {
         // Failed transactions roll back attempts as well as data. Never
         // record an uncommitted effect or a raw driver error.
         self.details["effect_id"] = Value::Null;
+        if let Some(details) = self.details.as_object_mut() {
+            details.remove("record_ids");
+            details.remove("row_count");
+        }
         if let Ok(mut db) = pool.acquire().await
             && self.save(&mut db, "denied").await.is_ok()
         {
@@ -344,7 +362,7 @@ impl Call<'_> {
     async fn run(&self, pool: &PgPool, rules: &[Operation]) -> Reply {
         let (actor, mandate, action, request_id) = match self {
             Self::List(grant, ..) => (grant.identity.user_id, grant.id, "read", None),
-            Self::Create(grant, input) => (
+            Self::Create(grant, input, _) => (
                 grant.identity.user_id,
                 grant.id,
                 "create",
@@ -372,7 +390,7 @@ impl Call<'_> {
         };
         let record = match self {
             Self::List(_, i, _) => &i.record,
-            Self::Create(_, i) => &i.record,
+            Self::Create(_, i, _) => &i.record,
             Self::Decision(_, i) => &i.record,
         };
         if let Some(record) = record.as_ref().filter(|r| r.valid()) {
@@ -401,7 +419,7 @@ impl Call<'_> {
         audit.subject = Some(subject);
         let (name, action) = match self {
             Self::List(_, input, _) => (&input.operation, "read"),
-            Self::Create(_, input) => (&input.operation, "create"),
+            Self::Create(_, input, _) => (&input.operation, "create"),
             Self::Decision(_, input) => (&input.operation, "create"),
         };
         let rule = rules
@@ -428,7 +446,7 @@ impl Call<'_> {
             return Err(Denied);
         }
         match self {
-            Self::List(original, ..) | Self::Create(original, _) => {
+            Self::List(original, ..) | Self::Create(original, ..) => {
                 if subject != original.identity.user_id
                     || original.client_id != grant.client_id
                     || !rule.allowed(original, &permissions, action)
@@ -439,6 +457,18 @@ impl Call<'_> {
                     && !rule.allowed(&grant, ceiling, "read")
                 {
                     return Err(Denied);
+                }
+                if let Self::Create(_, _, submission) = self {
+                    if rule.submit_via.is_some() != submission.is_some() {
+                        return Err(Denied);
+                    }
+                    if let Some(submission) = submission {
+                        audit.details["delegation"] = submission.summary();
+                        submission
+                            .validate_in(&mut tx, &grant, rule, &permissions)
+                            .await
+                            .map_err(|_| Denied)?;
+                    }
                 }
             }
             Self::Decision(reviewer, _) => {
@@ -474,6 +504,25 @@ impl Call<'_> {
             let reservation = write
                 .reserve(&mut tx, &grant, rule, &target, source)
                 .await?;
+            // A retry or a decision must use the original chain, even if a
+            // different replica or a later execution handles the request.
+            if rule.submit_via.is_some() && !matches!(reservation, writes::Transition::Pending) {
+                let sqlx::types::Json(submission): sqlx::types::Json<Submission> =
+                    sqlx::query_scalar(
+                        "SELECT delegation FROM rootcx_system.mcp_writes
+                     WHERE requester_id=$1 AND request_id=$2 AND mandate_id=$3",
+                    )
+                    .bind(subject)
+                    .bind(write.id)
+                    .bind(grant.id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                audit.details["delegation"] = submission.summary();
+                submission
+                    .validate_in(&mut tx, &grant, rule, &permissions)
+                    .await
+                    .map_err(|_| Denied)?;
+            }
             let mut original = Value::Null;
             let mut selected = None;
             if let Some(source) = source {
@@ -511,6 +560,9 @@ impl Call<'_> {
                     reply["requesterId"] = json!(subject);
                     reply["operation"] = json!(rule.operation);
                     reply["values"] = json!(write.values);
+                    if rule.submit_via.is_some() {
+                        reply["delegation"] = audit.details["delegation"].clone();
+                    }
                 } else if reply["status"] == "pending" {
                     reply["proposal"] = json!({"requestId":reply["requestId"],"mandateId":grant.id,
                         "operation":rule.operation,"values":write.values,"record":record});
@@ -551,48 +603,6 @@ impl Call<'_> {
         tx.commit().await?;
         Ok(reply)
     }
-}
-
-async fn read_projection(
-    db: &mut PgConnection,
-    types: &FieldTypes,
-    rule: &Operation,
-    owner: &str,
-    subject: Uuid,
-) -> Result<Value> {
-    use collection_reads::PublicationRead;
-    let mut options = Map::new();
-    let mode = if let Some(limit) = rule.max_rows {
-        options.insert("limit".into(), json!(limit));
-        PublicationRead::Page
-    } else {
-        PublicationRead::All
-    };
-    let mut result = collection_reads::published(
-        db,
-        types,
-        &rule.app_id,
-        &rule.entity,
-        &rule.fields,
-        &json!({(owner):subject}),
-        &json!({}),
-        &options,
-        mode,
-    )
-    .await
-    .map_err(|_| Denied)?;
-    if let Some(limit) = rule.max_rows {
-        // The page and count share a statement, snapshot and owner predicate.
-        // Never expose a partial page or pick an arbitrary matching record.
-        let total = result["total"].as_u64().ok_or(Denied)?;
-        if total > u64::from(limit)
-            || result["data"].as_array().ok_or(Denied)?.len() as u64 != total
-        {
-            return Err(Denied);
-        }
-        return Ok(result["data"].take());
-    }
-    Ok(result)
 }
 
 async fn restore_core(db: &mut PgConnection) -> Result<()> {

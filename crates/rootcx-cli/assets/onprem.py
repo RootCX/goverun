@@ -581,16 +581,42 @@ def ready_address(config, deployment, service, pods, slices):
     return str(address) if ready == expected.keys() else None
 
 
-def verify_rollout(t, release, config):
-    t.read("rollout","status","deployment/"+release,"--timeout=4m")
+def verify_rollout(t, release, config, lock_uid):
+    # Helm submits the release once. Only observations can be retried after
+    # loss of the Kubernetes API. Never repeat an approval, SQL change or write.
+    deadline = time.monotonic() + 330
+
     def get(kind,*args):
         return json.loads(t.read("get",kind,*args,"-o","json","--request-timeout=10s"))
-    deadline = time.monotonic()+90
-    while time.monotonic() < deadline:
-        address = ready_address(config, get("deployment",release), get("service",release),
+
+    def observe():
+        deployment = get("deployment",release)
+        if deployment["spec"].get("paused"):
+            raise RuntimeError("rollout paused; access stays closed")
+        status = deployment.get("status", {})
+        if status.get("observedGeneration") != deployment["metadata"]["generation"]:
+            return None
+        if any(c.get("reason") == "ProgressDeadlineExceeded" for c in status.get("conditions", [])):
+            raise RuntimeError("rollout exceeded its progress deadline; access stays closed")
+        if status.get("availableReplicas") != config["replicas"]:
+            return None
+        return ready_address(config, deployment, get("service",release),
             get("pods","-l","component=application,execution="+config["appId"]+"-pool")["items"],
             get("endpointslices.discovery.k8s.io","-l","kubernetes.io/service-name="+release)["items"])
-        if address: return address
+
+    interrupted = False
+    while time.monotonic() < deadline:
+        try:
+            address = observe()
+            owner = get("configmap","rootcx-onprem-operation")["metadata"]
+            if owner["uid"] != lock_uid or owner.get("deletionTimestamp"):
+                raise RuntimeError("operator lock changed; access stays closed")
+            if address and time.monotonic() < deadline:
+                return address
+        except subprocess.CalledProcessError:
+            if not interrupted:
+                print("Waiting for the Kubernetes API to confirm the rollout…",file=sys.stderr)
+                interrupted = True
         time.sleep(2)
     raise RuntimeError("waiting for all reviewed pods and ready Service endpoints timed out; access stays closed")
 
@@ -691,9 +717,9 @@ def run(args):
             if not reviewed:
                 t.manifest(manifest,token)
             secret=t.credentials("pool_"+app,remove=not grants)
-            subprocess.run(t.h+["upgrade","--install",release,chart,"-f","-","--wait","--timeout","4m"],
+            subprocess.run(t.h+["upgrade","--install",release,chart,"-f","-","--timeout","4m"],
                            input=json.dumps(config),text=True,check=True)
-            address=verify_rollout(t,release,config)
+            address=verify_rollout(t,release,config,uid)
             activate(t,app,secret,address,grants,callbacks,policy,request_id if reviewed else None,request_id)
             if request_id:
                 print(request_id, "deployed", flush=True)

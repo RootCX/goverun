@@ -55,6 +55,7 @@ pub(super) struct Write<'a> {
     pub id: Uuid,
     pub values: &'a Map<String, Value>,
     pub record: Option<&'a RecordRef>,
+    delegation: Option<&'a super::Submission>,
     decision: Option<(Uuid, Option<bool>)>,
 }
 
@@ -69,13 +70,15 @@ pub(super) enum Transition {
 impl<'a> Write<'a> {
     pub fn from_call(call: &Call<'a>) -> Result<Self> {
         let write = match call {
-            Call::Create(_, input) => Self {
+            Call::Create(_, input, delegation) => Self {
+                delegation: *delegation,
                 id: input.request_id,
                 values: &input.values,
                 record: input.record.as_ref(),
                 decision: None,
             },
             Call::Decision(reviewer, d) => Self {
+                delegation: None,
                 id: d.request_id,
                 values: &d.values,
                 record: d.record.as_ref(),
@@ -135,15 +138,16 @@ impl<'a> Write<'a> {
             let inserted = sqlx::query(
                 "INSERT INTO rootcx_system.mcp_writes
                     (requester_id,request_id,mandate_id,installation_id,operation,binding,expires_at,
-                     source_operation,source_entity,source_record,source_version,effect_entity)
+                     source_operation,source_entity,source_record,source_version,effect_entity,delegation)
                  VALUES($1,$2,$3,$4,$5,$6,least(to_timestamp($7),clock_timestamp()+interval '15 minutes'),
-                        $8,$9,$10,$11,$12)
+                        $8,$9,$10,$11,$12,$13)
                  ON CONFLICT DO NOTHING",
             ).bind(user).bind(self.id).bind(grant.id).bind(installation).bind(&rule.operation)
                 .bind(&binding).bind(grant.expires_at as f64)
                 .bind(&rule.source_operation).bind(source.map(|s| &s.entity))
                 .bind(self.record.map(|r| &r.id)).bind(self.record.map(|r| &r.version))
-                .bind(source.map(|_| &rule.entity)).execute(&mut *db).await?;
+                .bind(source.map(|_| &rule.entity))
+                .bind(self.delegation.map(sqlx::types::Json)).execute(&mut *db).await?;
             if inserted.rows_affected() == 1 {
                 return Ok(if rule.approval_required {
                     Transition::Pending

@@ -15,6 +15,8 @@ class NoRedirect(request.HTTPRedirectHandler):
 
 
 class Client:
+    timeout = 70
+
     def __init__(self, base, client_id="qualification", resource=None):
         self.base = base
         self.client = client_id
@@ -43,7 +45,7 @@ class Client:
             headers["Authorization"] = "Bearer " + bearer
         try:
             response = self.http.open(
-                request.Request(self.base + path, payload, headers), timeout=70
+                request.Request(self.base + path, payload, headers), timeout=self.timeout
             )
         except error.HTTPError as ex:
             response = ex
@@ -117,6 +119,19 @@ class Client:
         if data.startswith(b"data:") or data.startswith(b"event:"):
             data = next(line[5:].strip() for line in data.splitlines() if line.startswith(b"data:"))
         return json.loads(data)
+
+    def expect_write_challenge(self, name, args):
+        headers, _ = self.send(
+            "/mcp",
+            body=dict(jsonrpc="2.0", id=1, method="tools/call", params=dict(name=name, arguments=args)),
+            bearer=self.tokens["access_token"],
+            expect=403,
+        )
+        challenge = headers["WWW-Authenticate"]
+        assert challenge.startswith("Bearer ") and 'error="insufficient_scope"' in challenge
+        assert 'scope="mcp:read mcp:write"' in challenge
+        assert '/.well-known/oauth-protected-resource/mcp"' in challenge
+        assert headers["Cache-Control"] == "no-store"
 
     def call(self, name, args, allowed=True):
         reply = self.rpc("tools/call", {"name": name, "arguments": args})

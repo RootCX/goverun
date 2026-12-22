@@ -18,6 +18,11 @@ const docker = (...args) => execFileSync('docker', args, { encoding:'utf8', stdi
 const secret = () => randomBytes(32).toString('base64url')
 const digest = value => createHash('sha256').update(value).digest()
 const email = 'owner@example.test'
+const publicWeb = {
+  client_id:'https://client.invalid/oauth/client.json',name:'Web client',
+  redirect_uris:['https://client.invalid/oauth/return'],metadata_document:true,
+  policy:'staff',scopes:['mcp:read'],
+}
 const json = (res, body) => res.writeHead(200, {'content-type':'application/json'}).end(JSON.stringify(body))
 
 async function listen(handler) {
@@ -161,9 +166,9 @@ async function exercise(page,origin,callbackPort,kind,account,clientSecret) {
   // Keep the approved HTTPS target offline. Extract the Location via the
   // same browser session without sending any requests to the redirect host.
   const confidential = {client_id:'private',redirect_uri:'https://client.invalid/return',resource:auth.resource}
-  const authorize = async () => {
+  const authorize = async (client=confidential) => {
     const verifier = secret()
-    for (const [k,v] of Object.entries(confidential)) query.set(k,v)
+    for (const [k,v] of Object.entries(client)) query.set(k,v)
     query.set('code_challenge',digest(verifier).toString('base64url'))
     await login()
     await page.getByRole('button',{name:'Allow access'}).waitFor()
@@ -175,8 +180,10 @@ async function exercise(page,origin,callbackPort,kind,account,clientSecret) {
     assert.equal(response.status(),303)
     assert.equal((await submit()).status(),403)
     const target = new URL(response.headers().location)
-    assert.equal(target.origin+target.pathname,confidential.redirect_uri)
-    return {...confidential,grant_type:'authorization_code',code_verifier:verifier,code:target.searchParams.get('code')}
+    assert.equal(target.origin+target.pathname,client.redirect_uri)
+    assert.equal(target.searchParams.get('iss'),origin)
+    assert.equal(target.searchParams.get('state'),state)
+    return {...client,grant_type:'authorization_code',code_verifier:verifier,code:target.searchParams.get('code')}
   }
   const credentials = await authorize()
   assert.equal((await token(credentials)).status,401)
@@ -205,6 +212,23 @@ async function exercise(page,origin,callbackPort,kind,account,clientSecret) {
   }
   assert.equal((await renew(refresh_token)).status,400)
   console.log('PASS',kind,'confidential Basic and POST, consent and code replay, explicit revocation')
+
+  const metadata = await (await fetch(origin+'/.well-known/oauth-authorization-server')).json()
+  assert.equal(metadata.client_id_metadata_document_supported,true)
+  assert.equal(metadata.authorization_response_iss_parameter_supported,true)
+  assert.ok(metadata.token_endpoint_auth_methods_supported.includes('none'))
+  const web = {client_id:publicWeb.client_id,redirect_uri:publicWeb.redirect_uris[0],resource:auth.resource}
+  const linked = await token(await authorize(web))
+  assert.equal(linked.status,200)
+  const rotate = value => token({...web,grant_type:'refresh_token',refresh_token:value})
+  const rotated = await rotate((await linked.json()).refresh_token)
+  assert.equal(rotated.status,200)
+  const current = await rotated.json()
+  const revoked = await fetch(origin+'/oauth/revoke',{method:'POST',
+    body:new URLSearchParams({client_id:web.client_id,token:current.access_token})})
+  assert.equal(revoked.status,200)
+  assert.equal((await rotate(current.refresh_token)).status,400)
+  console.log('PASS',kind,'pre-registered public web client, issuer, PKCE, refresh and revocation')
 }
 
 // A reviewer must have a live Core session. Exercise the actual browser
@@ -299,7 +323,7 @@ async function run(browser,kind) {
         policy, agent:policy==='staff'?'review_agent':'other_agent', entry:true, model:'test',
         endpoint:'https://model.invalid/responses', instructions:'Review', outcomes:['approved'],
       }))),
-      GOVERUN_MCP_CLIENTS:JSON.stringify([{client_id:'test',name:'Test client',policy:'staff',
+      GOVERUN_MCP_CLIENTS:JSON.stringify([publicWeb,{client_id:'test',name:'Test client',policy:'staff',
         redirect_uris:['http://127.0.0.1/return'],scopes:['mcp:read']},
         {client_id:'private',name:'Private client',policy:'staff',scopes:['mcp:read'],
           redirect_uris:['https://client.invalid/return'],client_secret_sha256:digest(clientSecret).toString('hex')}]),...auth,

@@ -41,6 +41,15 @@ pub(crate) fn issuer() -> Option<String> {
     config().ok().flatten().map(|c| c.origin.clone())
 }
 
+pub(crate) fn can_request_write(grant: &Grant) -> bool {
+    !grant.scopes.contains("mcp:write")
+        && config()
+            .ok()
+            .flatten()
+            .and_then(|c| c.client(&grant.client_id))
+            .is_some_and(|c| c.scopes.iter().any(|s| s == "mcp:write"))
+}
+
 pub(crate) fn router() -> Router<SharedRuntime> {
     let Some(conf) = config().ok().flatten() else {
         return Router::new();
@@ -123,6 +132,7 @@ impl IntoResponse for Error {
     fn into_response(self) -> Response {
         let status = match self.0 {
             "invalid_client" => StatusCode::UNAUTHORIZED,
+            "temporarily_unavailable" => StatusCode::SERVICE_UNAVAILABLE,
             "server_error" => StatusCode::INTERNAL_SERVER_ERROR,
             "access_denied" => StatusCode::FORBIDDEN,
             _ => StatusCode::BAD_REQUEST,

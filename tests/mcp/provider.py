@@ -42,11 +42,19 @@ class Handler(BaseHTTPRequestHandler):
             assert output["type"] == "function_call_output" and output["call_id"] == "c"
             result = json.loads(output["output"])
             if finance:
-                assert result == {"outcome": "compliant"}
+                text = result["outcome"]
+                assert set(result) == {"outcome"}
+                assert text in state.outcomes.values() if state.outcomes else text == "compliant"
+                if state.finance_outcome:
+                    text = state.finance_outcome
             else:
                 state.returned.append(result)
+                text = (
+                    state.outcomes[result["records"][0]["amount"]] if state.outcomes else "compliant"
+                )
             if state.mode != "duplicate":
-                text = "compliant" if state.mode != "free_text" else "unapproved reply"
+                if state.mode == "free_text":
+                    text = "unapproved reply"
                 item = {
                     "type": "message",
                     "role": "assistant",
@@ -76,6 +84,8 @@ def inference():
     with TestServer(("127.0.0.1", 0), Handler) as server:
         server.failed = False
         server.returned = []
+        server.outcomes = {}
+        server.finance_outcome = None
         server.resource = None
         server.entered, server.resume = Event(), Event()
         server.mode = "normal"

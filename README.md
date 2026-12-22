@@ -95,7 +95,9 @@ The [governance model](./GOVERNANCE-MODEL.md) explains how to protect individual
 
 ### Connect an assistant
 
-Employees can use [approved tools from their assistant](./deploy/onprem/README.md#connect-an-assistant) with a personal connection. For a shared agent, [deploy a compatible HTTP service](./deploy/onprem/README.md#host-an-agent-on-the-cluster) and authorize that deployment. Core keeps the employee’s identity while the agent proposes tool calls. An independent reviewer can [approve a request tied to a specific record](./cli/README.md#review-a-proposed-record).
+Employees [connect their assistant](./deploy/onprem/README.md#connect-an-assistant) over MCP and sign in to Goverun. Core checks each tool call against the employee’s permissions and the access they granted to that assistant. You can [require independent approval](./cli/README.md#review-a-proposed-record) before a request creates a record.
+
+For tasks that need a company agent, [authorize a compatible service](./deploy/onprem/README.md#run-a-delegated-task) or [host it on your cluster](./deploy/onprem/README.md#host-an-agent-on-the-cluster). Core keeps the employee’s identity, checks every delegation and executes the approved tools.
 
 ### Connect your ORM
 

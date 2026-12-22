@@ -159,6 +159,7 @@ impl Runtime {
 
         // A rolling update may start two copies against the same schema.
         let _boot_guard = if replica::enabled() {
+            replica::check_capacity(&pool).await?;
             if !governance::pooled::ingress_enabled() || !governance::native_executions::enabled() {
                 return Err(RuntimeError::Config("replication requires native pooled workloads".into()));
             }
@@ -274,6 +275,8 @@ impl ReadyRuntime {
     /// order) killed jobs the scheduler was still handing out.
     pub async fn shutdown(&self) {
         info!("runtime shutting down");
+        // Admitted MCP chains still need the replica session to revalidate their grants.
+        mcp_agents::drain().await;
         self.scheduler.cancel.cancel();
         self.mcp_manager.stop_all().await;
         self.worker_manager.stop_all(SHUTDOWN_GRACE).await;
