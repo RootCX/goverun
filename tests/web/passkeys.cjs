@@ -200,10 +200,10 @@ async function previewInstallations() {
     values.builds.https=[{host:'mirror.example.org',ip:'192.0.2.2'}]
     values.builds.caBundle='mirror-trust-bundle'
     values.builds.controllerCA='controller-trust-bundle'
-    const render=spawnSync('helm',['install','goverun',root+'/operator/goverun.tgz','--namespace','preview',
-      '--dry-run=client','-f','-','-o','json'],{encoding:'utf8',input:JSON.stringify(values),env:{...process.env,KUBECONFIG:file}})
+    const render=spawnSync('helm',['template','goverun',root+'/operator/goverun.tgz','--namespace','preview',
+      '-f','-'],{encoding:'utf8',input:JSON.stringify(values),env:{...process.env,KUBECONFIG:file}})
     assert.equal(render.status,0,render.stderr)
-    const {manifest}=JSON.parse(render.stdout)
+    const manifest=render.stdout
     const resources=manifest.split(/^---$/m)
     const mirror=resources.find(doc=>doc.includes('name: build-ca, namespace: preview-builds'))
     const controller=resources.find(doc=>doc.includes('metadata: {name: goverun-builds}'))

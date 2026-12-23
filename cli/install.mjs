@@ -70,10 +70,8 @@ export function tenantValues(openshift,profile,{host,apps,controller,namespace,s
   }
 }
 
-// Let the bundled chart and Helm parse and validate the same bytes we will install.
-function preview(chart,namespace,values,openshift) {
-  const {config:v}=JSON.parse(execute('helm',['install','goverun',chart,'--namespace',namespace,
-    '--dry-run=client','-o','json','-f','-'],values))
+function preview(installArgs,values,openshift) {
+  const {config:v}=JSON.parse(execute('helm',[...installArgs,'--dry-run=client','-o','json'],values))
   if (!v?.coreIngress?.host || !v.webIngress?.domain || !v.delivery || v.localImages || v.maintenance ||
       (v.components && v.components!=='all')) throw new Error('Use a single-cluster tenant with HTTPS, app delivery and pinned images. See '+docs)
   if (!!v.cloudNativePG!==!!v.database?.enabled || !!v.replicatedCore!==!!v.database?.enabled)
@@ -167,7 +165,9 @@ export async function install({run,root,version}) {
     builds.controllerCA=await publicBundle('Core and registry')
   }
   const values=file ? readFileSync(file) : JSON.stringify(guided)
-  const {server,config:v}=preview(chart,ns,values,openshift)
+  // Helm 3 can contact the API even during a client dry run. Pin both calls to the selected context.
+  const installArgs=['install','goverun',chart,'--kubeconfig',config,'--kube-context',context,'--namespace',ns,'-f','-']
+  const {server,config:v}=preview(installArgs,values,openshift)
   const native=!!v.nativeAuthSecret
   if (file) {
     const runtimes=new Set()
@@ -209,8 +209,7 @@ export async function install({run,root,version}) {
   }
   if (!await confirm('Install Goverun in '+context+' / '+ns+' with Helm?')) return console.log('Namespace prepared. Helm did not run.')
   console.log(v.builds?.enabled?'Starting Core, PostgreSQL and a test build in the sandbox…':'Starting Core and PostgreSQL…')
-  execute('helm',['install','goverun',chart,'--kubeconfig',config,'--kube-context',context,
-    '--namespace',ns,'-f','-','--wait','--timeout','10m'],values,660000)
+  execute('helm',[...installArgs,'--wait','--timeout','10m'],values,660000)
   if (v.builds?.enabled) {
     kubectl('rollout','status','deployment/goverun-builder','--timeout=30s')
     console.log('Build worker ready. Registry publication is checked on the first approved deployment.')
