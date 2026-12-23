@@ -626,12 +626,17 @@ Use the [normal app deployment](#deploy-an-app). The agent must accept `POST /v1
 
 Run a stateless service with its own tools disabled. Core supplies the allowed functions on each turn. The service must return one function call or one permitted outcome, then accept the function result on the next turn. Verify this behavior before connecting real data. Support for MCP or a `/v1/responses` route alone is insufficient.
 
-| Supported runtime | Configuration for delegated submissions |
+| Supported service | Configuration for delegated submissions |
 | --- | --- |
 | OpenClaw 2026.12.17 | Use the Responses endpoint with one allowed function per role. |
 | Custom service using Vercel AI SDK 7.1.18 | Run one model turn per request and return function calls to Core. |
 
-We tested both configurations on K3s 1.34.13 with gVisor and OpenShift 4.22.26 with Kata. Each role ran on 2 replicas. The operator supplied the Amazon Bedrock gateway separately. The web clients used the AI SDK service. We tested OpenClaw with independent MCP clients.
+Support covers delegated submissions through these services. You supply the model connection. The bundled chart includes neither an Amazon Bedrock gateway nor its client certificates.
+
+We tested on K3s 1.34.13 with gVisor and OpenShift 4.22.26 with Kata. The operator ran 2 replicas per role and supplied a workload chart with `--chart` during [deployment approval](#deploy-an-app). Both configurations used mutual TLS to an operator-managed Bedrock gateway.
+
+- **OpenClaw** used a local TLS proxy in the connector, a client certificate mounted from a Secret and a 6 GiB memory limit per agent container. We used independent MCP clients for the load test.
+- **The AI SDK service** connected directly to the gateway with a mounted client certificate. ChatGPT Pro and Claude Pro used this service in the web tests.
 
 Size timeouts for the full queue and model latency. With 200 simultaneous requests and 8 active chains per Core replica across 2 replicas, OpenClaw took 171 s at p95 on K3s and 120 s on OpenShift to return a pending proposal. This excludes human review time.
 
