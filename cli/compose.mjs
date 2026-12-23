@@ -11,7 +11,9 @@ export function createApp(template, project, id) {
     if (error.code === 'EEXIST') throw new Error('Choose a new directory. Existing files are never replaced.')
     throw error
   }
-  cpSync(template, project, {recursive:true, force:false, errorOnExist:true})
+  for (const name of readdirSync(template)) {
+    cpSync(join(template,name),join(project,name),{recursive:true,force:false,errorOnExist:true})
+  }
   const files = ['manifest.json']
   if (existsSync(join(template,'index.html'))) {
     files.push('index.html')
