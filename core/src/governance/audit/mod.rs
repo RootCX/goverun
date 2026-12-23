@@ -7,6 +7,11 @@ use uuid::Uuid;
 // Never derive the request link from headers, URLs or an app-provided GUC.
 tokio::task_local! { pub(super) static TRACE: Uuid; }
 
+/// Restore a server-issued HTTP trace when a transport starts a new task.
+pub(crate) fn in_request<F: std::future::Future>(trace: Uuid, call: F) -> impl std::future::Future<Output = F::Output> {
+    TRACE.scope(trace, call)
+}
+
 pub(crate) fn trace() -> Option<Uuid> {
     TRACE.try_with(|id| *id).ok()
 }

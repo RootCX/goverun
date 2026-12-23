@@ -73,7 +73,7 @@ pub async fn refresh(
         .await?
         .ok_or_else(|| ApiError::Unauthorized("user not found".into()))?;
 
-    let access_token = jwt::encode_access(&auth_config, user_id, &email)?;
+    let access_token = jwt::encode_session(&auth_config, user_id, &email, Some(session_id))?;
 
     Ok(Json(json!({
         "accessToken": access_token,

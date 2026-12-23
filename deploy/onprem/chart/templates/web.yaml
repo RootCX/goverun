@@ -45,7 +45,12 @@ spec:
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
-metadata: {name: goverun-core}
+metadata:
+  name: goverun-core
+  {{- if and $.Values.mcpSecret (hasPrefix "openshift-" (default "" .className)) }}
+  annotations:
+    haproxy.router.openshift.io/timeout: {{ add 10 (($.Values.mcpLimits | default dict).timeoutSeconds | default 60) }}s
+  {{- end }}
 spec:
   ingressClassName: {{ required "Core ingress class required" .className | quote }}
   tls:

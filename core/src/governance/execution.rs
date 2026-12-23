@@ -114,29 +114,40 @@ impl AgentAuthority {
     /// never enlarge an admitted run, including after a confirmation wait.
     pub(crate) async fn revalidate(&self, pool: &PgPool) -> Result<Vec<String>, String> {
         self.ensure_active()?;
-        if !principal_enabled(pool, self.human).await {
-            return Err("responsible human disabled or missing".into());
-        }
         if let Some(origin) = &self.origin {
             origin.validate(pool, self.human, self.root_app()).await?;
         }
-        let mut current = resolve_permissions(pool, self.human)
-            .await
-            .map_err(|e| format!("{e:?}"))?
-            .1;
-        for app in &self.agents {
+        // One fresh snapshot of the entire chain per check. Preserve delegation
+        // order and reject the whole chain if any principal is unavailable.
+        let principals: Vec<_> = std::iter::once(self.human)
+            .chain(
+                self.agents
+                    .iter()
+                    .map(|app| crate::extensions::agents::agent_user_id(app)),
+            )
+            .collect();
+        let grants = sqlx::query_scalar::<_, Vec<String>>(
+            "SELECT rootcx_system.resolve_permissions(u.id)
+               FROM unnest($1::uuid[]) WITH ORDINALITY AS chain(id, position)
+               JOIN rootcx_system.users u ON u.id = chain.id
+              WHERE u.disabled_at IS NULL
+                AND NOT EXISTS (SELECT FROM rootcx_system.public_execution_principals p
+                                WHERE p.user_id = u.id)
+              ORDER BY chain.position",
+        )
+        .bind(&principals)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+        if grants.len() != principals.len() {
+            return Err("delegation principal disabled or missing".into());
+        }
+        let mut current = grants[0].clone();
+        for (app, permissions) in self.agents.iter().zip(&grants[1..]) {
             if !has_permission(&current, &format!("app:{app}:invoke")) {
                 return Err(format!("permission denied: app:{app}:invoke"));
             }
-            let agent = crate::extensions::agents::agent_user_id(app);
-            if !principal_enabled(pool, agent).await {
-                return Err("agent disabled or missing".into());
-            }
-            let permissions = resolve_permissions(pool, agent)
-                .await
-                .map_err(|e| format!("{e:?}"))?
-                .1;
-            current = intersect_permissions(&current, &permissions);
+            current = intersect_permissions(&current, permissions);
         }
         self.ensure_active()?;
         Ok(intersect_permissions(&self.ceiling, &current))
@@ -154,7 +165,9 @@ impl AgentAuthority {
             origin: self.origin.as_ref().map(|o| o.key()),
         }
     }
-    pub(crate) fn lineage(&self) -> &[String] { &self.agents }
+    pub(crate) fn lineage(&self) -> &[String] {
+        &self.agents
+    }
 
     pub(crate) fn human(&self) -> Uuid {
         self.human

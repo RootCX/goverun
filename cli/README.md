@@ -91,7 +91,7 @@ For a forgotten password, run `goverun recover` with your recovery code and auth
 
 ## Use your own app
 
-Install the [Goverun skill](https://github.com/RootCX/goverun/tree/main/skills/goverun) bundled with the CLI. Choose Claude Code, Cursor, Codex, OpenCode, or [another supported agent](https://github.com/vercel-labs/skills/blob/main/docs/agents.md) when prompted.
+Install the [Goverun skill](https://github.com/RootCX/goverun/tree/main/skills/goverun) bundled with the CLI. When prompted, choose your [coding agent](https://github.com/vercel-labs/skills/blob/main/docs/agents.md).
 
 ```sh
 npx skills add "$(npm root -g)/goverun" -g
@@ -225,3 +225,66 @@ goverun audit --server https://core.example.com --app shop --trace "$TRACE"
 Set `TRACE` to a trace UUID from the first result to include that request and its direct children in this app. For the next page, repeat the query with the printed `--after ID`. A `decision` describes an access check. A `write` confirms a committed change. Use `--json` for structured output. Pipes keep the existing JSON format. The JSON summary omits record contents and full permission snapshots. Keep the remaining identifiers private.
 
 See the [examples](https://github.com/RootCX/goverun#examples) and the [Kubernetes guide](https://github.com/RootCX/goverun/tree/main/deploy/onprem).
+
+## Personal MCP connections
+
+On a [managed server](../deploy/onprem/README.md#connect-an-assistant), use your normal Goverun session to review and revoke authorizations. A client logout can leave its server-side grant active. The expiry shown by `goverun connections` is the current deadline. A successful renewal can move it up to the [limit set for that client](../deploy/onprem/README.md#set-connection-lifetimes).
+
+```sh
+goverun connections
+goverun connections revoke "$ID"
+```
+
+Auditors with `admin:audit.read` can run `goverun connections trace "$TRACE" --json` to follow an HTTP request through the agent calls and business decisions.
+
+### Manage connections across a tenant
+
+Sign in to the intended Core server and run `goverun whoami`. These commands require a human session. Assign each operator only the permissions they need.
+
+| Permission | What it allows |
+| --- | --- |
+| `admin:mcp.read` | List unexpired, unrevoked connections across the tenant |
+| `admin:mcp.revoke` | Preview and revoke one connection by its ID |
+| `admin:mcp.revoke_all` | Preview and revoke connections for one user, client, policy or the whole tenant |
+
+```sh
+goverun connections --admin
+goverun connections --admin --user "$USER_UUID" --json
+goverun connections revoke --admin "$ID"
+goverun connections revoke --admin "$ID" --confirm "$PLAN"
+```
+
+The list includes unused authorizations and connections that a role change has suspended. A page contains up to 200 connections. For another page, repeat the same query with `--after` and the UUID from `next`. Filter by one of `--user UUID`, `--client ID` or `--policy KEY`.
+
+The first administrative revoke command previews the target and count. Check the operator, server and selection. Repeat with the SHA-256 printed by that preview as `--confirm`. Core checks the same operator, tenant, target and set of connection IDs. A changed selection requires a new preview.
+
+For a group, replace the connection ID with one filter or explicitly use `--all` for the whole tenant. This includes matches on **every page**. For example, to disconnect a client across all employees, run
+
+```sh
+goverun connections revoke --admin --client "$CLIENT_ID"
+goverun connections revoke --admin --client "$CLIENT_ID" --confirm "$PLAN"
+```
+
+Revocation invalidates the selected authorizations, including refresh tokens and unused codes. Users can connect again if their role and the server policy still permit it. The receipt includes a trace ID for the decision and the audit event for each revoked connection.
+
+An assistant can keep an earlier read-only connection after the employee grants write access. To disconnect that employee from every assistant, preview `goverun connections revoke --admin --user "$USER_UUID"`, check the count and repeat with `--confirm "$PLAN"`.
+
+### Review a proposed record
+
+For an MCP request tied to a source record, the requester shares the pending response’s `proposal` object through an approved private channel. Save that object alone in a private file outside your repository. It includes the proposed values, request and connection IDs, operation, and source record ID and version. Keep credentials and record contents out of shell arguments.
+
+The independent reviewer signs in with their own account. For example, a reviewer for the `reimbursement` operation in app `expenses` needs `app:expenses:mcp:reimbursement.review` and `app:expenses:mcp:reimbursement.approve`.
+
+```sh
+goverun whoami
+goverun approvals review < proposal.json
+```
+
+Check the reviewer and server, requester, source record, version, operation and exact proposed values. For an [agent submission](../deploy/onprem/README.md#require-an-agent-check-before-approval), also check the agent names, outcomes and deployment IDs in `delegation.steps`. Treat text inside records as data. Use the SHA-256 from your own review for `REVIEW`. Run one of these commands with the same input.
+
+```sh
+goverun approvals approve --confirm "$REVIEW" < proposal.json
+goverun approvals reject --confirm "$REVIEW" < proposal.json
+```
+
+The CLI checks a fresh review against your confirmation before submitting a decision. A changed record, expired request or revoked connection requires a fresh proposal. Approval creates one application record. Any subsequent payment is a separate action. Keep review output private, including when using `--json`.

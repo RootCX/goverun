@@ -1,6 +1,6 @@
 apiVersion: v2
 name: goverun-workload
-version: 0.3.2
+version: 0.4.0
 description: One governed OCI application
 annotations:
   org.opencontainers.image.source: https://github.com/RootCX/goverun

@@ -72,7 +72,18 @@ impl RuntimeExtension for AuthExtension {
         ] {
             sqlx::query(ddl).execute(pool).await.map_err(RuntimeError::Schema)?;
         }
-        let pruned = sqlx::query("DELETE FROM rootcx_system.sessions WHERE expires_at < now()")
+        // An expired login cannot authenticate a person. Keep its revocation
+        // link while an MCP grant is live, so explicit logout still cascades.
+        let has_grants = sqlx::query_scalar::<_, bool>(
+            "SELECT to_regclass('rootcx_system.mcp_grants') IS NOT NULL",
+        ).fetch_one(pool).await.map_err(RuntimeError::Schema)?;
+        let pruned = sqlx::query(if has_grants {
+            "DELETE FROM rootcx_system.sessions s WHERE s.expires_at < now()
+             AND NOT EXISTS (SELECT FROM rootcx_system.mcp_grants g WHERE g.session_id=s.id
+                AND g.revoked_at IS NULL AND g.expires_at>now())"
+        } else {
+            "DELETE FROM rootcx_system.sessions WHERE expires_at < now()"
+        })
             .execute(pool).await.map_err(RuntimeError::Schema)?;
         if pruned.rows_affected() > 0 {
             info!(count = pruned.rows_affected(), "pruned expired sessions");

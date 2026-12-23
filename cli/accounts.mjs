@@ -47,14 +47,28 @@ export function prepareAccounts(home,project) {
   }),{flag:'wx',mode:0o600})
 }
 
-async function request(server,path,body,options) {
+async function request(server,path,body,options,method=body ? 'POST' : 'GET') {
   const headers = {'content-type':'application/json'}
-  if (options) headers.authorization='Bearer '+accessToken(server,options['token-file'])
+  if (options) headers.authorization='Bearer '+(options.accessToken ?? accessToken(server,options['token-file']))
   const response = await fetch(new URL('/api/v1/'+path,server),{
-    method:body ? 'POST' : 'GET',body:body && JSON.stringify(body),headers,
+    method,body:Buffer.isBuffer(body) ? body : body && JSON.stringify(body),headers,
     redirect:'error',signal:AbortSignal.timeout(20000)
   }).catch(()=>{throw new Error('Cannot reach Goverun at '+server.origin+'. Check the address and TLS certificate.')})
   if (!response.ok) {
+    if (path.startsWith('mcp/')) {
+      const approval=path.startsWith('mcp/approvals')
+      const hints={
+        400:approval ? 'Supply the pending proposal JSON on standard input.' : 'Check the connection ID, registered client or policy.',
+        401:'Sign in again with goverun login.',
+        403:approval ? 'Check reviewer permissions and the original proposal. The request, record version or connection may no longer be valid.' :
+          'Use a signed-in human account with the required MCP permission.',
+        404:'Check the server and its managed MCP configuration.',
+        409:'The confirmation does not match the current selection. Preview it again.'
+      }
+      const trace=response.headers.get('x-rootcx-trace')
+      throw new Error('HTTP '+response.status+' · '+(hints[response.status] ?? 'Check Core status.')+
+        (uuid.test(trace) ? ' Trace '+trace : ''))
+    }
     if (path==='auth/native/passkey/finish') {
       if (response.status===409) throw new Error('Some active accounts still need a passkey. Run goverun users to check their sign-in methods.')
       if (response.status===401) throw new Error('Passkey verification failed. Check the account and try again.')
@@ -72,6 +86,15 @@ async function request(server,path,body,options) {
       503:'Core is busy or unavailable. Try again.'
     }
     throw new Error('HTTP '+response.status+' · '+(hints[response.status] ?? 'Check Core status.'))
+  }
+  if (method==='DELETE' && response.status===204) return
+  if (path.startsWith('mcp/approvals')) {
+    // Keep every numeric token exact when redisplaying and resubmitting a proposal.
+    const text=await response.text()
+    try {
+      const data=JSON.parse(text,(_,value,context)=>typeof value==='number' ? JSON.rawJSON(context.source) : value)
+      return {...data,trace:response.headers.get('x-rootcx-trace')}
+    } catch {throw new Error('Invalid approval reply from Core.')}
   }
   return response.json().catch(()=>{throw new Error('Invalid reply from Core.')})
 }
@@ -205,7 +228,148 @@ export async function localMapping(command,app,args) {
   return remote(command,app,{server:server.origin,plan:data.plan},[user.id,id])
 }
 
+const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
+const sha256=/^[0-9a-f]{64}$/
+
+// Keep terminal controls visible as escapes. Removing them would change the
+// apparent content of a field being approved. JSON.stringify escapes C0.
+function reviewText(value) {
+  return JSON.stringify(value,null,2).replace(/[\x7f-\x9f\p{Cf}\p{Zl}\p{Zp}]/gu,
+    s=>s.split('').map(c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0')).join(''))
+}
+
+async function approval(api,server,action,v) {
+  if (process.stdin.isTTY) throw new Error('Supply the pending proposal privately on standard input, e.g. < proposal.json.')
+  const chunks=[]
+  let size=0
+  for await (const chunk of process.stdin) {
+    size+=chunk.length
+    if (size>32768) throw new Error('A proposal cannot exceed 32 KiB.')
+    chunks.push(chunk)
+  }
+  if (!size) throw new Error('Missing proposal on standard input.')
+  const {id,email}=await api('auth/me')
+  const {trace,...review}=await api('mcp/approvals/review',Buffer.concat(chunks))
+  const {mandateId,requestId,requesterId,operation,values,record}=review
+  if (review.status!=='pending' || !uuid.test(id) || !uuid.test(mandateId) || !uuid.test(requestId) ||
+      !uuid.test(requesterId) || id===requesterId || !operation || !values || !record?.id || !sha256.test(record.version))
+    throw new Error('Invalid review from Core. No decision submitted.')
+  // Bind the displayed projection, the complete proposal and the signed-in
+  // reviewer. Fetch them again and compare before sending a decision.
+  const context={server:server.origin,reviewer:{id,email},review}
+  const plan=createHash('sha256').update(JSON.stringify(context)).digest('hex')
+  if (action==='review') {
+    if (v.json) return console.log(reviewText({...context,trace,plan}))
+    console.log('Pending MCP request · '+safe(email)+' on '+server.origin)
+    console.log(reviewText(review))
+    console.log('Review SHA-256   '+plan)
+    console.log('To decide, run goverun approvals approve or reject with --confirm and this SHA-256, using the same proposal on standard input.')
+    return
+  }
+  if (v.confirm!==plan) throw new Error('Server, reviewer or proposal differs from the review. Review it again. No decision submitted.')
+  const approve=action==='approve'
+  const result=await api('mcp/approvals',{mandateId,requestId,operation,values,record,approve})
+  if (result.mandateId!==mandateId || result.requestId!==requestId || result.record?.id!==record.id ||
+      result.record.version!==record.version || result.status!==(approve ? 'created' : 'rejected'))
+    throw new Error('Unexpected decision receipt. Check the audit trail before retrying.')
+  if (v.json) return console.log(reviewText({...result,reviewer:context.reviewer,server:server.origin}))
+  console.log((approve ? 'Record created' : 'Request rejected')+' · '+requestId+' · '+safe(email)+' on '+server.origin)
+  console.log('Trace   '+safe(result.trace))
+}
+
+async function mcpCommand(command,args) {
+  const string={type:'string'},flag={type:'boolean'}
+  const use=()=>{throw new Error('Check goverun '+command+' --help.')}
+  const options={server:string,'token-file':string,json:flag,confirm:string}
+  if (command==='connections') Object.assign(options,{admin:flag,user:string,client:string,policy:string,all:flag,after:string})
+  let parsed
+  try {parsed=parseArgs({args,allowPositionals:true,options,tokens:true})} catch {use()}
+  const {values:v,positionals:a,tokens}=parsed
+  if (tokens.filter(t=>t.kind==='option').length!==Object.keys(v).length ||
+      Object.values(v).some(value=>!value) || (v.confirm && !sha256.test(v.confirm))) use()
+  const server=coreOrigin(v.server ?? process.env.GOVERUN_SERVER ?? localOrigin())
+  // Pin one credential for the account check, preview and action.
+  const api=(path,body,method)=>{
+    v.accessToken??=accessToken(server,v['token-file'])
+    return request(server,path,body,v,method)
+  }
+  const [action,id]=a
+  if (command==='approvals') {
+    if (a.length!==1 || !['review','approve','reject'].includes(action) || (action==='review')===!!v.confirm) use()
+    return approval(api,server,action,v)
+  }
+  const filters=['user','client','policy'].filter(key=>v[key])
+  if (a.length>2 || (id!==undefined && !uuid.test(id)) || (v.user && !uuid.test(v.user)) ||
+      (v.after && !uuid.test(v.after)) || filters.length>1) use()
+  if (v.admin) {
+    const path='mcp/admin/grants'
+    if (!a.length) {
+      if (v.confirm || v.all) use()
+      const query=new URLSearchParams()
+      for (const key of [...filters,'after']) if (v[key]) query.set(key,v[key])
+      const page=await api(path+'?'+query)
+      if (v.json) return console.log(reviewText(page))
+      console.log('Tenant MCP connections · '+server.origin+' · '+page.grants.length+' on this page')
+      for (const g of page.grants) {
+        console.log([g.id,g.client_id,g.scope].map(safe).join('  '))
+        console.log('  '+safe(g.email)+'  '+safe(g.user_id)+'  policy '+safe(g.policy)+'  expires '+safe(g.expires_at))
+      }
+      if (page.next) console.log('Next page · repeat with --after '+safe(page.next))
+      return
+    }
+    if (action!=='revoke' || v.after || filters.length+Number(!!id)+Number(!!v.all)!==1) use()
+    const kind=id ? 'grant' : v.all ? 'all' : filters[0]
+    const target=v.all ? {kind} : {kind,id:id ?? v[kind]}
+    const me=await api('auth/me')
+    const result=await api(path+'/revoke',{target,confirm:v.confirm})
+    if (v.json) return console.log(reviewText({...result,server:server.origin,operator:{id:me.id,email:me.email}}))
+    console.log((result.revoked ? 'Revoked' : 'Preview only')+' · '+safe(me.email)+' on '+server.origin)
+    console.log('Target   '+(v.all ? 'ENTIRE TENANT' : kind+' '+safe(target.id)))
+    console.log('Connections   '+safe(result.count)+'   Trace   '+safe(result.trace))
+    if (!result.revoked && result.count) console.log('To revoke this selection, repeat with --confirm '+safe(result.plan))
+    return
+  }
+  if (filters.length || v.after || v.all || v.confirm) use()
+  if (!a.length) {
+    const grants=await api('mcp/grants')
+    if (v.json) return console.log(JSON.stringify(grants,null,2))
+    if (!grants.length) return console.log('No active MCP connections.')
+    for (const g of grants) console.log([g.id,g.client_id,g.scope,'expires '+g.expires_at].map(safe).join('  '))
+    return
+  }
+  if (a.length!==2) use()
+  if (action==='revoke') {
+    if (!(await api('mcp/grants')).some(g=>g.id===id)) throw new Error('No active connection with that ID on your account.')
+    await api('mcp/grants/'+id,undefined,'DELETE')
+    return console.log(v.json ? JSON.stringify({id,active:false}) : 'Disconnected · '+id)
+  }
+  if (action==='trace') {
+    // A tenant-wide intervention can have more events than one audit page.
+    const events=[]
+    let after=0
+    for (;;) {
+      const page=await api('audit/evidence?trace='+id+'&limit=500&after='+after)
+      events.push(...page)
+      if (page.length<500) break
+      const next=page.at(-1).id
+      if (!Number.isSafeInteger(next) || next<=after) throw new Error('Invalid audit cursor from Core.')
+      after=next
+    }
+    if (v.json) return console.log(reviewText(events))
+    if (!events.length) return console.log('No events for this trace.')
+    for (const e of events) {
+      const status=e.allowed==null ? '' : e.allowed ? 'allowed' : 'denied'
+      const path=e.authority?.chain
+      const target=Array.isArray(path) ? path.join(' → ') : e.app_id
+      console.log([e.at,e.kind,e.action,status,target,e.details?.outcome,e.actor,e.subject,e.details?.grant_id].filter(Boolean).map(safe).join('  '))
+    }
+    return
+  }
+  use()
+}
+
 export async function accountCommand(command,args,appId,state) {
+  if (command==='connections' || command==='approvals') return mcpCommand(command,args)
   const string={type:'string'},flag={type:'boolean'}
   const {values:v,positionals:a}=parseArgs({args,allowPositionals:true,options:{
     server:string,'token-file':string,stdin:flag,totp:flag,'no-browser':flag,'lost-authenticator':flag,json:flag,provider:string

@@ -1,10 +1,13 @@
 {{- if ne .Values.components "builder" }}
 {{- $console := merge (dict "live" false "logs" false) (.Values.console | default dict) -}}
+{{- $autoscale := (.Values.autoscaling | default dict).enabled -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: core}
 spec:
+  {{- if or .Values.maintenance (not $autoscale) }}
   replicas: {{ ternary 0 (ternary 2 1 .Values.replicatedCore) .Values.maintenance }}
+  {{- end }}
   {{- if .Values.replicatedCore }}
   {{- if not .Values.cloudNativePG }}{{ fail "replicatedCore requires the CloudNativePG profile" }}{{ end }}
   strategy: {type: RollingUpdate, rollingUpdate: {maxUnavailable: 1, maxSurge: 0}}
@@ -16,6 +19,9 @@ spec:
     metadata: {labels: {component: core}}
     spec:
       automountServiceAccountToken: false
+      {{- if .Values.mcpSecret }}
+      terminationGracePeriodSeconds: {{ add 30 ((.Values.mcpLimits | default dict).timeoutSeconds | default 60) }}
+      {{- end }}
       {{- if $console.live }}
       serviceAccountName: goverun-console
       {{- end }}
@@ -42,6 +48,9 @@ spec:
           resources: {{ toJson .Values.resources.core }}
           securityContext: {{ include "rx.security" . }}
           env:
+            {{- if $autoscale }}
+            - {name: GOVERUN_MIN_PG_CONNECTIONS, value: {{ include "rx.connectionBudget" . | quote }}}
+            {{- end }}
             {{- if $console.live }}
             - name: GOVERUN_CLUSTER_NAMESPACE
               valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
@@ -67,6 +76,8 @@ spec:
             {{- with .Values.nativeAuthSecret }}
             {{- if $.Values.identitySecret }}{{ fail "Choose native authentication or OIDC" }}{{ end }}
             - {name: GOVERUN_NATIVE_AUTH, value: "1"}
+            # Return large, temporary password hashing buffers to the OS on free.
+            - {name: MALLOC_MMAP_THRESHOLD_, value: "1048576"}
             {{- with $.Values.nativeAuthOrigin }}
             {{- if not (hasPrefix "https://" .) }}{{ fail "nativeAuthOrigin requires an HTTPS Core origin" }}{{ end }}
             - {name: GOVERUN_PASSKEY_ORIGIN, value: {{ . | quote }}}
@@ -81,6 +92,18 @@ spec:
             {{- end }}
             - name: ROOTCX_OIDC_BOOTSTRAP_SUB
               valueFrom: {secretKeyRef: {name: {{ $.Values.identitySecret | quote }}, key: ROOTCX_OIDC_BOOTSTRAP_SUB, optional: true}}
+            {{- end }}
+            {{- with .Values.mcpSecret }}
+            - name: GOVERUN_MCP_LIMITS
+              value: {{ $.Values.mcpLimits | default dict | toJson | quote }}
+            {{- if not $.Values.identitySecret }}
+            {{- if not (and $.Values.nativeAuthSecret $.Values.nativeAuthOrigin) }}{{ fail "mcpSecret requires identitySecret or nativeAuthSecret with nativeAuthOrigin" }}{{ end }}
+            - {name: ROOTCX_PUBLIC_URL, value: {{ $.Values.nativeAuthOrigin | quote }}}
+            {{- end }}
+            {{- range $key := list "GOVERUN_MCP_CLIENTS" "GOVERUN_MCP_OPERATIONS" "GOVERUN_MCP_AGENTS" }}
+            - name: {{ $key }}
+              valueFrom: {secretKeyRef: {name: {{ $.Values.mcpSecret | quote }}, key: {{ $key }}}}
+            {{- end }}
             {{- end }}
             {{- if .Values.replicatedCore }}
             - {name: GOVERUN_REPLICATED_CORE, value: "1"}
@@ -191,8 +214,7 @@ data:
     server_tls_ca_file = /db-ca/ca.crt
     pool_mode = session
     {{- if .Values.replicatedCore }}
-    # 2 x 50 gateway sessions, 2 x 20 Core sessions, 40 reserved for
-    # the operator, replication, jobs and administrative connections.
+    # Per replica. Include this cap in rx.connectionBudget.
     max_db_connections = 50
     default_pool_size = 12
     server_login_retry = 1

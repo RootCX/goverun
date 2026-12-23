@@ -141,12 +141,14 @@ async fn set_rls_context(
                 set_config('rootcx.approved_action_id', '', true), \
                 set_config('rootcx.publication_id', '', true), \
                 set_config('rootcx.publication_read_key', '', true), \
-                set_config('rootcx.publication_release_ownership', '', true)",
+                set_config('rootcx.publication_release_ownership', '', true), \
+                set_config('search_path', $5, true)",
     )
     .bind(uid)
     .bind(delegated)
     .bind(perms)
     .bind(app_schema)
+    .bind(format!("{}, public", quote_ident(app_schema)))
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -269,16 +271,17 @@ impl<'a> DataAccess<'a> {
         self,
         pool: &'p PgPool,
     ) -> Result<sqlx::Transaction<'p, sqlx::Postgres>, sqlx::Error> {
-        let Self {
-            app_schema, state, invocation, audit, trigger_ref, timeout_ms,
-            cross_app, origin, publication, delegated_collection,
-        } = self;
-        if state.public_execution.is_some() && publication.is_none() {
-            return Err(sqlx::Error::Protocol("public execution requires a publication read".into()));
-        }
-        let default_invocation = InvocationContext::default();
-        let invocation = invocation.unwrap_or(&default_invocation);
+        let tx = Self::begin_checks(pool, self.timeout_ms).await?;
+        self.restrict(tx).await
+    }
 
+    /// Core-only metadata work (authorization, locks and request reservation)
+    /// can precede the restricted data operation without a second transaction.
+    /// Never run app SQL on this privileged connection.
+    pub(crate) async fn begin_checks<'p>(
+        pool: &'p PgPool,
+        timeout_ms: u32,
+    ) -> Result<sqlx::Transaction<'p, sqlx::Postgres>, sqlx::Error> {
         let mut tx = pool.begin().await?;
         // One round-trip; SET LOCAL scopes every value to this tx only.
         // `transaction_isolation` leads because PostgreSQL refuses it once the tx has
@@ -290,12 +293,28 @@ impl<'a> DataAccess<'a> {
         // the next statement.
         let batch = format!(
             "SET LOCAL transaction_isolation = 'read committed'; \
-             SET LOCAL search_path TO {}, public; \
              SET LOCAL statement_timeout = '{timeout_ms}'; \
-             SET LOCAL idle_in_transaction_session_timeout = '30000'",
-            quote_ident(app_schema)
+             SET LOCAL idle_in_transaction_session_timeout = '30000'"
         );
         tx.execute(sqlx::raw_sql(&batch)).await?;
+        Ok(tx)
+    }
+
+    /// Enter the app context on a transaction opened by `begin_checks`.
+    pub(crate) async fn restrict<'p>(
+        self,
+        mut tx: sqlx::Transaction<'p, sqlx::Postgres>,
+    ) -> Result<sqlx::Transaction<'p, sqlx::Postgres>, sqlx::Error> {
+        let Self {
+            app_schema, state, invocation, audit, trigger_ref, timeout_ms: _,
+            cross_app, origin, publication, delegated_collection,
+        } = self;
+        if state.public_execution.is_some() && publication.is_none() {
+            return Err(sqlx::Error::Protocol("public execution requires a publication read".into()));
+        }
+        let default_invocation = InvocationContext::default();
+        let invocation = invocation.unwrap_or(&default_invocation);
+
         set_rls_context(&mut tx, app_schema, state).await?;
         if matches!(origin, DataOrigin::HumanHttp) {
             sqlx::query("SELECT set_config('rootcx.human_data_request', '1', true)")

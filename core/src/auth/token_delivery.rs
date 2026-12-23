@@ -62,8 +62,9 @@ pub async fn exchange(
     let nonce_hash = tokens::hash(raw_nonce);
     let row: Option<(Uuid, Uuid, String)> = sqlx::query_as(
         "DELETE FROM rootcx_system.auth_nonces n
-         USING rootcx_system.users u
-         WHERE u.id = n.user_id
+         USING rootcx_system.users u, rootcx_system.sessions s
+         WHERE u.id = n.user_id AND u.disabled_at IS NULL
+           AND s.id = n.session_id AND s.user_id = u.id AND s.expires_at > clock_timestamp()
            AND n.nonce_hash = $1
            AND n.created_at > now() - make_interval(secs => $2)
          RETURNING n.user_id, n.session_id, u.email",
@@ -76,7 +77,7 @@ pub async fn exchange(
     let (user_id, session_id, email) = row
         .ok_or_else(|| ApiError::Unauthorized("invalid or expired nonce".into()))?;
 
-    let access_token = jwt::encode_access(auth_config, user_id, &email)?;
+    let access_token = jwt::encode_session(auth_config, user_id, &email, Some(session_id))?;
     let refresh_token = jwt::encode_refresh(auth_config, user_id, session_id)?;
 
     Ok((access_token, refresh_token, auth_config.access_ttl.as_secs() as i64))
@@ -119,7 +120,7 @@ pub async fn deliver(
             redirect_url.query_pairs_mut().append_pair("auth_nonce", &raw_nonce);
         }
         Delivery::Legacy => {
-            let access_token = jwt::encode_access(auth_config, user_id, email)?;
+            let access_token = jwt::encode_session(auth_config, user_id, email, Some(session_id))?;
             let refresh_token = jwt::encode_refresh(auth_config, user_id, session_id)?;
             let expires_in = auth_config.access_ttl.as_secs();
             let fragment = format!(

@@ -193,6 +193,17 @@ class Build(unittest.TestCase):
                 directory.cleanup.assert_called_once()
                 slots.release.assert_called_once()
 
+    def test_http_agent_pin_belongs_to_the_current_rollout(self):
+        uid = UUID(int=1)
+        for request, expected in ((uid, f"'{uid}'::uuid"), (None, "NULL::uuid")):
+            with self.subTest(request=request):
+                tenant = Mock()
+                operator["activate"](tenant, "travel_agent", None, "192.0.2.1", {}, {}, None,
+                                     request_id=request)
+                sql = " ".join(tenant.sql.call_args.args[0].split())
+                self.assertIn("INSERT INTO pooled.workloads(installation,address,deployment_id) "
+                              f"SELECT id,'192.0.2.1'::inet,{expected}", sql)
+
     def test_http_and_sql_open_in_the_final_approval_transaction(self):
         class Tenant:
             def sql(self, stmt):

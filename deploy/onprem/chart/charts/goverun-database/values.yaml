@@ -1,6 +1,7 @@
 # Use a PostgreSQL version tag followed by its immutable digest.
 image: ""
 storage: 20Gi
+maxConnections: 180
 # Keep pg_cron inactive until restore and permission checks are complete.
 recovery: false
 storageClass: ""

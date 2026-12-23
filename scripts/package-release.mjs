@@ -35,10 +35,11 @@ const save = (path, data) => writeFileSync(join(dist, path), data)
 try {
   mkdirSync(join(dist,'runtime/docker'), { recursive: true })
   for (const file of ['package.json','bin.mjs','project.mjs','remote.mjs','schema.mjs','source.mjs','compose-source.mjs','samples.mjs','check.mjs','trial.mjs','console.mjs','company.mjs','local.mjs','down.mjs','display.mjs','accounts.mjs','authenticator.mjs','passkeys.mjs','vendor/uqr.mjs','mounts.mjs']) copy('cli/'+file, join(dist,file))
-  copyFiles('skills/goverun', join(dist,'skills/goverun'), ['SKILL.md', 'scripts/ready.mjs', 'agents/openai.yaml', 'references/postgresql.md', 'references/operations.md'])
+  copyFiles('skills/goverun', join(dist,'skills/goverun'), ['SKILL.md', 'scripts/ready.mjs', 'agents/openai.yaml', 'references/postgresql.md', 'references/operations.md', 'references/assistants.md'])
   copy('NOTICE',join(dist,'NOTICE'))
   copy('LICENSE.md',join(dist,'LICENSE.md'))
-  copy('cli/README.md',join(dist,'README.md'))
+  const docs = `https://github.com/RootCX/goverun/blob/v${pkg.version}/`
+  save('README.md', read('cli/README.md').replaceAll('](../', `](${docs}`))
   copy('goverun',join(dist,'runtime/goverun'))
   for (const file of ['operator.ts','web.ts'])
     save('runtime/docker/'+file, read('docker/'+file).replaceAll('./goverun ', 'goverun '))
@@ -61,7 +62,7 @@ try {
   save('runtime/compose.yaml', compose)
   const charts = {
     database: ['cluster.yaml', 'network.yaml'],
-    chart: ['NOTES.txt', '_helpers.tpl', 'bootstrap.yaml', 'builds.yaml', 'builder.yaml', 'isolation.yaml', 'kata.yaml', 'openshift.yaml', 'budget.yaml', 'console.yaml', 'core.yaml', 'network.yaml',
+    chart: ['NOTES.txt', '_helpers.tpl', 'autoscaling.yaml', 'bootstrap.yaml', 'builds.yaml', 'builder.yaml', 'isolation.yaml', 'kata.yaml', 'openshift.yaml', 'budget.yaml', 'console.yaml', 'core.yaml', 'network.yaml',
       'postgres.yaml', 'services.yaml', 'storage.yaml', 'web.yaml'],
     workload: ['_helpers.tpl', 'app.yaml']
   }

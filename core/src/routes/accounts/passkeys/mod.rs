@@ -9,7 +9,7 @@ use webauthn_rs::prelude::{
     RegisterPublicKeyCredential, Url, Webauthn, WebauthnBuilder,
 };
 
-pub(super) fn configured() -> bool {
+pub(crate) fn configured() -> bool {
     std::env::var_os("GOVERUN_PASSKEY_ORIGIN").is_some()
 }
 
@@ -63,7 +63,7 @@ pub(super) fn routes() -> Router<SharedRuntime> {
     api.merge(pages).layer(axum::middleware::from_fn(private))
 }
 
-pub(super) async fn required(pool: &PgPool) -> Result<bool, ApiError> {
+pub(crate) async fn required(pool: &PgPool) -> Result<bool, ApiError> {
     Ok(
         sqlx::query_scalar("SELECT passkey_only FROM rootcx_system.native_organization")
             .fetch_optional(pool)
@@ -283,6 +283,28 @@ async fn finish(State(rt): State<SharedRuntime>, headers: HeaderMap, bytes: Byte
         response,
     )
     .await;
+    if result.is_err() {
+        let mut db = rt.pool().acquire().await?;
+        record(&mut db, None, None, "passkey", false, json!({})).await?;
+    }
+    result
+}
+
+// The OAuth browser flow stores the challenge with the pending consent. It can
+// only perform a discoverable login, never enrollment or policy changes.
+pub(crate) fn login_challenge() -> Result<(Value, Value), ApiError> {
+    let (options, state) = relying_party()?
+        .start_discoverable_authentication()
+        .map_err(|_| denied())?;
+    Ok((json!(options.public_key), json!(state)))
+}
+
+pub(crate) async fn login(rt: &SharedRuntime, state: Value, response: Value) -> Reply {
+    let ceremony = Ceremony::Authenticate {
+        purpose: Purpose::Login,
+        state: serde_json::from_value(state).map_err(|_| denied())?,
+    };
+    let result = verify(rt, &relying_party()?, ceremony, response).await;
     if result.is_err() {
         let mut db = rt.pool().acquire().await?;
         record(&mut db, None, None, "passkey", false, json!({})).await?;

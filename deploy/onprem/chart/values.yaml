@@ -24,6 +24,20 @@ maintenance: false
 cloudNativePG: false
 # For approved stateless OCI workloads with PostgreSQL-backed storage.
 replicatedCore: false
+# Optional horizontal scaling of the replicated Core. Size PostgreSQL for
+# maxReplicas plus one draining pod. Each replica requires a separate worker.
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 3
+  targetCPUUtilizationPercentage: 70
+# Per Core, including callers waiting for a slot. The total deadline includes
+# queue time. Running an agent chain always has a 60 second upper bound.
+mcpLimits:
+  maxInFlight: 128
+  concurrency: 32
+  queueTimeoutSeconds: 8
+  timeoutSeconds: 60
 # Trusted assistant adapter, mounted only when supplied by the administrator.
 assistantConfigMap: ""
 # Restrict ingress to the namespace and pod labels of the TLS-terminating ingress controller.
@@ -51,6 +65,9 @@ identitySecret: ""
 nativeAuthSecret: ""
 # Exact HTTPS Core origin for browser passkeys. Do not use the applications domain.
 nativeAuthOrigin: ""
+# Optional operator-owned Secret with the complete MCP policy. Use a new
+# Secret name when rotating the policy so every Core gets the same version.
+mcpSecret: ""
 # Optional Secret containing actions.json. Only Core can read this policy.
 actionsSecret: ""
 
@@ -69,6 +86,7 @@ coreIngress: {}
 # and replicatedCore. Supply apiCidrs and storage in this section.
 database:
   enabled: false
+  maxConnections: 180
   image: ghcr.io/rootcx/postgresql:16.14@sha256:0b6588e34adb8ba0b34b87cb9799e0b1c6d56fec6397a8b0fb1a3874dd523c4d
 
 # standard runs apps on the cluster default. hardened also sandboxes every app pod.

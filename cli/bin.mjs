@@ -69,6 +69,13 @@ Accounts and permissions
   goverun roles                         List roles and permissions
   goverun roles create ROLE PERM...     Create a custom role
   goverun roles assign|revoke ROLE EMAIL
+  goverun connections [--json]          List your personal MCP authorizations
+  goverun connections revoke ID         Disconnect one of your own authorizations
+  goverun connections --admin [--user UUID | --client ID | --policy KEY] [--after UUID]
+  goverun connections revoke --admin (ID | --user UUID | --client ID | --policy KEY | --all) [--confirm SHA256]
+  goverun connections trace TRACE       Inspect a request with audit access
+  goverun approvals review < proposal.json
+  goverun approvals approve|reject --confirm SHA256 < proposal.json
   goverun link-user|unlink-user --app APP EMAIL CUSTOMER_ID
   Use --server URL or GOVERUN_SERVER for a remote account.
 
@@ -148,7 +155,7 @@ Run goverun --help for all commands.`)
     server:{type:'string'},'token-file':{type:'string'},user:{type:'string'},json:{type:'boolean'}
   }}).positionals : []
   const change = accessArgs.length>=2
-  if (['whoami','logout','setup','users','activate','recover','roles','passkey','auth'].includes(command) ||
+  if (['whoami','logout','setup','users','activate','recover','roles','passkey','auth','connections','approvals'].includes(command) ||
       ((!fixtures || company) && (command==='login' || change)))
     return accountCommand(command,args,appId,state)
   if (raw && (!fixtures || company)) throw new Error('Use goverun audit APP --json.')

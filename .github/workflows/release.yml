@@ -257,17 +257,24 @@ jobs:
           sha256sum -c SHA256SUMS
           version="${GITHUB_REF_NAME#v}"
           cat > notes.md <<'END'
-          Create your organization and sign in with a passkey. You can also use a password and authenticator app if your organization allows it. For local use, you’ll need Node.js 22.20+ and Docker Compose 2.33.1+.
+          Employees can connect a personal assistant over MCP, read their own records and submit requests for independent approval. Administrators choose which operations to publish, set connection lifetimes and revoke access from the CLI.
+
+          For tasks that need a company agent, pin the approved deployment. Goverun checks each delegation and links the final decision to the employee, record version and resulting change.
+
+          [Supported clients](https://github.com/RootCX/goverun/blob/vVERSION/deploy/onprem/README.md#supported-mcp-clients) · [Hosted agents](https://github.com/RootCX/goverun/blob/vVERSION/deploy/onprem/README.md#host-an-agent-on-the-cluster) · [Approvals](https://github.com/RootCX/goverun/blob/vVERSION/cli/README.md#review-a-proposed-record)
+
+          ### Get started
+
+          For local development, install Node.js 22.20+, Bash, OpenSSL and Docker Compose 2.33.1+.
 
           ```sh
-          npx goverun@VERSION up
+          npm install -g goverun@VERSION
+          goverun up
           ```
 
-          To deploy your own app, install the CLI with `npm install -g goverun@VERSION`. Run `npx skills add "$(npm root -g)/goverun" -g` and choose your coding agent. For an existing PostgreSQL app, review the supported schemas and bind each transaction to the request identity before deploying. Schema inspection leaves development data in place.
+          [Deploy your app](https://github.com/RootCX/goverun/tree/vVERSION#deploy-your-app) · [Connect your ORM](https://github.com/RootCX/goverun/tree/vVERSION#connect-your-orm) · [Kubernetes and OpenShift](https://github.com/RootCX/goverun/blob/vVERSION/deploy/onprem/README.md)
 
-          [Deploy your app](https://github.com/RootCX/goverun/tree/vVERSION#deploy-your-app) · [Connect your ORM](https://github.com/RootCX/goverun/tree/vVERSION#connect-your-orm) · [Kubernetes](https://github.com/RootCX/goverun/blob/vVERSION/deploy/onprem/README.md)
-
-          On Kubernetes, install one `goverun` Helm chart per tenant. Enable source builds to deploy from a linked Git checkout with `goverun deploy`. The operator approves the image before rollout. `images.json` pins the Linux AMD64 and ARM64 images by digest. Verify the downloads with `sha256sum -c SHA256SUMS`.
+          When upgrading, update all Core replicas and the operator before enabling hosted agents. Install one Helm release per tenant. Verify the downloads with `sha256sum -c SHA256SUMS`. The image digests in `images.json` cover Linux AMD64 and ARM64.
           END
           sed -i "s/VERSION/$version/g" notes.md
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \

@@ -2,7 +2,7 @@
 
 Run one tenant per namespace. Each app has its own Kubernetes Deployment. Users share the app’s pods and connection pools. Add replicas for availability as needed.
 
-[Install a tenant](#install-a-tenant) · [OpenShift](#openshift) · [Separate build cluster](#separate-build-cluster) · [Deploy an app](#deploy-an-app) · [Helm values](./chart/values.yaml) · [Operations](#operations) · [Test on kind](#test-on-kind)
+[Install a tenant](#install-a-tenant) · [OpenShift](#openshift) · [Separate build cluster](#separate-build-cluster) · [Deploy an app](#deploy-an-app) · [Connect an assistant](#connect-an-assistant) · [Helm values](./chart/values.yaml) · [Operations](#operations) · [Test on kind](#test-on-kind)
 
 ```mermaid
 flowchart LR
@@ -61,7 +61,7 @@ The default `components: all` runs the enabled services together. For a separate
 Run these commands in one Bash session. Replace `onprem` with your Kubernetes context and `tenant-a` with a dedicated namespace. Choose [replication](#replicate-core-and-postgresql) or [OpenID Connect](#connect-your-identity-provider) before bootstrap if you need them.
 
 ```bash
-npm install -g goverun@0.3.2
+npm install -g goverun@0.4.0
 conf="$HOME/.kube/config"
 ctx=onprem
 ns=tenant-a
@@ -78,7 +78,7 @@ Bootstrap creates the namespace with restricted Pod Security, the database crede
 
 ### Configure HTTPS
 
-Point both DNS names at your ingress controller. Provision these TLS Secrets in the tenant namespace, for example through your certificate manager.
+Point both DNS names at your ingress controller. Provision these `kubernetes.io/tls` Secrets in the tenant namespace, for example through your certificate manager.
 
 | Host | TLS Secret | Purpose |
 | --- | --- | --- |
@@ -164,6 +164,8 @@ Each Job and each app replica gets its own Kata VM. The chart installs two clust
 BuildKit needs the file capabilities of `newuidmap` and `newgidmap`. Its dedicated SCC allows UID 1000, `SETUID`, `SETGID` and unconfined seccomp inside the VM. The [VirtioFS filter](https://virtio-fs.gitlab.io/virtiofsd/doc/virtiofsd/passthrough/xattrmap/index.html) selects the `security.capability` prefix. The chart also drops `SETFCAP` from the host daemon and keeps build writes in memory. App containers drop all capabilities and use a read-only root. The build runs **before** source approval. Publication requires an independent source hash and the exact image digest.
 
 Before installation, check existing Kata users and restrict write access to the build namespace, admission policies and bindings. Verify the runtime, effective daemon capabilities and memory limits on each eligible worker. A successful build alone cannot verify the host configuration. Test a representative build against the Job’s 2 GiB memory limit.
+
+If your policy requires seccomp inside the guest, check the effective profile there. On our OpenShift 4.22.26 test cluster, Kata set `disable_guest_seccomp = true`. Application pods requested `RuntimeDefault`, but processes inside the VMs reported `Seccomp: 0`.
 
 Before changing the setting in either direction, pause submissions, finish builds and pending publications, then stop the controller. Wait for all Jobs and pods in `<tenant>-builds` to disappear. A policy change can block cleanup of pods created under the previous policy.
 
@@ -395,6 +397,323 @@ coreHttpsCidrs: ["192.0.2.1/32"]
 
 Continue with [Configure HTTPS](#configure-https). Sign in as the designated administrator. Core checks both the issuer and the subject (`sub`) for this client. Managed OIDC tenants disable magic-link sign-in. Before an upgrade, reconcile duplicate issuer and subject pairs and provision identities for accounts that only have an email address.
 
+## Connect an assistant
+
+Use the managed MCP endpoint when employees need to work with their own records from an assistant. Each employee signs in to Core and approves a separate connection. The assistant gets access to the operations you publish for that connection. It never needs a database credential or a Core administrator token.
+
+| What the employee needs | What to configure |
+| --- | --- |
+| Read their own records | Register the client and publish a read operation. |
+| Create a record or submit a request for review | [Enable writes](#control-writes-and-approvals). Use [record selection](#bind-an-approval-to-one-record) to bind the request to a specific version. |
+| Ask a company agent to perform a check | [Register a task](#run-a-delegated-task). To require the check for a submission, [bind it to the operation](#require-an-agent-check-before-approval). |
+
+The first two paths work with an empty agent list. An MCP client can run on an employee’s device or in a provider’s cloud. Approve every provider that will receive results. A single shared service token cannot represent multiple employees.
+
+### Supported MCP clients
+
+Each client below can read an employee’s own record, renew access and submit a request for independent approval. Register each client separately and enable only the scopes it needs.
+
+| Client | To submit a request |
+| --- | --- |
+| ChatGPT Pro (web) | Grant read and write access when connecting. |
+| Claude Pro (web) | After granting write access, select the record again. |
+| Claude Code 2.1.354 | Sign in again to consent to writes. |
+| Codex CLI 0.179.0, Pi 1.10.0, Hermes Agent 1.0.8, OpenClaw 2026.12.17 | Request both scopes when connecting. |
+
+Support covers the listed web plans and CLI versions. We tested the CLI clients on Linux ARM64 with a controlled model provider. Enterprise workspaces and desktop apps are outside this scope.
+
+To end access, [revoke the connection in Goverun](../../cli/README.md#manage-connections-across-a-tenant). Signing out of a client can leave its server authorization active.
+
+### Register the client
+
+Use a private directory outside the repository. Create three JSON files and use a new Secret name for each policy revision. Start with one personal client and one read operation.
+
+1. In `clients.json`, replace the example client ID and redirect URI with the exact values registered for the client. A public client must support authorization code with PKCE S256 and the MCP resource parameter. For a confidential client add `client_secret_sha256` with the lowercase SHA-256 hex digest of its high-entropy secret. Configure the secret itself only in the client.
+
+```json
+[{
+  "client_id": "expenses_client",
+  "name": "Expenses assistant",
+  "grant_ttl_hours": 720,
+  "idle_timeout_hours": 24,
+  "redirect_uris": ["https://assistant.example.com/oauth/callback"],
+  "scopes": ["mcp:read"],
+  "policy": "pilot"
+}]
+```
+
+2. In `operations.json`, select an installed app, an entity with a direct UUID owner and the fields allowed to leave Core. This example requires a governed `mcp_expenses.expense` entity. Adapt it to your app. A limit rejects the entire read if more rows match.
+
+```json
+[{
+  "policy": "pilot",
+  "operation": "expenses",
+  "appId": "mcp_expenses",
+  "entity": "expense",
+  "fields": ["amount"],
+  "maxRows": 100
+}]
+```
+
+3. Save `[]` in `agents.json` until you have an approved execution endpoint. Create the Secret in the tenant namespace.
+
+```sh
+kubectl -n "$NAMESPACE" create secret generic assistant-policy-1 \
+  --from-file=GOVERUN_MCP_CLIENTS=clients.json \
+  --from-file=GOVERUN_MCP_OPERATIONS=operations.json \
+  --from-file=GOVERUN_MCP_AGENTS=agents.json
+```
+
+4. Add `mcpSecret: assistant-policy-1` to the [tenant values](#configure-https) and run the [Helm upgrade](#install-and-verify). Use native accounts with an HTTPS `nativeAuthOrigin` or the [OIDC configuration](#connect-your-identity-provider). Keep the policy, signing keys and public origin identical across Core replicas. A change to any of the three JSON strings, including whitespace, invalidates existing authorizations. Wait for rollout to finish before reconnecting.
+
+5. As an administrator, grant the connection, app and operation permissions to the pilot group. These example commands target one employee.
+
+```sh
+goverun roles create expense_assistant mcp:connect:pilot app:mcp_expenses:invoke \
+  app:mcp_expenses:expense.read.own app:mcp_expenses:mcp:expenses.read
+goverun roles assign expense_assistant "$EMAIL"
+```
+
+Add `https://core.example.com/mcp` as a remote Streamable HTTP server in the assistant. Choose the registered OAuth client and sign in. Call `list_operations` and then `list_own` with `{"operation":"expenses"}`. Core selects the owner from the authorization. Clients cannot supply a user, filter or SQL statement.
+
+Managed mode replaces the workspace tools on `/mcp`. Leave `mcpSecret` unset to retain the existing workspace endpoint. Only pre-registered client IDs and redirects are accepted. For a public client that requires a [Client ID Metadata Document](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-client-id-metadata-document-03#section-9.2), verify the document out of band. Pin its HTTPS URL as `client_id`, copy its `client_name` and `redirect_uris`, and set `"metadata_document": true`. Only verified public registrations enable this discovery flag. Omit the client secret for this flow. Core resolves only these local entries. There is no dynamic registration or fetching of client documents.
+
+A public client ID identifies a configuration. It does not attest a particular device, process or person at the keyboard. Do not share a personal connection across users.
+
+The chart's `coreIngress` routes every path under `/` to Core. For a cloud assistant, keep that ingress private and publish only these paths through an HTTPS reverse proxy on your infrastructure.
+
+| Purpose | Public paths |
+| --- | --- |
+| Tool calls | `/mcp` |
+| Discovery | `/.well-known/oauth-protected-resource`, `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server` |
+| Sign-in and consent | `/oauth/authorize`, `/oauth/login`, `/oauth/consent` |
+| Token exchange and revocation | `/oauth/token`, `/oauth/revoke` |
+
+Match paths exactly. Keep administrative APIs private. If you use OIDC, the employee’s browser also needs access to the sign-in flow and callback. Preserve the public origin and authorization header, verify TLS to the upstream and apply request limits. Exclude authorization headers, cookies, request bodies and query strings from logs.
+
+### Set connection lifetimes
+
+Set both limits per client in `clients.json`. Core shows them to the employee before consent.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `grant_ttl_hours` | 720 (30 days) | Maximum time from consent. Choose 1 to 720 whole hours. |
+| `idle_timeout_hours` | 24 or the shorter grant lifetime | Maximum time between token renewals. Choose 1 to `grant_ttl_hours` whole hours. |
+
+A native sign-in lasts 15 minutes. An assistant can keep working after that session expires. With managed OIDC the Core session also limits the connection. Access tokens last at most five minutes. Each successful renewal rotates the refresh token and moves the idle deadline up to the original limit. Background renewals count as activity. Once either limit expires, the employee must reconnect.
+
+Core checks current permissions on every governed action. [Revoke a connection](../../cli/README.md#manage-connections-across-a-tenant) to stop access immediately. Signing out of all native sessions also ends the employee’s connections. Updating the client policy invalidates existing grants across the tenant. Upgrading Core alone never extends an existing grant.
+
+### Control writes and approvals
+
+Add `mcp:write` to the client's scopes and `createFields` to a permitted operation. Grant both the app’s `create.own` and the operation’s `create` permission. Request a new authorization with both scopes.
+
+Discovery requests `mcp:read` by default. When an eligible client with a read grant attempts a permitted write, Core returns HTTP 403 with an [`insufficient_scope` challenge](https://modelcontextprotocol.io/specification/latest/basic/authorization). Reconnect with `mcp:read mcp:write`, approve the new scope and select the record again. The old reference belongs to the previous grant. Keep clients that cannot request both scopes read-only.
+
+For a separate reimbursement request, use the following operation.
+
+```json
+{
+  "policy": "pilot",
+  "operation": "reimbursement",
+  "appId": "mcp_expenses",
+  "entity": "reimbursement",
+  "fields": [],
+  "createFields": ["amount"],
+  "approvalRequired": true
+}
+```
+
+```sh
+goverun roles create expense_requester app:mcp_expenses:reimbursement.create.own \
+  app:mcp_expenses:mcp:reimbursement.create
+goverun roles assign expense_requester "$EMAIL"
+goverun roles create expense_reviewer app:mcp_expenses:mcp:reimbursement.approve
+goverun roles assign expense_reviewer "$REVIEWER"
+```
+
+The client calls `create_own` with `operation`, a fresh UUID `requestId` and `values` such as `{"amount":"42.00"}`. Use the same ID on retries. A pending result includes the request ID and `mandateId`. Your trusted review flow submits those IDs, the same operation and values, and `approve` as a boolean to `POST /api/v1/mcp/approvals` using the reviewer's own interactive Core session. The reviewer must be a different person. The request expires after 15 minutes or when the mandate expires, whichever comes first.
+
+Approval creates one record. It does not execute a payment or approve a pre-existing row. The approval policy covers that MCP operation. Review other permissions separately, including direct application writes. Core stores a binding to the request, so your review flow must supply the original values.
+
+For ORM access, start with a directly owned entity and explicit selectable or insertable columns. A v2 mapped table can opt into read-only access with `"mapped": true` if it has a separate owner column, a verified customer link and no protected read. Shared and parent-owned tables, implicit fields and mapped writes are outside this contract.
+
+### Bind an approval to one record
+
+For two expenses with the same amount, the amount alone cannot identify the one to reimburse.
+
+1. Add `"recordSelection": true` and `"fields": ["id", "amount"]` to the `expenses` read operation. The source must have change tracking enabled.
+2. Add `"sourceOperation": "expenses"` to the `reimbursement` operation above. Both operations must use the same app. Keep `approvalRequired` enabled. Grant the independent reviewer both `app:mcp_expenses:mcp:reimbursement.review` and `app:mcp_expenses:mcp:reimbursement.approve`.
+3. Reconnect after updating the policy. From `list_own`, select one result and pass its exact `record` object, including the version, to `create_own`. Send the returned `proposal` privately to the [reviewer](../../cli/README.md#review-a-proposed-record).
+4. The reviewer signs in separately and runs `goverun approvals review < proposal.json`. Check the requester, original record, proposed values and server. Approve with the review fingerprint or reject the request.
+
+Core rechecks the source, both accounts and the proposal before committing. A source change requires a new proposal. Matching field names must have matching values. The effect ledger permits one creation per source row and destination entity in that installation. A busy source table can temporarily block a versioned read. Retry after concurrent writes finish. A creation here records a request. Any external payment needs its own controls.
+
+### Run a delegated task
+
+An operator can register a workload that accepts Responses function calls. Core sends a fixed instruction to an approved endpoint, validates each proposed call and executes the authorized operation. In this example, Finance asks Travel for a policy check. Only Travel receives the permitted amounts. Finance returns a configured outcome.
+
+```json
+[
+  {
+    "policy": "pilot", "agent": "finance", "entry": true,
+    "endpoint": "https://finance.example.com/v1/responses", "model": "finance",
+    "instructions": "Ask travel for a policy check.",
+    "children": ["travel"], "outcomes": ["review", "compliant"]
+  },
+  {
+    "policy": "pilot", "agent": "travel",
+    "endpoint": "https://travel.example.com/v1/responses", "model": "travel",
+    "instructions": "Check the employee's expenses against the travel policy.",
+    "operations": ["expenses"], "outcomes": ["review", "compliant"]
+  }
+]
+```
+
+Replace the example endpoints and models. For bearer-authenticated endpoints supply a separate workload-only `token` in each entry of the private Secret. Restrict network access to the approved destinations. Disable independent tools, downloads, credentials, persistent history and cross-user memory on the workload. Qualify its storage and model provider before sending any data. Core does not police a provider's internal actions or guarantee that its verdict is correct.
+
+The workload connects to the model provider. Give it a dedicated workload identity or use an authenticated model gateway on your infrastructure. Verify that both the assistant and the workload can complete a request with the developer’s machine offline.
+
+Each workload has a separate principal with no roles by default. Allow invocation through the chain and grant each participant only the underlying rights it can delegate.
+
+```sh
+goverun roles create finance_check app:mcp.pilot.finance:invoke app:mcp.pilot.travel:invoke
+goverun roles assign finance_check "$EMAIL"
+goverun roles create finance_delegate app:mcp.pilot.travel:invoke app:mcp_expenses:invoke \
+  app:mcp_expenses:expense.read.own app:mcp_expenses:mcp:expenses.read
+goverun roles assign finance_delegate agent+mcp.pilot.finance@localhost
+goverun roles create travel_read app:mcp_expenses:invoke \
+  app:mcp_expenses:expense.read.own app:mcp_expenses:mcp:expenses.read
+goverun roles assign travel_read agent+mcp.pilot.travel@localhost
+```
+
+Call `invoke_agent` with `{"agent":"finance"}`. The endpoint must return a single proposed function call or an allowed final message per turn. Core supplies function outputs on the next request. Tasks are read-only by default and bounded to four levels, twelve turns and sixty seconds. Core starts each task with a fresh conversation. The endpoint must isolate its own state. Native internal tools or subagents inside a provider do not acquire a Goverun identity.
+
+To restrict the whole chain to a selected record, add `"sourceOperation": "expenses"` to the Finance entry and enable record selection on the read operation. Pass the original `record` to `invoke_agent`. Core supplies it to each read. A selected task cannot mix operations or inspect separate resources.
+
+### Require an agent check before approval
+
+To let Finance submit a reimbursement for a human decision, start with the [versioned expense and reimbursement operations](#bind-an-approval-to-one-record). Set `sourceOperation` to `expenses` on Finance. Keep Travel as a reader. Replace the reimbursement operation with the following entry.
+
+```json
+{
+  "policy": "pilot", "operation": "reimbursement",
+  "appId": "mcp_expenses", "entity": "reimbursement",
+  "fields": [], "createFields": ["amount"],
+  "sourceOperation": "expenses", "approvalRequired": true,
+  "submitVia": {
+    "agent": "finance", "outcome": "compliant",
+    "check": { "agent": "travel", "outcome": "compliant" }
+  }
+}
+```
+
+Give Finance the same permission to request a reimbursement as the employee. Keep the review and approval permissions on a separate human account.
+
+```sh
+goverun roles assign expense_requester agent+mcp.pilot.finance@localhost
+```
+
+1. Apply the policy and reconnect with `mcp:read` and `mcp:write`. Find the task marked `submission` in `list_operations`. Pass `agent`, the exact `record` from `list_own` and a new UUID `requestId` to `invoke_agent`. Reuse that UUID on retries.
+2. Core requires Travel to read the selected record and return the configured verdict exactly once as a direct child of Finance. When Finance also returns the configured outcome, Core copies the approved fields from that record into a pending proposal. A different Finance outcome returns only that outcome. Direct `create_own` calls for this operation are denied.
+3. Send the returned `proposal` privately to the [reviewer](../../cli/README.md#review-a-proposed-record). Core shows the original record, values and agent chain. Before creating the request, it rechecks the mandate, the version, each participant’s permissions and any pinned deployments.
+
+Each entry agent can submit one configured operation. The optional `check` requires a specific child verdict. The agent cannot choose the owner, amount or reviewer. The decision creates one reimbursement request and never initiates a payment. This policy governs the MCP operation. Manage direct app writes separately.
+
+### Host an agent on the cluster
+
+Use the [normal app deployment](#deploy-an-app). The agent must accept `POST /v1/responses` on port 8080, suspend for client-executed functions and accept their results. Deploy an HTTP-only image without database credentials. Do not grant users direct invocation of the hosting app.
+
+Run a stateless service with its own tools disabled. Core supplies the allowed functions on each turn. The service must return one function call or one permitted outcome, then accept the function result on the next turn. Verify this behavior before connecting real data. Support for MCP or a `/v1/responses` route alone is insufficient.
+
+| Supported service | Configuration for delegated submissions |
+| --- | --- |
+| OpenClaw 2026.12.17 | Use the Responses endpoint with one allowed function per role. |
+| Custom service using Vercel AI SDK 7.1.18 | Run one model turn per request and return function calls to Core. |
+
+Support covers delegated submissions through these services. You supply the model connection. The bundled chart includes neither an Amazon Bedrock gateway nor its client certificates.
+
+We tested on K3s 1.34.13 with gVisor and OpenShift 4.22.26 with Kata. The operator ran 2 replicas per role and supplied a workload chart with `--chart` during [deployment approval](#deploy-an-app). Both configurations used mutual TLS to an operator-managed Bedrock gateway.
+
+- **OpenClaw** used a local TLS proxy in the connector, a client certificate mounted from a Secret and a 6 GiB memory limit per agent container. We used independent MCP clients for the load test.
+- **The AI SDK service** connected directly to the gateway with a mounted client certificate. ChatGPT Pro and Claude Pro used this service in the web tests.
+
+Size timeouts for the full queue and model latency. With 200 simultaneous requests and 8 active chains per Core replica across 2 replicas, OpenClaw took 171 s at p95 on K3s and 120 s on OpenShift to return a pending proposal. This excludes human review time.
+
+The tested OpenShift configuration ran without a seccomp filter inside the Kata guest. If your policy requires an in-guest filter, exclude this configuration.
+
+The tenant network policy denies outbound connections by default. If inference runs elsewhere, the cluster operator must allow only the approved model destination and port for the agent pods. Size the workload for the selected runtime. Use multiple replicas only if any replica can resume the next turn from the supplied input.
+
+After `goverun deploy`, the operator checks the approved deployment ID and its image. In the corresponding agent entry, replace `endpoint` and `token` with this field, using your own IDs.
+
+```json
+{
+  "workload": {
+    "appId": "travel_agent",
+    "deploymentId": "04707a92-e4c0-49bf-a11f-dbb22f54ff83"
+  }
+}
+```
+
+Roll out the new policy to all Core replicas. The agent uses the existing workload mTLS route. Core sends no employee ticket to it. This activation is reserved for delegated use, including after a policy rollback. A replacement deployment needs a new approval and pin, even with the same image digest. Use a new deployment to return to ordinary application access. Upgrade all Core replicas and the operator before enabling this feature.
+
+### Limit what a task can inspect
+
+A task may inspect a file size, an owned workflow's latest status or the availability of one action. Add a `resources` array to the agent entry. For example, grant `app:mcp_expenses:invoke`, `app:mcp_expenses:mcp:document.inspect` and `app:mcp_expenses:files:read:own` to every principal in a file inspection.
+
+```json
+[
+  { "name": "document", "appId": "mcp_expenses", "read": { "kind": "fileSize" } },
+  { "name": "travel", "appId": "mcp_expenses", "read": { "kind": "workflowStatus", "workflow": "5e8a68aa-1ec3-4877-8f77-c64b89757042" } },
+  { "name": "review", "appId": "mcp_expenses", "read": { "kind": "actionAvailable", "action": "review" } }
+]
+```
+
+Each entry needs its own `app:APP:mcp:NAME.inspect` permission and `app:APP:invoke`. Action availability also requires `tool:list_actions`. The client selects its own file via `fileId` on `invoke_agent`. The agent can only propose `inspect_resource` with a configured name. File content, workflow inputs, outputs, errors and action execution remain outside these projections. `list_operations` returns the input requirements in `tasks`.
+
+### Size agent calls for bursts
+
+Each Core accepts 128 concurrent `invoke_agent` requests by default. Up to 32 can run at once. The rest wait for up to eight seconds within a 60-second total budget. Set `mcpLimits` in your tenant values to match the capacity of your agents and model provider.
+
+These limits apply per Core replica. Two replicas with `concurrency: 8` can run up to 16 chains when requests reach both replicas. Account for the busiest replica when sizing the queue. Scaling Core can increase load on the same agent pods.
+
+For the [OpenClaw configuration](#host-an-agent-on-the-cluster), we used these limits on each of 2 Core replicas. All 200 concurrent requests returned a proposal on both clusters. Each client kept its connection open until Core responded. Measure queue time with your own model and workload before choosing limits.
+
+```yaml
+mcpLimits:
+  maxInFlight: 256
+  concurrency: 8
+  queueTimeoutSeconds: 220
+  timeoutSeconds: 270
+```
+
+Set client and ingress timeouts above the total budget. For OpenShift ingress classes named `openshift-*`, including dedicated controllers, Helm sets the Route timeout to the total budget plus ten seconds. After a rollout, verify `/ready` over the private network and check OAuth discovery from the assistant's network. A full replica or an expired wait returns `Agent capacity reached`. A waiting request stays in the receiving Core's memory and holds no database connection. A restart can interrupt it. Never replay an ambiguous outcome automatically.
+
+Core checks the caller's grant and permissions again before starting the chain. The chain has at most 60 seconds to run, including calls to child agents. Increasing the wait budget does not extend grants or execution time.
+
+Once Core returns a pending proposal, PostgreSQL holds the request for review. In failover tests, an independent reviewer could approve the same proposal after a Core replacement or a database promotion. Repeating the approval created no second record.
+
+Use 1–1,024 requests per replica, 1–128 running calls up to `maxInFlight`, and a total budget of 1–300 seconds. Set the wait below the total budget. Zero disables waiting. Test with your own clients and tools before choosing a timeout.
+
+### Verify a client before rollout
+
+1. Sign in as two employees with separate grants. Run the same `list_own` operation and compare each response with that employee’s records.
+2. Check that a read-only grant cannot create a record. If the client requests write access, verify the consent screen and the scopes actually granted.
+3. For an approval policy, verify that a pending request creates no record. Reject self-approval and changed values. Repeat an approved decision and verify a single committed change.
+4. Revoke the grant in Core. Verify that the next request fails with HTTP 401 and the client cannot refresh that grant. Repeat these checks when upgrading a client or changing a provider.
+
+### Review a connection
+
+```sh
+goverun connections
+goverun connections revoke "$ID"
+goverun connections trace "$TRACE" --json
+```
+
+The first two commands manage your own authorizations. For tenant-wide inventory and targeted or bulk revocation, use [the administrative commands](../../cli/README.md#manage-connections-across-a-tenant). Disconnect in Core even if you already signed out of the assistant. Trace lookup requires `admin:audit.read`. Use the trace from the HTTP response to inspect the subject, grant, policy, execution chain and decisions. A valid grant proves which authorization was used. Only a committed write proves a data change.
+
+For a successful managed `list_own` read, the `mcp.business` event records `projection`, `record_ids` and `row_count` from the authorized query. Treat these identifiers as sensitive audit data. The event proves which records Core selected. It cannot confirm delivery to a person or subsequent use by a provider.
+
 ## Review an ORM deployment
 
 Use the same Goverun release for the CLI, operator and Core. The tenant must have delivery enabled, a certificate for `claims` and a separate operator identity. Start with a new app ID. Run your migrations on a development database, then [inspect the schema and set column access](../../cli/README.md#use-your-own-app).
@@ -610,6 +929,24 @@ If the primary fails, reads and writes can be interrupted while CloudNativePG pr
 
 On an existing tenant with a separately managed database, keep `database.enabled` off. Never change database ownership or switch profiles during an upgrade.
 
+#### Scale Core with CPU demand
+
+On a replicated tenant, enable the [Kubernetes HorizontalPodAutoscaler](https://kubernetes.io/docs/concepts/workloads/autoscaling/horizontal-pod-autoscale/) on Kubernetes or OpenShift. Keep the existing database settings and merge these values.
+
+```yaml
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 3
+  targetCPUUtilizationPercentage: 70
+database:
+  maxConnections: 322
+```
+
+Provide the `metrics.k8s.io` API, a CPU request for the Core container and one schedulable worker per replica. Check `kubectl get hpa core` in the tenant namespace. The controller measures Core CPU. It cannot move requests already waiting on a replica or detect a slow model from CPU alone. Size the minimum for the first burst. Maintenance suspends scaling and sets Core replicas to zero.
+
+Budget at least `38 + 71 × (maxReplicas + 1)` PostgreSQL connections for autoscaling. Each Core can use 50 gateway connections, 20 pool connections and one election session. This leaves room for one draining replica and 38 other connections. With a separately managed database, raise its actual limit first. Helm checks the configured budget and each new Core verifies the primary's live limit at startup.
+
 <details>
 <summary>Grant access to PostgreSQL tables</summary>
 
@@ -635,7 +972,9 @@ Each table needs a direct owner field. Omitting `insert`, `update` or `delete` d
 
 Assign users the `app:tasks:invoke` permission and the appropriate `app:tasks:tasks.read.own`, `app:tasks:tasks.create.own` and `app:tasks:tasks.update.own` permissions. Installing an app grants no automatic data administration rights.
 
-Use `sync` for each new request. An interruption can leave the route closed. Check for a running operation before clearing a stale `rootcx-onprem-operation` ConfigMap. It serializes deployments and backups. To close access and remove the workload while retaining its data, run `"${op[@]}" revoke tasks`.
+Use `sync` for each new request. Once Helm submits the workload, the operator waits up to 330 seconds for the reviewed pods and Service endpoints. If the Kubernetes API becomes unavailable during this check, keep the operator running. It repeats the checks without replaying the approval or migration. A Helm release can show `deployed` while access is still closed. Check the original request with `goverun status`.
+
+If the operator exits, the lock changes or the deadline expires, verify the deployment and route before taking any action. Check for a running operation before clearing a stale `rootcx-onprem-operation` ConfigMap. It serializes deployments and backups. To close access and remove the workload while retaining its data, run `"${op[@]}" revoke tasks`.
 
 ### Bind an ORM transaction
 
@@ -772,6 +1111,9 @@ restore_helm=(helm --kubeconfig "$conf" --kube-context "$ctx" -n "$destination")
 Verify a read and a write as a limited user before reopening traffic.
 
 ### Upgrade and rotate credentials
+
+Take an encrypted backup and test restoration before upgrading. An older Core may refuse an upgraded database when it does not recognize an applied migration. To return to that version, restore its backup onto fresh volumes with the matching keys. Account for writes since the backup before switching traffic.
+
 
 Take a backup and retain the current charts and images before `helm upgrade`. Freeze writes or plan to replay changes after the snapshot. If the previous Core cannot read a migrated schema, restore the pre-upgrade snapshot with its original binaries in a fresh namespace. Verify recovery before switching traffic.
 

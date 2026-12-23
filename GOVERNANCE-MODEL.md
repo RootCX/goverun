@@ -49,6 +49,12 @@ When a table needs a record of every disclosure, enable [protected reads](./depl
 
 Your app defines its business rules. For [delegated tool calls](./deploy/onprem/README.md#agents-and-background-work), Goverun checks the person’s permissions and those of every agent in the chain. Each delegation can narrow access. An agent cannot use its own permissions to grant the caller more access.
 
+A [personal assistant](./deploy/onprem/README.md#connect-an-assistant) connects over MCP with a separate OAuth grant for each employee. Core checks the grant, the current roles and the operations published for that client. An assistant can request an action directly. Hosting an agent is optional.
+
+A [company agent](./deploy/onprem/README.md#run-a-delegated-task) can propose a tool call or ask another approved agent to act. Core executes each call and checks the entire chain. For a hosted agent, the operator also approves the image and pins the deployment. Core keeps each employee’s grant outside the shared process and associates it with the task.
+
+For [agent submissions](./deploy/onprem/README.md#require-an-agent-check-before-approval), you can require a specific agent to check a selected record before a different person approves a new request. Core binds the proposal to the record version and the original delegation chain. A revoked connection, a missing permission or a replaced deployment blocks approval.
+
 For a [controlled transfer](./deploy/onprem/README.md#protect-a-read-or-transfer), an administrator fixes the destination, table and fields for the approved revision. The employee supplies a record key and a request ID. Core reads the record under the employee’s permissions and sends the selected fields over HTTPS. An app session alone cannot authorize the transfer.
 
 ## App integration contract
@@ -76,6 +82,7 @@ Goverun records requests and their outcomes. PostgreSQL commits each tracked cha
 | What authorized a decision | The decision, permission snapshot and revision in `rootcx_system.governance_evidence` |
 | Whether an agent acted for someone | The actor, subject and delegation chain on the binding or call |
 | What changed in a policy | Role assignments, identity links, approvals and activations in the governance log |
+| Which rows Core selected for a managed MCP read | The business event with the grant, subject, operation, field names, row count and record IDs |
 | Which record Core released | The protected read or transfer, field names, content digest and delivery status |
 
 A request can change several records or none at all. Use the change log to verify what the database committed. A failed HTTP response can follow a successful write. An outbound authorization without a response leaves delivery uncertain.
@@ -85,6 +92,7 @@ Run `goverun audit --server "$SERVER" --app "$APP" --trace "$TRACE"` with audit 
 ## Trust boundaries
 
 - **Application code.** Users share the app process. PostgreSQL enforces the identity on the ticket it receives. A process handling concurrent requests can mix up their live tickets or redistribute data it has already received. Keep tickets in request-local state and use protected reads for records the app should never receive.
+- **Assistants and agents.** A personal grant identifies the authorization used. Core cannot verify who typed a prompt or what an external assistant does with a result. A shared agent may retain data across calls. Only delegations requested through Core have a verified chain. Keep unrelated tools, persistent memory and independent credentials out of shared services.
 - **Network access.** Network policies restrict pod connections. A named transfer records its approved fields. Browser traffic, separately authorized integrations and a recipient’s subsequent use of data require their own controls.
 - **Audit coverage.** Ordinary ORM queries leave request and binding evidence. They do not produce a list of every row read. Use protected reads for that requirement. A failed statement inside an app transaction may appear only as a request failure.
 - **Operations.** Tenant administrators, the identity provider, database operators and cluster controls are trusted. Code running inside Core inherits that trust. Keep third-party apps and agents in isolated workloads. Local Compose uses native accounts and skips independent deployment review.

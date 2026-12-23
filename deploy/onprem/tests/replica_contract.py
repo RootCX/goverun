@@ -5,6 +5,7 @@ import io
 import json
 import runpy
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -45,6 +46,7 @@ class Recovery(unittest.TestCase):
             run.assert_not_called()
             op.values["isolation"] = dict(profile="hardened",runtimeClassName="approved")
             operations.restore_workload(op,"rx-orders",config,"192.0.2.3")
+            self.assertIs(run.call_args.kwargs["stdout"], sys.stderr)
             restored = json.loads(run.call_args.kwargs["input"])
         self.assertEqual(restored["runtimeClassName"],"approved")
         self.assertEqual(restored["podIdentity"],"assigned")
@@ -166,7 +168,7 @@ class Deployment(unittest.TestCase):
         for call in run.call_args_list:
             self.assertNotIn(password,str(call.args))
 
-    def test_rollout_must_have_exact_pods_and_ready_endpoints(self):
+    def rollout(self):
         config = {"appId":"shop","rolloutId":"a"*32,"replicas":2,"image":"shop"+DIGEST,"connectorImage":"sql"+DIGEST}
         labels = {"component":"application","execution":"shop-pool","goverun.io/rollout":config["rolloutId"]}
         service = {"spec":{"clusterIP":"10.1.1.1","selector":dict(labels)}}
@@ -181,6 +183,38 @@ class Deployment(unittest.TestCase):
                          "status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}],"podIPs":[{"ip":ip}]}})
             endpoints.append({"targetRef":{"kind":"Pod","uid":i},"addresses":[ip],"conditions":{"ready":True}})
         slices = [{"addressType":"IPv4","ports":[{"port":8443,"protocol":"TCP"}],"endpoints":endpoints}]
+        return config, deployment, service, pods, slices
+
+    def test_rollout_restarts_observation_after_api_loss(self):
+        config, deployment, service, pods, slices = self.rollout()
+        owner = {"metadata":{"uid":"lock"}}
+        tenant = Mock()
+        snapshot = [json.dumps(x) for x in (deployment,service,{"items":pods},{"items":slices},owner)]
+        # Lose the API just before confirming ownership. Re-read all objects.
+        tenant.read.side_effect = snapshot[:-1] + [subprocess.CalledProcessError(1,"kubectl")] + snapshot
+        with patch("time.sleep") as wait, patch("sys.stderr",io.StringIO()):
+            self.assertEqual(operator["verify_rollout"](tenant,"rx-shop",config,"lock"),"10.1.1.1")
+        wait.assert_called_once()
+        reads = [call.args[:2] for call in tenant.read.call_args_list]
+        self.assertEqual(reads,[("get",kind) for kind in (
+            "deployment","service","pods","endpointslices.discovery.k8s.io","configmap")] * 2)
+
+    def test_rollout_refuses_a_lost_lock_or_expired_deadline(self):
+        config, deployment, service, pods, slices = self.rollout()
+        tenant = Mock()
+        for owner in ({"uid":"other"},{"uid":"lock","deletionTimestamp":"now"}):
+            tenant.read.side_effect = [json.dumps(x) for x in (
+                deployment,service,{"items":pods},{"items":slices},{"metadata":owner})]
+            with self.assertRaisesRegex(RuntimeError,"lock changed"):
+                operator["verify_rollout"](tenant,"rx-shop",config,"lock")
+        tenant.read.side_effect = subprocess.CalledProcessError(1,"kubectl")
+        with patch("time.monotonic",side_effect=[0,1,331]), patch("time.sleep"), patch("sys.stderr",io.StringIO()):
+            with self.assertRaisesRegex(RuntimeError,"timed out"):
+                operator["verify_rollout"](tenant,"rx-shop",config,"lock")
+
+    def test_rollout_must_have_exact_pods_and_ready_endpoints(self):
+        config, deployment, service, pods, slices = self.rollout()
+        endpoints = slices[0]["endpoints"]
         ready = operator["ready_address"]
         self.assertEqual(ready(config,deployment,service,pods,slices),"10.1.1.1")
         for target,change in [
@@ -222,6 +256,64 @@ class Deployment(unittest.TestCase):
         self.assertEqual(maintenance.returncode, 0, maintenance.stderr)
         self.assertIn("replicas: 0", maintenance.stdout)
         self.assertNotIn("kind: PodDisruptionBudget", maintenance.stdout)
+
+    def test_autoscaling_reserves_database_capacity_and_yields_to_maintenance(self):
+        images = ["coreImage=core" + DIGEST, "connectorImage=connector" + DIGEST]
+        settings = [*images, "replicatedCore=true", "cloudNativePG=true",
+                    "database.enabled=true", "database.apiCidrs[0]=10.10.1.1/32",
+                    "database.maxConnections=322", "autoscaling.enabled=true"]
+        active = render("chart", *settings)
+        self.assertEqual(active.returncode, 0, active.stderr)
+        self.assertNotIn("  replicas:", active.stdout)
+        for setting in (
+            "apiVersion: autoscaling/v2", "kind: HorizontalPodAutoscaler",
+            "type: ContainerResource", "container: core", "minReplicas: 2", "maxReplicas: 3",
+            'max_connections: "322"', 'GOVERUN_MIN_PG_CONNECTIONS, value: "322"',
+        ):
+            self.assertIn(setting, active.stdout)
+        maintenance = render("chart", *settings, "maintenance=true")
+        self.assertEqual(maintenance.returncode, 0, maintenance.stderr)
+        self.assertIn("replicas: 0", maintenance.stdout)
+        self.assertNotIn("kind: HorizontalPodAutoscaler", maintenance.stdout)
+        for invalid in (
+            "database.maxConnections=321", "autoscaling.minReplicas=1",
+            "autoscaling.maxReplicas=4", "autoscaling.maxReplicas=1",
+            "autoscaling.targetCPUUtilizationPercentage=101", "autoscaling.enabled=maybe",
+            "autoscaling.targetCPUUtilizationPercentage=0", "replicatedCore=false",
+        ):
+            with self.subTest(invalid=invalid):
+                self.assertNotEqual(render("chart", *settings, invalid).returncode, 0)
+
+    def test_mcp_limits_and_ingress_timeout(self):
+        settings = ["coreImage=core" + DIGEST, "connectorImage=connector" + DIGEST,
+                    "mcpSecret=managed", "nativeAuthSecret=auth", "nativeAuthOrigin=https://core.example.com",
+                    "ingressPeer.namespaceLabels.name=ingress", "ingressPeer.podLabels.app=router",
+                    "coreIngress.host=core.example.com", "coreIngress.className=openshift-default",
+                    "coreIngress.tlsSecret=core-tls", "mcpLimits.concurrency=8", "mcpLimits.maxInFlight=256",
+                    "mcpLimits.queueTimeoutSeconds=180", "mcpLimits.timeoutSeconds=240"]
+        result = render("chart", *settings)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("kind: HorizontalPodAutoscaler", result.stdout)
+        self.assertIn("replicas: 1", result.stdout)
+        self.assertIn("terminationGracePeriodSeconds: 270", result.stdout)
+        self.assertIn('MALLOC_MMAP_THRESHOLD_, value: "1048576"', result.stdout)
+        self.assertIn("haproxy.router.openshift.io/timeout: 250s", result.stdout)
+        dedicated = render("chart", *settings, "coreIngress.className=openshift-goverun")
+        self.assertEqual(dedicated.returncode, 0, dedicated.stderr)
+        self.assertIn("haproxy.router.openshift.io/timeout: 250s", dedicated.stdout)
+        other = render("chart", *settings, "coreIngress.className=traefik")
+        self.assertEqual(other.returncode, 0, other.stderr)
+        self.assertNotIn("haproxy.router.openshift.io/timeout", other.stdout)
+        value = result.stdout.split("- name: GOVERUN_MCP_LIMITS\n")[1].splitlines()[0]
+        self.assertEqual(json.loads(json.loads(value.strip().removeprefix("value: "))),
+                         dict(concurrency=8, maxInFlight=256, queueTimeoutSeconds=180, timeoutSeconds=240))
+        for invalid in (
+            "concurrency=0", "concurrency=129", "maxInFlight=7", "maxInFlight=1025",
+            "timeoutSeconds=301", "queueTimeoutSeconds=240", "queueTimeoutSeconds=-1",
+            "typo=1", "concurrency=true",
+        ):
+            with self.subTest(invalid=invalid):
+                self.assertNotEqual(render("chart", *settings, "mcpLimits." + invalid).returncode, 0)
 
     def test_single_release_includes_only_the_selected_database(self):
         images = ["coreImage=core" + DIGEST, "connectorImage=connector" + DIGEST]
@@ -273,9 +365,18 @@ class Deployment(unittest.TestCase):
         ):
             self.assertIn(setting, result.stdout)
 
+    def test_ingress_requires_two_nonempty_label_selectors(self):
+        for key in ("namespaceLabels", "podLabels"):
+            other = "podLabels" if key == "namespaceLabels" else "namespaceLabels"
+            result = render("chart", "ingressPeer."+other+".name=router")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("ingress "+key.removesuffix("Labels")+" labels required", result.stderr)
+
     def test_workload_replica_limits(self):
         args = ["gatewayIP=10.10.1.1", "appId=expenses", "image=app" + DIGEST, "connectorImage=c" + DIGEST]
-        self.assertNotEqual(render("workload", *args, "replicas=3").returncode, 0)
+        for value in ("0", "1.9", "true", "-1", "3"):
+            with self.subTest(replicas=value):
+                self.assertNotEqual(render("workload", *args, "replicas="+value).returncode, 0)
         rollout = "b"*32
         active = render("workload", *args, "replicas=2", "rolloutId="+rollout)
         self.assertEqual(active.returncode, 0, active.stderr)
