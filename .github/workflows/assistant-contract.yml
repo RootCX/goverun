@@ -37,6 +37,7 @@ jobs:
         run: |
           cargo build --locked -p rootcx-core --bin rootcx-core
           python3 -B tests/mcp/verify.py --accounts 200
+          python3 -B tests/mcp/lifetimes.py
           python3 -B tests/mcp/admin.py
           python3 -B tests/mcp/records.py
           python3 -B tests/mcp/submissions.py

@@ -167,12 +167,31 @@ async fn redeem(pool: &PgPool, conf: &Config, client: &Client, f: &Fields) -> Re
     .bind(digest.as_slice())
     .execute(&mut *tx)
     .await?;
-    let remaining = (live.expires_at - chrono::Utc::now().timestamp()).min(ACCESS_SECONDS);
+    // Only a valid, single-use exchange can move the idle deadline.
+    // Keep the original consent limit even if the client keeps refreshing.
+    let deadline: i64 = sqlx::query_scalar(
+        "UPDATE rootcx_system.mcp_grants SET expires_at=least(
+            coalesce(absolute_expires_at,expires_at),clock_timestamp()+make_interval(hours=>$2))
+         WHERE id=$1 AND expires_at>clock_timestamp() AND revoked_at IS NULL
+         RETURNING floor(extract(epoch FROM expires_at))::bigint",
+    )
+    .bind(id)
+    .bind(client.idle_hours())
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(GRANT)?;
+    let remaining = (deadline - chrono::Utc::now().timestamp()).min(ACCESS_SECONDS);
     if remaining <= 0 {
         return Err(GRANT);
     }
     let access = mint(&mut tx, id, "access", remaining).await?;
-    let refresh = mint(&mut tx, id, "refresh", 86400).await?;
+    let refresh = mint(
+        &mut tx,
+        id,
+        "refresh",
+        i64::from(client.idle_hours()) * 3600,
+    )
+    .await?;
     grant::event(&mut tx, Some(id), subject, client, scope, kind, true).await?;
     tx.commit().await?;
     Ok(Json(

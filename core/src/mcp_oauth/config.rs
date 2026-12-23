@@ -19,6 +19,15 @@ pub(super) struct Client {
     // redirect URIs out of band. An HTTPS client ID alone is not evidence.
     #[serde(default)]
     pub metadata_document: bool,
+    #[serde(default = "default_grant_hours")]
+    pub grant_ttl_hours: i32,
+    pub idle_timeout_hours: Option<i32>,
+}
+
+const MAX_GRANT_HOURS: i32 = 30 * 24;
+
+fn default_grant_hours() -> i32 {
+    MAX_GRANT_HOURS
 }
 
 pub(super) struct Config {
@@ -128,6 +137,8 @@ fn clients(raw: &str) -> Option<Vec<Client>> {
                 .is_ok_and(|uri| uri.path() != "/" && uri.query().is_none());
         if (!key(&client.client_id, 128) && !url_id)
             || (client.metadata_document && (!url_id || client.client_secret_sha256.is_some()))
+            || !(1..=MAX_GRANT_HOURS).contains(&client.grant_ttl_hours)
+            || !(1..=client.grant_ttl_hours).contains(&client.idle_hours())
             || !ids.insert(&client.client_id)
             || crate::manifest::validate_new_ident(&client.policy, "policy").is_err()
             || client.name.trim().is_empty()
@@ -175,6 +186,11 @@ fn valid_redirect(s: &str, public: bool) -> bool {
 }
 
 impl Client {
+    pub fn idle_hours(&self) -> i32 {
+        self.idle_timeout_hours
+            .unwrap_or(self.grant_ttl_hours.min(24))
+    }
+
     pub fn accepts_redirect(&self, uri: &str) -> bool {
         if self
             .redirect_uris
@@ -211,6 +227,32 @@ impl Config {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn lifetime_limits_are_bounded_per_client() {
+        let registration = json!({"client_id":"assistant","name":"Assistant","policy":"staff",
+            "scopes":["mcp:read"],"redirect_uris":["https://client.test/return"]});
+        let parse = |entry| clients(&json!([entry]).to_string()).map(|mut c| c.pop().unwrap());
+        let defaults = parse(registration.clone()).unwrap();
+        assert_eq!((defaults.grant_ttl_hours, defaults.idle_hours()), (720, 24));
+        let mut shorter = registration.clone();
+        shorter["grant_ttl_hours"] = json!(2);
+        assert_eq!(parse(shorter.clone()).unwrap().idle_hours(), 2);
+        shorter["idle_timeout_hours"] = json!(1);
+        assert_eq!(parse(shorter.clone()).unwrap().idle_hours(), 1);
+        for (field, invalid) in [
+            ("grant_ttl_hours", json!(721)),
+            ("grant_ttl_hours", json!(0)),
+            ("grant_ttl_hours", json!(-1)),
+            ("idle_timeout_hours", json!(0)),
+            ("idle_timeout_hours", json!(3)),
+            ("idle_timeout_hours", json!("1")),
+        ] {
+            let mut item = shorter.clone();
+            item[field] = invalid;
+            assert!(parse(item).is_none());
+        }
+    }
 
     #[test]
     fn exact_origin_or_explicit_loopback() {

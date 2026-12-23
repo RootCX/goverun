@@ -41,6 +41,8 @@ pub(super) fn client() -> Client {
         policy: "staff".into(),
         client_secret_sha256: None,
         metadata_document: false,
+        grant_ttl_hours: 720,
+        idle_timeout_hours: None,
         scopes: vec!["mcp:read".into()],
         redirect_uris: vec!["https://client.test/return".into()],
     }

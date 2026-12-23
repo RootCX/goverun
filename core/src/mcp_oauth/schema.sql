@@ -30,6 +30,9 @@ CREATE TABLE IF NOT EXISTS rootcx_system.mcp_grants (
     expires_at timestamptz NOT NULL,
     revoked_at timestamptz
 );
+-- expires_at is the current deadline. Older grants have no renewable
+-- window and keep their original, session-bound expiry.
+ALTER TABLE rootcx_system.mcp_grants ADD COLUMN IF NOT EXISTS absolute_expires_at timestamptz;
 CREATE INDEX IF NOT EXISTS mcp_grants_session ON rootcx_system.mcp_grants(session_id);
 CREATE INDEX IF NOT EXISTS mcp_grants_owner ON rootcx_system.mcp_grants(user_id);
 CREATE INDEX IF NOT EXISTS mcp_grants_expiry ON rootcx_system.mcp_grants(expires_at);

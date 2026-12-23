@@ -209,14 +209,21 @@ pub(super) fn consent(
     } else {
         ""
     };
-    let lifetime = if crate::routes::accounts::enabled() {
-        "15 minutes"
+    let hours = |n| match n {
+        1 => "1 hour".to_string(),
+        n if n % 24 == 0 && n > 24 => format!("{} days", n / 24),
+        n => format!("{n} hours"),
+    };
+    let lifetime = hours(client.grant_ttl_hours);
+    let idle = hours(client.idle_hours());
+    let bound = if crate::routes::accounts::enabled() {
+        "This connection can outlast your sign-in session."
     } else {
-        "24 hours"
+        "Access ends sooner if your organization session expires."
     };
     let allow = if access.connect {
         format!(
-            r#"<p>Access can continue without another prompt until the session ends, for up to {lifetime}.</p>
+            r#"<p>Access lasts up to {lifetime} and expires after {idle} without a token renewal. {bound} You can revoke access at any time.</p>
             <button name="decision" value="allow">Allow access</button>"#
         )
     } else {

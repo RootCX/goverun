@@ -207,14 +207,15 @@ async fn live(
     };
     let grant = sqlx::query(
         "SELECT g.id,g.user_id,u.email,g.client_id,g.scope,g.policy,
-            floor(extract(epoch FROM least(g.expires_at,s.expires_at)))::bigint AS expiry
+            floor(extract(epoch FROM g.expires_at))::bigint AS expiry
         FROM rootcx_system.mcp_grants g
         JOIN rootcx_system.mcp_policy p ON p.revision=g.revision
         JOIN rootcx_system.sessions s ON s.id=g.session_id AND s.user_id=g.user_id
         JOIN rootcx_system.users u ON u.id=g.user_id
         WHERE g.id=coalesce($1,(SELECT grant_id FROM rootcx_system.mcp_credentials
             WHERE digest=$2 AND kind='access' AND NOT consumed AND expires_at>clock_timestamp()))
-        AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp() AND s.expires_at>clock_timestamp()
+        AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp()
+        AND (s.expires_at>clock_timestamp() OR ($5 AND g.absolute_expires_at IS NOT NULL))
         AND g.revision=$3 AND g.resource=$4
         AND u.kind='human' AND NOT u.is_system AND u.disabled_at IS NULL
         AND NOT EXISTS (SELECT FROM rootcx_system.public_execution_principals WHERE user_id=g.user_id)
@@ -222,6 +223,7 @@ async fn live(
         FOR SHARE OF g,s,u,p",
     )
     .bind(id).bind(digest.as_ref().map(|d| d.as_slice())).bind(revision).bind(resource)
+    .bind(crate::routes::accounts::enabled())
     .fetch_optional(&mut *db).await?.ok_or_else(unauthorized)?;
     let identity = Identity {
         user_id: grant.try_get("user_id")?,

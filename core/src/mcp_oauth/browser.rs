@@ -339,15 +339,20 @@ pub(super) async fn consent(
     if approved {
         let inserted = sqlx::query(
             "INSERT INTO rootcx_system.mcp_grants
-                (id,session_id,user_id,client_id,policy,revision,resource,scope,redirect_uri,challenge,expires_at)
+                (id,session_id,user_id,client_id,policy,revision,resource,scope,redirect_uri,challenge,
+                 expires_at,absolute_expires_at)
             SELECT $1,s.id,s.user_id,$3,$4,p.revision,$6,$7,$8,$9,
-                least(s.expires_at,clock_timestamp()+interval '24 hours')
+                least(cap.deadline,statement_timestamp()+make_interval(hours=>$12)),cap.deadline
             FROM rootcx_system.sessions s CROSS JOIN rootcx_system.mcp_policy p
-            WHERE s.id=$2 AND p.revision=$5 AND rootcx_system.has_permission(s.user_id,$10)
+            CROSS JOIN LATERAL (SELECT least(statement_timestamp()+make_interval(hours=>$11),
+                CASE WHEN NOT $13 THEN s.expires_at END) AS deadline) cap
+            WHERE s.id=$2 AND s.expires_at>clock_timestamp() AND p.revision=$5
+                AND rootcx_system.has_permission(s.user_id,$10)
             FOR SHARE OF s,p")
             .bind(id).bind(session).bind(&client.client_id).bind(&client.policy).bind(&conf.revision)
             .bind(&conf.resource).bind(&auth.scope).bind(&auth.redirect).bind(&auth.challenge)
-            .bind(client.permission()).execute(&mut *tx).await?;
+            .bind(client.permission()).bind(client.grant_ttl_hours).bind(client.idle_hours())
+            .bind(crate::routes::accounts::enabled()).execute(&mut *tx).await?;
         if inserted.rows_affected() == 1 {
             match revalidate_in(&mut tx, id).await {
                 Ok(_) => code = Some(token::mint(&mut tx, id, "code", 60).await?),
