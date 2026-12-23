@@ -1,7 +1,7 @@
 const $ = id => document.getElementById(id)
 const still = matchMedia('(prefers-reduced-motion:reduce)').matches
 
-const people = ['Léa', 'Paul', 'Nina', 'Sam']
+const people = ['Emily', 'Jason', 'Sarah', 'Sam']
 const topics = ['Expenses', 'Orders', 'Absences', 'Invoices', 'Contracts', 'Inventory', 'Tickets', 'Bookings', 'Suppliers', 'Timesheets', 'Projects', 'Budgets', 'Payslips', 'Deliveries', 'Leads', 'Assets', 'Surveys', 'Visits']
 const stacks = ['Java', 'Python', 'C#', 'React', 'Ruby', 'Node.js', 'PHP', 'Go', 'Next.js', 'Vue', 'Kotlin', 'Django', 'Spring', 'Angular', 'Rust', 'Laravel', 'TypeScript', 'Svelte']
 const assistants = ['ChatGPT', 'Claude', 'Copilot', 'Gemini', 'Hermes', 'OpenClaw', 'Mistral', 'Codex', 'Cursor', 'Perplexity', 'OpenCode', 'n8n', 'Grok', 'LangChain', 'Cline', 'CrewAI', 'Windsurf', 'Goose']
@@ -179,15 +179,15 @@ $('copy').addEventListener('click', async () => {
 })
 $('copy').hidden = false
 
-// 2 requests travel in turn from Léa to Goverun. Only the allowed one reaches an app. Each stop shows its own answer.
+// 2 requests travel in turn from Emily to Goverun. Only the allowed one reaches an app. Each stop shows its own answer.
 {
   const map = document.querySelector('.map')
   const dot = map.querySelector('.dot')
   const bubble = map.querySelector('.bubble')
   const [typed, rest] = bubble.querySelectorAll('span')
   const requests = [
-    {ask: '“Show me the salaries”', stops: ['lea', 'assistant', 'agent-payroll', 'confirm', 'verdict'], refused: 'lea', skipped: 'confirm', result: 'Denied'},
-    {ask: '“Add my €84 train ticket”', stops: ['lea', 'assistant', 'agent-expenses', 'confirm', 'verdict', 'app-expenses'], result: 'Allowed'},
+    {ask: '“Show me the salaries”', stops: ['emily', 'assistant', 'agent-payroll', 'confirm', 'verdict'], refused: 'emily', skipped: 'confirm', result: 'Denied'},
+    {ask: '“Add my €84 train ticket”', stops: ['emily', 'assistant', 'agent-expenses', 'confirm', 'verdict', 'app-expenses'], result: 'Allowed'},
   ]
   const wait = ms => new Promise(done => setTimeout(done, ms))
   let current = 0, run = 0, visible = false
@@ -216,7 +216,7 @@ $('copy').hidden = false
   const toPath = parts => parts.map(points => 'M' + points.map(p => p.map(n => Math.floor(n) + .5)).join('L')).join('')
   const drawLines = () => {
     const ids = list => [...map.querySelectorAll(`#${list} li`)].map(item => item.id)
-    const links = [['lea', 'assistant'], ...ids('agents').flatMap(id => [['assistant', id], [id, 'confirm']]),
+    const links = [['emily', 'assistant'], ...ids('agents').flatMap(id => [['assistant', id], [id, 'confirm']]),
       ['confirm', 'verdict'], ...ids('apps').map(id => ['verdict', id])]
     lines.setAttribute('d', toPath(links.map(link => dotted(...link))))
   }
@@ -256,7 +256,7 @@ $('copy').hidden = false
     const points = dotted(from, to), before = trail.getAttribute('d')
     const lengths = points.slice(1).map((p, i) => Math.hypot(p[0] - points[i][0], p[1] - points[i][1]))
     const total = lengths.reduce((sum, length) => sum + length)
-    const time = Math.min(2000, Math.max(800, total * 3.6))
+    const time = Math.min(1100, Math.max(550, total * 2.2))
     let begin
     const step = now => {
       if (!live()) return arrive()
@@ -288,10 +288,10 @@ $('copy').hidden = false
       clear()
       for (let i = 0; i <= request.ask.length; i++) {
         say(i)
-        await wait(35)
+        await wait(25)
         if (!live()) return
       }
-      await wait(500)
+      await wait(350)
       for (const [i, id] of request.stops.entries()) {
         if (!live()) return
         if (i) await travel(request.stops[i - 1], id, live)
@@ -299,7 +299,7 @@ $('copy').hidden = false
         if (id === request.skipped) continue
         $(id).classList.add('here')
         answer(request, id)
-        await wait(i === request.stops.length - 1 ? 4500 : 800)
+        await wait(i === request.stops.length - 1 ? 2300 : 500)
         if (!live()) return
         $(id).classList.remove('here')
       }
@@ -328,4 +328,101 @@ $('copy').hidden = false
     else play()
   })
   new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; start() }, {threshold: .4}).observe(map)
+}
+
+// Shared by the 2 demonstrations below: a pointer, a current caption and a loop that runs only on screen.
+const demonstration = (stage, steps) => {
+  let run = 0, visible = false
+  const play = async () => {
+    const mine = ++run
+    for (let i = 0; ; i = (i + 1) % steps.length) {
+      const [act, duration] = steps[i]
+      act()
+      await new Promise(done => setTimeout(done, duration))
+      if (mine !== run) return
+    }
+  }
+  new IntersectionObserver(([entry]) => {
+    if (visible === entry.isIntersecting) return
+    visible = entry.isIntersecting
+    if (visible) play()
+    else run++
+  }, {threshold: .4}).observe(stage)
+}
+const pointAt = (stage, target) => {
+  const pointer = stage.querySelector('.pointer')
+  const outer = stage.getBoundingClientRect(), r = target.getBoundingClientRect()
+  pointer.style.transform = `translate(${r.left - outer.left + r.width / 2}px,${r.top - outer.top + r.height / 2}px)`
+  pointer.removeAttribute('hidden')
+}
+const markCaption = (stage, current) => {
+  const captions = stage.parentElement.querySelectorAll('.gestures li')
+  captions.forEach((caption, i) => caption.classList.toggle('current', i === current))
+}
+
+// The access board, in 3 scenes: one access changes, Jason leaves, then Amy takes the free line.
+{
+  const board = document.querySelector('.board')
+  const [, jason, sarah] = board.querySelectorAll('.line:not(.heads)')
+  const cells = line => [...line.querySelectorAll('.cell')]
+  const person = jason.querySelector('b')
+  const name = person.querySelector('span')
+  const amyAccess = [0, 1, 3].map(i => cells(jason)[i])
+  const original = [jason, sarah].flatMap(cells).map(cell => [cell, cell.className])
+
+  for (const line of board.querySelectorAll('.line')) cells(line).forEach((cell, i) => cell.style.setProperty('--i', i))
+
+  const give = cell => { cell.className = 'cell on fresh' }
+  const remove = cell => { cell.className = 'cell lost' }
+  const clear = cell => { cell.className = 'cell' }
+  const reset = () => {
+    for (const [cell, state] of original) cell.className = state
+    name.textContent = 'Jason'
+    person.className = ''
+  }
+  const mark = current => markCaption(board, current)
+  const point = target => pointAt(board, target)
+
+  // Each step: what happens, then how long it stays on screen.
+  const steps = [
+    [() => { reset(); mark(0); point(cells(sarah)[1]) }, 550],
+    [() => give(cells(sarah)[1]), 400],
+    [() => point(cells(sarah)[3]), 450],
+    [() => remove(cells(sarah)[3]), 1000],
+
+    [() => { mark(1); cells(sarah)[1].className = 'cell on'; clear(cells(sarah)[3]); point(name) }, 550],
+    [() => { person.className = 'leaving'; cells(jason).filter(cell => cell.matches('.on')).forEach(remove) }, 900],
+    [() => { cells(jason).forEach(clear); person.className = 'leaving walking away' }, 800],
+
+    [() => { mark(2); name.textContent = 'Amy'; person.className = 'walking' }, 600],
+    ...amyAccess.flatMap(cell => [
+      [() => { person.className = ''; point(cell) }, 450],
+      [() => give(cell), 250],
+    ]),
+    [() => {}, 1200],
+  ]
+  if (still) {
+    give(cells(sarah)[1])
+    remove(cells(sarah)[3])
+  } else demonstration(board, steps)
+}
+
+// One database, in 3 scenes: own rows for Emily then Jason, a hidden column for Sarah, then 1 record opened.
+{
+  const vault = document.querySelector('.vault')
+  const account = vault.querySelector('[data-of=jason] .bank i')
+  const viewer = name => vault.querySelector(`[data-name=${name}] .px`)
+  const see = name => { vault.dataset.view = name }
+  const open = opened => account.classList.toggle('opened', opened)
+
+  if (!still) demonstration(vault, [
+    [() => { open(false); markCaption(vault, 0); pointAt(vault, viewer('emily')) }, 450],
+    [() => see('emily'), 1700],
+    [() => pointAt(vault, viewer('jason')), 450],
+    [() => see('jason'), 1700],
+    [() => { markCaption(vault, 1); pointAt(vault, viewer('sarah')) }, 450],
+    [() => see('sarah'), 2200],
+    [() => { markCaption(vault, 2); pointAt(vault, account) }, 550],
+    [() => open(true), 2600],
+  ])
 }

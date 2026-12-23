@@ -111,10 +111,47 @@ h3{margin:0;font-size:18px;line-height:1.35;letter-spacing:-.02em;font-weight:60
 .facts p,.all p{margin-top:4px;font-size:16px;color:var(--muted);text-wrap:pretty}
 .all{margin-top:48px;gap:0 40px}
 .all li{padding:18px 0;border-top:1px solid var(--line)}
-.flow,.views,.steps,.log,.nodes,.cells{margin-top:48px;font-size:17px}
+.flow,.steps,.log,.nodes,.cells{margin-top:48px;font-size:17px}
 
 table{border-collapse:collapse;width:100%}
 th{font-weight:500}
+/* A light is one access: a person can use an app or an agent. */
+.board{position:relative;margin-top:48px}
+.lights{display:grid;gap:12px;-webkit-mask:linear-gradient(90deg,#000 80%,transparent),linear-gradient(#000 72%,transparent);-webkit-mask-composite:source-in;mask:linear-gradient(90deg,#000 80%,transparent),linear-gradient(#000 72%,transparent);mask-composite:intersect}
+.line{display:grid;grid-template-columns:84px repeat(14,minmax(0,1fr));align-items:center;gap:10px}
+.line b{display:flex;align-items:center;gap:10px;font-size:14px;font-weight:500;transition:transform .6s linear}
+.line .px{width:22px;height:22px}
+.heads{margin-bottom:6px}
+.heads>span{position:relative;justify-self:center}
+.heads .px{display:block;width:33px;height:33px}
+.heads .plate{position:absolute;right:-9px;bottom:-3px;width:20px;height:20px;box-shadow:0 0 0 2px var(--paper)}
+.cell{height:28px;transition:background .12s calc(var(--i,0)*25ms)}
+.cell.on{background:#28568a}
+.cell.on.fresh{background:var(--brand)}
+.cell.lost{background:var(--no)}
+.line .leaving{color:var(--no)}
+.line .away{transform:translateX(-110%)}
+.line .walking .px{animation:bob .3s steps(1) infinite}
+@keyframes bob{50%{transform:translateY(-2px)}}
+.pointer{position:absolute;left:0;top:0;width:33px;height:33px;fill:var(--ink);shape-rendering:crispEdges;pointer-events:none;transition:transform .35s ease-in-out}
+.pointer .edge{fill:#000}
+.gestures li{padding-top:14px;border-top:2px solid var(--line)}
+.gestures .current{border-color:var(--brand)}
+
+/* One database, seen by one person at a time. What this person cannot read is blurred. */
+.vault{position:relative;display:grid;grid-template-columns:200px 1fr;gap:56px;margin-top:48px;text-align:left}
+.viewers{padding-top:42px}
+.viewers p{display:flex;align-items:center;gap:16px;height:88px;color:var(--muted)}
+.viewers .px{width:44px;height:44px}
+.viewers b{font-size:17px;font-weight:600;color:var(--ink)}
+.viewers small{display:block;font-size:13px;font-weight:400;color:var(--muted)}
+[data-view=emily] [data-name=emily],[data-view=jason] [data-name=jason],[data-view=sarah] [data-name=sarah]{color:var(--brand)}
+.record{display:grid;grid-template-columns:1fr 1.5fr .8fr 1.3fr;align-items:center;gap:24px;height:44px;font-size:16px;font-variant-numeric:tabular-nums}
+.titles{height:42px;font-size:13px;color:var(--muted)}
+.record i{display:inline-block;font-style:normal;white-space:nowrap;transition:filter .35s ease-out,color .35s ease-out}
+[data-view=emily] .record:not([data-of=emily]) i,[data-view=jason] .record:not([data-of=jason]) i,[data-view=sarah] .bank i:not(.opened){filter:blur(4px);color:#a8a8a8}
+.bank .opened{color:var(--brand)}
+
 /* The whole path stays visible. A dot follows each request through it.
    A card is 1 thing. A list is something the company has hundreds of. */
 .flow{position:relative}
@@ -161,12 +198,6 @@ th{font-weight:500}
 .dot{position:absolute;left:-5px;top:-5px;width:10px;height:10px;background:var(--at);box-shadow:0 0 0 4px color-mix(in srgb,var(--at) 25%,transparent)}
 .flow+.facts{margin-top:64px}
 
-.views{display:grid;grid-template-columns:1fr 1fr;gap:40px;text-align:left}
-.views>div{border:1px solid var(--line);background:var(--card)}
-.views p{display:flex;align-items:center;gap:14px;padding:18px 24px;border-bottom:1px solid var(--line);font-weight:600}
-.views li{display:flex;justify-content:space-between;align-items:center;height:56px;margin:0 24px}
-.views li+li{border-top:1px solid var(--line)}
-.views .hidden span{width:100%;height:12px;background:var(--line);color:transparent;font-size:0}
 
 .steps{display:grid;grid-template-columns:repeat(4,1fr);padding:0;list-style:none}
 .steps li{position:relative;display:grid;justify-items:center;gap:4px}
@@ -178,16 +209,11 @@ th{font-weight:500}
 .log{text-align:left}
 .log th,.log td{padding:14px 16px 14px 0;border-top:1px solid var(--line)}
 .log thead th{border:0;color:var(--muted);font-size:15px}
-.log:not(.inventory) td:first-child{color:var(--muted);font-variant-numeric:tabular-nums}
-.log:not(.inventory) td:nth-child(2),.inventory td:first-child{font-weight:500}
+.log td:first-child{color:var(--muted);font-variant-numeric:tabular-nums}
+.log td:nth-child(2){font-weight:500}
 .log .px{margin-right:14px;vertical-align:middle}
 .log .no{color:var(--no)}
 .log .no td:first-child{color:inherit}
-
-.kind{position:relative;display:inline-block;margin-right:28px;vertical-align:middle}
-.log .kind .px{display:block;margin:0}
-.kind .plate{position:absolute;right:-14px;bottom:-1px;width:22px;height:22px;box-shadow:0 0 0 2px var(--paper)}
-.no .plate{filter:grayscale(1)}
 
 /* 2 shorter sections side by side */
 .pair{display:grid;grid-template-columns:1fr 1fr;gap:64px}
@@ -246,11 +272,18 @@ footer nav{display:flex;flex-wrap:wrap;gap:4px 18px}
   .bubble svg{left:calc(50% - 4px)}
 }
 @media(max-width:800px){
+  .vault{grid-template-columns:1fr;gap:20px}
+  .viewers{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:0}
+  .viewers p{gap:8px;height:auto;padding:0}
+  .viewers .px{width:33px;height:33px}
+  .viewers b{font-size:15px}
+  .line{grid-template-columns:80px repeat(9,minmax(0,1fr));gap:8px}
+  .line>:nth-child(n+11){display:none}
   .part,.pair{margin-top:104px}
-  .flow,.views,.steps,.log,.nodes,.cells{margin-top:36px;font-size:16px}
+  .flow,.steps,.log,.nodes,.cells{margin-top:36px;font-size:16px}
   .facts{grid-template-columns:1fr;gap:22px;margin-top:36px}
   .all{grid-template-columns:1fr 1fr;gap:0 24px;margin-top:36px}
-  .views,.nodes,.pair{grid-template-columns:1fr}
+  .nodes,.pair{grid-template-columns:1fr}
   .pair{gap:104px}
   .steps:not(.three){grid-template-columns:1fr;gap:52px}
   .steps:not(.three) li+li::before{right:auto;left:calc(50% - 2px);top:-40px;width:4px;height:28px;background:linear-gradient(var(--muted) 4px,transparent 4px) 0 0/100% 14px}
@@ -260,23 +293,30 @@ footer nav{display:flex;flex-wrap:wrap;gap:4px 18px}
   .who .plate{width:20px;height:20px}
 }
 @media(max-width:640px){
+  .record{grid-template-columns:44px 1fr 44px 76px;gap:8px;height:40px;font-size:14px}
+  .titles{font-size:12px;white-space:nowrap}
+  .line{grid-template-columns:70px repeat(6,minmax(0,1fr));gap:6px}
+  .line>:nth-child(n+8){display:none}
+  .line b{gap:7px}
+  .line b .px{width:18px;height:18px}
+  .heads .px{width:22px;height:22px}
+  .heads .plate{right:-7px;width:15px;height:15px}
   .hero{padding-top:36px}
   .end{padding-block:104px}
   .log thead{display:none}
   .steps.three .px{width:44px;height:44px}
   .steps.three li+li::before{right:calc(50% + 34px);left:calc(-50% + 34px);top:20px}
-  .log.inventory tr{grid-template-columns:1fr auto}
   .log tr{display:grid;grid-template-columns:56px 1fr auto;padding:14px 0;border-top:1px solid var(--line)}
   .log td{padding:0;border:0}
   .log td:nth-child(3){grid-column:2;grid-row:2}
   .log td:nth-child(4){grid-column:3;grid-row:1}
-  .log:not(.inventory) .px{display:none}
-  .log .kind{display:none}
-  .log.inventory td{grid-column:1;grid-row:auto}
-  .log.inventory td:nth-child(4){grid-column:2;grid-row:1}
-  .inventory tr:not(.no) td:nth-child(n+2):nth-child(-n+3){color:var(--muted)}
+  .log .px{display:none}
   .cells{gap:0 6px;font-size:14px}
   .cells .tick{width:18px;height:18px}
   footer a{display:inline-block;padding-block:6px}
 }
-@media(prefers-reduced-motion:reduce){.bracket{transition:none}.who.walk path{animation:none}}
+@media(prefers-reduced-motion:reduce){
+  .cell,.record i{transition:none}
+  .bracket{transition:none}
+  .who.walk path{animation:none}
+}
