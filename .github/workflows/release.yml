@@ -40,17 +40,29 @@ jobs:
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF_NAME" = "v$version"; fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - run: |
-          bash -n goverun
+          node --check goverun
           node --test tests/distribution/checks.mjs
           python3 -B deploy/onprem/tests/build_contract.py
           python3 -B deploy/onprem/tests/direct_contract.py
           python3 -B deploy/onprem/tests/replica_contract.py
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: node --test tests/distribution/windows.mjs
   # Build once on main. A version tag promotes the tested archives for the same commit.
   images:
     if: >-
       github.repository == 'RootCX/goverun' && github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/main' && !inputs.verify_only
-    needs: checks
+    needs: [checks, windows]
     strategy:
       fail-fast: false
       matrix:
@@ -148,7 +160,7 @@ jobs:
           if-no-files-found: error
   provenance:
     if: github.repository == 'RootCX/goverun' && github.event_name == 'push' && github.ref_type == 'tag'
-    needs: checks
+    needs: [checks, windows]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -257,24 +269,26 @@ jobs:
           sha256sum -c SHA256SUMS
           version="${GITHUB_REF_NAME#v}"
           cat > notes.md <<'END'
-          Employees can connect a personal assistant over MCP, read their own records and submit requests for independent approval. Administrators choose which operations to publish, set connection lifetimes and revoke access from the CLI.
-
-          For tasks that need a company agent, pin the approved deployment. Goverun checks each delegation and links the final decision to the employee, record version and resulting change.
-
-          [Supported clients](https://github.com/RootCX/goverun/blob/vVERSION/deploy/onprem/README.md#supported-mcp-clients) · [Hosted agents](https://github.com/RootCX/goverun/blob/vVERSION/deploy/onprem/README.md#host-an-agent-on-the-cluster) · [Approvals](https://github.com/RootCX/goverun/blob/vVERSION/cli/README.md#review-a-proposed-record)
-
-          ### Get started
-
-          For local development, install Node.js 22.20+, Bash, OpenSSL and Docker Compose 2.33.1+.
+          Run `npx goverun` to try Goverun locally, connect to your organization, or install it on Kubernetes or OpenShift.
 
           ```sh
-          npm install -g goverun@VERSION
-          goverun up
+          npx goverun@VERSION
           ```
 
-          [Deploy your app](https://github.com/RootCX/goverun/tree/vVERSION#deploy-your-app) · [Connect your ORM](https://github.com/RootCX/goverun/tree/vVERSION#connect-your-orm) · [Kubernetes and OpenShift](https://github.com/RootCX/goverun/blob/vVERSION/deploy/onprem/README.md)
+          ### Try it locally
 
-          When upgrading, update all Core replicas and the operator before enabling hosted agents. Install one Helm release per tenant. Verify the downloads with `sha256sum -c SHA256SUMS`. The image digests in `images.json` cover Linux AMD64 and ARM64.
+          Install Node.js 22.20+ and Docker with Compose 2.33.1+. The CLI now includes a PostgreSQL client. You no longer need Bash, the OpenSSL command or `psql` on your computer.
+
+          - **Explore governance** with [Expenses](https://github.com/RootCX/goverun/tree/vVERSION/examples/expenses). Give a second account read access, try to submit a receipt, change the permissions and check the audit log.
+          - **Deploy an existing app** to a temporary environment. Verify sign-in and database access before you deploy locally.
+
+          Native Windows support is in [preview](https://github.com/RootCX/goverun/blob/vVERSION/cli/README.md#create-your-organization). Use Docker Desktop with Linux containers on Windows 11.
+
+          ### Deploy with your team
+
+          Administrators can [install Goverun with Helm](https://github.com/RootCX/goverun/blob/vVERSION/deploy/onprem/README.md#guided-installation), configure isolated builds and invite a developer. Developers can [deploy from a Git checkout](https://github.com/RootCX/goverun/tree/vVERSION#connect-to-your-organization) with `goverun deploy`. An independent operator approves the image before rollout.
+
+          The images in `images.json` support Linux AMD64 and ARM64. Verify the downloads with `sha256sum -c SHA256SUMS`.
           END
           sed -i "s/VERSION/$version/g" notes.md
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \

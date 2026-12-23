@@ -740,7 +740,7 @@ def run(args):
 
 
 def main():
-    parser=argparse.ArgumentParser(prog="rootcx onprem")
+    parser=argparse.ArgumentParser(prog="goverun operator" if "__file__" in globals() else "rootcx onprem")
     for field in ("kubeconfig","context","namespace"): parser.add_argument("--"+field,required=True)
     sub=parser.add_subparsers(dest="action",required=True)
     sub.add_parser("inventory",help="Report Core registrations and observed Kubernetes workloads as JSON")

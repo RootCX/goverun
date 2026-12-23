@@ -1,13 +1,15 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 // Treat the source as untrusted. Only the local process sees its credentials.
 // No user relations, rows, expressions, SQL fragments or credentials cross the API.
-const catalog = `
+export const beginInspection = `
 BEGIN READ ONLY;
 SET LOCAL search_path = pg_catalog;
-SET LOCAL statement_timeout = '10s';
+SET LOCAL statement_timeout = '10s';`
+export const catalog = `
 SELECT coalesce(jsonb_object_agg(c.relname, jsonb_build_object(
   'unsupported', c.relkind <> 'r' OR c.relispartition OR c.relpersistence <> 'p'
     OR c.relrowsecurity OR c.relhasrules OR EXISTS (
@@ -79,37 +81,27 @@ SELECT coalesce(jsonb_object_agg(c.relname, jsonb_build_object(
     WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped)
 )), '{}'::jsonb)
 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-WHERE n.nspname=:'source' AND c.relkind IN ('r','p','v','m','f');
-COMMIT;`
+WHERE n.nspname=$1 AND c.relkind IN ('r','p','v','m','f');`
 
 function readCatalog(schema, url = process.env.GOVERUN_DEV_DATABASE_URL) {
   if (!/^[a-z][a-z0-9_]{0,62}$/.test(schema)) throw new Error('Invalid source schema.')
-  if (typeof url?.inspect === 'function') return url.inspect(schema, catalog)
+  if (typeof url?.inspect === 'function')
+    return url.inspect(schema, beginInspection+catalog.replace('$1',":'source'")+'\nCOMMIT;')
   if (!url || !/^postgres(ql)?:\/\//.test(url)) throw new Error('Set GOVERUN_DEV_DATABASE_URL to your migrated development or CI database, or use inspect --compose SERVICE --link.')
-  // PGDATABASE on its own does not parse a connection URI. Use the
-  // individual libpq settings so passwords never appear in argv.
-  let pg
-  try {
-    const source = new URL(url)
-    const database = decodeURIComponent(source.pathname.slice(1))
-    if (!source.hostname || !database || source.hash || !source.username || source.pathname.slice(1).includes('/')) throw new Error()
-    pg = { PGHOST:source.hostname.replace(/^\[|\]$/g,''), PGPORT:source.port || '5432',
-      PGUSER:decodeURIComponent(source.username), PGPASSWORD:decodeURIComponent(source.password),
-      PGDATABASE:database, PGCONNECT_TIMEOUT:'5', PGPASSFILE:'/dev/null' }
-    for (const [k,v] of source.searchParams) {
-      if (!['sslmode','sslrootcert','sslcert','sslkey','channel_binding'].includes(k)) throw new Error()
-      pg['PG' + k.toUpperCase()] = v
-    }
-  } catch {
-    throw new Error('Use a PostgreSQL URL with a host, user and database. Pass the schema separately with --schema.')
-  }
-  const result = spawnSync('psql', ['-XqAtw', '-v', 'ON_ERROR_STOP=1', '-v', 'source=' + schema], {
-    input: catalog, encoding: 'utf8', timeout: 20000, maxBuffer: 4194304,
-    env: {PATH:process.env.PATH, HOME:process.env.HOME, ...pg}
+
+  // Isolate driver defaults from PG*, NODE_OPTIONS and the caller's session.
+  // Keep the URL off the command line and bound the whole inspection, including DNS.
+  const worker = fileURLToPath(new URL('./pg-inspect.mjs',import.meta.url))
+  const result = spawnSync(process.execPath,[worker],{
+    input:JSON.stringify({url,schema}),env:{SystemRoot:process.env.SystemRoot},encoding:'utf8',timeout:20000,maxBuffer:4194304
   })
-  if (result.error?.code === 'ENOENT') throw new Error('Install the PostgreSQL client (psql) to inspect a development schema.')
-  if (result.status !== 0) throw new Error('Could not inspect the development database. Check the URL, connection and catalog permissions.')
-  return JSON.parse(result.stdout)
+  if (result.status===2) throw new Error('Invalid PostgreSQL connection settings. Check the URL and supported TLS options.')
+  if (result.status===3) throw new Error('The PostgreSQL client cannot enforce channel_binding=require. Inspection cancelled.')
+  if (result.status===4) throw new Error('PostgreSQL requires a verified TLS connection outside loopback. Check the certificate and hostname.')
+  if (result.status===0) {
+    try { return JSON.parse(result.stdout) } catch { /* Do not echo server output. */ }
+  }
+  throw new Error('Could not inspect the development database. Check the URL, certificate and catalog permissions.')
 }
 
 const file = 'governance.json'

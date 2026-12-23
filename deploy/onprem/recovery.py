@@ -1,4 +1,4 @@
-"""Cold backup and recovery of a RootCX tenant. Requires an explicit operator context."""
+"""Cold backup and recovery of a Goverun tenant. Requires an explicit operator context."""
 import argparse
 from contextlib import contextmanager
 import hashlib
@@ -287,7 +287,7 @@ class Operations:
 
 def main():
     os.umask(0o077)
-    parser=argparse.ArgumentParser(description=__doc__)
+    parser=argparse.ArgumentParser(prog="goverun operator recover",description=__doc__)
     for name in ("kubeconfig","context","namespace"): parser.add_argument("--"+name,required=True)
     s=parser.add_subparsers(dest="action",required=True)
     for name in ("backup","restore"):

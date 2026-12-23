@@ -1,18 +1,19 @@
+import { windows, within } from './platform.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
 import { composeSource } from './compose-source.mjs'
 import { homedir } from 'node:os'
-import { join, resolve, sep } from 'node:path'
+import { join, resolve } from 'node:path'
 
 // Development credentials are machine-local and never part of a build context.
 function location(project, app, create) {
   const root = realpathSync(project)
   const dir = resolve(process.env.GOVERUN_HOME || join(homedir(), '.goverun'), 'sources')
-  if (dir === root || dir.startsWith(root + sep)) throw new Error('Keep GOVERUN_HOME outside the application directory.')
+  if (within(root,dir)) throw new Error('Keep GOVERUN_HOME outside the application directory.')
   if (create) mkdirSync(dir, {recursive:true, mode:0o700})
   if (!existsSync(dir)) return null
   const path = realpathSync(dir)
-  if (path === root || path.startsWith(root + sep)) throw new Error('Keep GOVERUN_HOME outside the application directory.')
+  if (within(root,path)) throw new Error('Keep GOVERUN_HOME outside the application directory.')
   const id = createHash('sha256').update(JSON.stringify([root, app])).digest('hex')
   return join(path, id)
 }
@@ -39,7 +40,7 @@ export function localSource(project, app) {
   const file = location(project, app, false)
   if (!file || !existsSync(file)) return {}
   const stat = lstatSync(file)
-  if (!stat.isFile() || (stat.mode & 0o077) || (process.getuid && stat.uid !== process.getuid()))
+  if (!stat.isFile() || ((!windows && stat.mode & 0o077)) || (process.getuid && stat.uid !== process.getuid()))
     throw new Error('Unsafe development link. Run goverun inspect --link to replace it.')
   const raw = readFileSync(file, 'utf8')
   if (!raw.startsWith('{')) return {source:linkCandidate(raw)} // Existing loopback links

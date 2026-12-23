@@ -56,12 +56,27 @@ All three use the base PostgreSQL profile and the same CLI. The single-cluster O
 
 The default `components: all` runs the enabled services together. For a separate build cluster, install the same chart twice, once with `components: tenant` and once with `components: builder`. Use a dedicated namespace for each release. Keep its role and volume identity policy stable across upgrades.
 
+### Guided installation
+
+Run `npx goverun` and choose **Install Goverun for your team**. Select Kubernetes or OpenShift, a trusted context and a dedicated namespace. For K3s, choose **Kubernetes** and check the same cluster requirements below. **Set up a new organization** installs the bundled chart with passkeys, one Core, one PostgreSQL instance and isolated Git builds. These defaults apply to the guide. Direct Helm installs require [explicit build settings](#enable-source-builds).
+
+Before starting, prepare the following.
+
+- **Cluster.** Use Kubernetes 1.30+ with an enforced NetworkPolicy implementation, persistent storage, HTTPS ingress and a `gvisor` RuntimeClass. On OpenShift, review the [cluster-wide Kata reservation](#build-on-the-same-openshift-cluster) and use the `kata` RuntimeClass. Verify isolation on your workers before approving the installation.
+- **Ingress.** Point the Core hostname and wildcard app domain at your ingress controller. Create the TLS Secrets `core-tls` and `wildcard-apps` in the tenant namespace when prompted.
+- **Registry.** Provide a private project such as `registry.example.com/team`. For an in-cluster registry, use `service.namespace.svc:port/project` so the guide can allow the exact Service and matching pods. Prepare separate `kubernetes.io/dockerconfigjson` Secrets named `build-push` and `build-pull`. Scope both to the project and give only the former write access.
+- **Network.** Review the API, ingress and registry destinations. Build jobs run offline unless you list dedicated read-only mirrors as `host=IPv4`. Point dependencies at those mirrors. If you use private certificate authorities, supply separate public CA bundles for the mirrors and the controller. Configure registry trust on the cluster nodes. For separate registry authentication hosts or custom routing, choose **Use a Helm values file** and [configure the routes](#enable-source-builds).
+
+The guide asks before creating credentials and before installing. It checks the build worker and Core over HTTPS. The first approved deployment verifies registry access. Keep the private keys in the directory shown by the CLI. To save your installation settings for upgrades, run `helm get values goverun --namespace NAMESPACE --kube-context CONTEXT -o yaml > tenant.yaml` using the same kubeconfig.
+
+Create an administrator passkey and choose to prepare an app. The guide provisions its certificate and creates a role scoped to deploying that app. Invite the developer privately, verify their account after activation and grant the role. Opening the app requires [separate access](#grant-access). Follow [Approve the image](#approve-the-image) for every deployment.
+
 ### Prepare the namespace
 
 Run these commands in one Bash session. Replace `onprem` with your Kubernetes context and `tenant-a` with a dedicated namespace. Choose [replication](#replicate-core-and-postgresql) or [OpenID Connect](#connect-your-identity-provider) before bootstrap if you need them.
 
 ```bash
-npm install -g goverun@0.4.0
+npm install -g goverun@0.5.0
 conf="$HOME/.kube/config"
 ctx=onprem
 ns=tenant-a
@@ -317,18 +332,13 @@ goverun roles assign portal-deployers developer@example.com
 
 ### Deploy from your checkout
 
-Install the matching CLI and Git. From the app directory, sign in and link the checkout once using the server and app ID from your platform team.
-
-```sh
-goverun login --server https://core.example.com
-goverun link --server https://core.example.com --app portal
-```
-
-Commit your changes, including the Dockerfile. Run this for each deployment.
+Install the matching CLI and Git. Commit your changes, including the Dockerfile. From the app directory, run the same command each time.
 
 ```sh
 goverun deploy
 ```
+
+On the first run, choose **Your organization**, sign in or accept your invitation and confirm the app ID. Verify the destination before upload. To link explicitly, run `goverun login --server https://core.example.com` and `goverun link --server https://core.example.com --app portal`.
 
 The CLI sends the committed files under this directory to Core, prints the build ID and waits for approval and rollout. You don’t need Docker, CI, registry access or Kubernetes credentials. Check the target with `goverun link`. Use `goverun deploy --local` for a local run or `goverun unlink` before switching targets.
 
@@ -718,7 +728,7 @@ For a successful managed `list_own` read, the `mcp.business` event records `proj
 
 Use the same Goverun release for the CLI, operator and Core. The tenant must have delivery enabled, a certificate for `claims` and a separate operator identity. Start with a new app ID. Run your migrations on a development database, then [inspect the schema and set column access](../../cli/README.md#use-your-own-app).
 
-**Developer.** With `admin:workloads.deploy:claims`, run `goverun deploy` from the [linked checkout](#deploy-from-your-checkout). For schema inspection without Docker, install `psql` and supply `GOVERUN_DEV_DATABASE_URL` for the migrated development database, or reuse its saved connection. Keep credentials outside Git. The CLI submits the inspected schema and access policy with the resulting image digest. Core generates its own database changes.
+**Developer.** With `admin:workloads.deploy:claims`, run `goverun deploy` from the [linked checkout](#deploy-from-your-checkout). For schema inspection without Docker, supply `GOVERUN_DEV_DATABASE_URL` for the migrated development database, or reuse its saved connection. Keep credentials outside Git. The CLI submits the inspected schema and access policy with the resulting image digest. Core generates its own database changes.
 
 **Reviewer.** Sign in separately with `admin:workloads.approve:claims`. Check the old and proposed scopes, columns, references, import digest and image digest. Confirm which records are shared with the business owner. A catalog and a table of confidential orders can have the same SQL types. Goverun cannot infer which one should be private. Reject unclassified data or a policy you cannot justify. Use the deployment ID printed by the developer’s command. Copy the full plan hash from your review. Use `reject` instead of `approve` to decline.
 

@@ -1,4 +1,4 @@
-import { auditList } from './display.mjs'
+import { auditList, launcher } from './display.mjs'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
@@ -113,7 +113,7 @@ function adoption(file, tables) {
   return summary
 }
 
-function printLink(result, app, loopback) {
+export function printLink(result, app, loopback) {
   const link = typeof result?.url === 'string' && URL.canParse(result.url) && new URL(result.url)
   const label = app.replaceAll('_','-')
   const local = link && loopback && link.protocol === 'http:' && link.hostname === label + '.localhost' && Number(link.port) > 0
@@ -205,8 +205,14 @@ export async function remote(command, app, options, args) {
         const hints = {401:'. Sign in with goverun login --server ' + server.origin,403:'. Check access to ' + permission}
         throw new Error('Core request returned HTTP ' + response.status + (hints[response.status] ?? ''))
       }
-      if (command === 'deploy' && options.source && body && path.startsWith('/builds/') && response.status === 404)
-        throw new Error('Source builds are unavailable. Ask your platform team to enable builds on this server.')
+      if (command==='deploy' && options.source && body && path.startsWith('/builds/')) {
+        if (response.status===403)
+          throw new Error('Deployment denied (HTTP 403). Ask your administrator to check deployment access for '+app+' on '+server.origin+'.')
+        if (response.status===404)
+          throw new Error('Source builds are unavailable. Ask your platform team to enable builds on this server.')
+        if ([502,504].includes(response.status))
+          throw new Error('Upload unconfirmed (HTTP '+response.status+'). Share the request ID above with your platform team to check the ingress and deployment access before retrying.')
+      }
       if (command === 'deploy' && response.status === 401)
         throw new Error('Sign in again with goverun login --server ' + server.origin)
       const details = await response.json().catch(() => ({}))
@@ -303,6 +309,8 @@ export async function remote(command, app, options, args) {
   } else throw new Error('Use deploy --image or status <deployment-id>.')
   const deadline = Date.now() + 1200000
   console.log(result.id, result.state)
+  if (command==='deploy' && options.source && uuid.test(result.id))
+    console.error('Track this deployment with '+launcher+' status '+result.id+' --server '+server.origin+' --app '+app)
   if (options.wait && result.state === 'pending')
     console.error(options.contract ? 'Waiting for independent review and rollout.' : 'Waiting for the operator to apply the approved image.')
   while (options.wait && ['pending','applying'].includes(result.state)) {
@@ -312,6 +320,8 @@ export async function remote(command, app, options, args) {
     result = await send('/' + result.id)
     if (result.state !== previous) console.log(result.id, result.state)
   }
+  if (command === 'deploy' && result.state === 'failed')
+    console.error('Deployment failed. Share the deployment ID above with your platform team to check approval and rollout.')
   if (command === 'deploy' && result.state === 'denied')
     console.error('Ask your platform team to check the approved image digest and your deployment permission.')
   if (['denied','failed','expired'].includes(result.state)) process.exitCode = 1
