@@ -15,7 +15,7 @@ Enforce access policies across applications, data, and tools. Manage identities,
 To run Goverun locally, you’ll need Node.js 22.20+, Bash, OpenSSL, and Docker with Compose 2.33.1+. Ports `9100` and `9101` must be free.
 
 ```sh
-npm install -g goverun@0.3.2
+npm install -g goverun@0.4.0
 goverun up
 ```
 
@@ -56,7 +56,7 @@ Anonymous        Denied by Goverun · Request
 
 You can deploy an HTTP app in any language. For a [company deployment](#kubernetes-and-openshift), use a linked checkout. To try it locally, [start Goverun](#getting-started) before connecting your project.
 
-Install the [Goverun skill](./skills/goverun/SKILL.md) bundled with the CLI. Choose Claude Code, Cursor, Codex, OpenCode, or [another supported agent](https://github.com/vercel-labs/skills/blob/main/docs/agents.md) when prompted.
+Install the [Goverun skill](./skills/goverun/SKILL.md) bundled with the CLI. When prompted, choose your [coding agent](https://github.com/vercel-labs/skills/blob/main/docs/agents.md).
 
 ```sh
 npx skills add "$(npm root -g)/goverun" -g
@@ -95,9 +95,11 @@ The [governance model](./GOVERNANCE-MODEL.md) explains how to protect individual
 
 ### Connect an assistant
 
-Employees [connect their assistant](./deploy/onprem/README.md#connect-an-assistant) over MCP and sign in to Goverun. Core checks each tool call against the employee’s permissions and the access they granted to that assistant. You can [require independent approval](./cli/README.md#review-a-proposed-record) before a request creates a record.
+Employees can use [supported MCP clients](./deploy/onprem/README.md#supported-mcp-clients) to work with their own records. Each employee signs in to Goverun and grants access to the operations you publish. Core checks their permissions on every call.
 
-For tasks that need a company agent, [authorize a compatible service](./deploy/onprem/README.md#run-a-delegated-task) or [host it on your cluster](./deploy/onprem/README.md#host-an-agent-on-the-cluster). Core keeps the employee’s identity, checks every delegation and executes the approved tools.
+You can [require a second person to approve a request](./cli/README.md#review-a-proposed-record) before Core writes the record. If the record changes or the employee loses access, the approval no longer applies.
+
+For a policy check, you can also [host a company agent](./deploy/onprem/README.md#host-an-agent-on-the-cluster). Core calls the approved deployment, checks each delegation and runs the tools on the employee’s behalf.
 
 ### Connect your ORM
 

@@ -61,7 +61,7 @@ The default `components: all` runs the enabled services together. For a separate
 Run these commands in one Bash session. Replace `onprem` with your Kubernetes context and `tenant-a` with a dedicated namespace. Choose [replication](#replicate-core-and-postgresql) or [OpenID Connect](#connect-your-identity-provider) before bootstrap if you need them.
 
 ```bash
-npm install -g goverun@0.3.2
+npm install -g goverun@0.4.0
 conf="$HOME/.kube/config"
 ctx=onprem
 ns=tenant-a
@@ -409,15 +409,18 @@ Use the managed MCP endpoint when employees need to work with their own records 
 
 The first two paths work with an empty agent list. An MCP client can run on an employee’s device or in a provider’s cloud. Approve every provider that will receive results. A single shared service token cannot represent multiple employees.
 
-#### Tested clients
+### Supported MCP clients
 
-These results cover the command-line clients below with a registered OAuth client, a separate grant per employee and an operation that requires independent approval. The tests used real clients and a controlled model provider. A web or desktop product with the same name needs its own test.
+Each client below can read an employee’s own record, renew access and submit a request for independent approval. Register each client separately and enable only the scopes it needs.
 
-| Client | Read and refresh | Submit for approval |
-| --- | --- | --- |
-| Codex CLI 0.179.0, Pi 1.10.0, Hermes Agent 1.0.8, OpenClaw 2026.12.17 | Yes | Request both scopes when connecting. |
-| Claude Code 2.1.354 | Yes | Sign in again to consent to writes. |
-| OpenCode 1.19.6 | Yes | Read only in these tests. |
+| Client | To submit a request |
+| --- | --- |
+| ChatGPT Pro (web) | Grant read and write access when connecting. |
+| Claude Pro (web) | After granting write access, select the record again. |
+| Claude Code 2.1.354 | Sign in again to consent to writes. |
+| Codex CLI 0.179.0, Pi 1.10.0, Hermes Agent 1.0.8, OpenClaw 2026.12.17 | Request both scopes when connecting. |
+
+Support covers the listed web plans and CLI versions. We tested the CLI clients on Linux ARM64 with a controlled model provider. Enterprise workspaces and desktop apps are outside this scope.
 
 To end access, [revoke the connection in Goverun](../../cli/README.md#manage-connections-across-a-tenant). Signing out of a client can leave its server authorization active.
 
@@ -431,6 +434,8 @@ Use a private directory outside the repository. Create three JSON files and use 
 [{
   "client_id": "expenses_client",
   "name": "Expenses assistant",
+  "grant_ttl_hours": 720,
+  "idle_timeout_hours": 24,
   "redirect_uris": ["https://assistant.example.com/oauth/callback"],
   "scopes": ["mcp:read"],
   "policy": "pilot"
@@ -475,7 +480,29 @@ Managed mode replaces the workspace tools on `/mcp`. Leave `mcpSecret` unset to 
 
 A public client ID identifies a configuration. It does not attest a particular device, process or person at the keyboard. Do not share a personal connection across users.
 
-Your reverse proxy must preserve the public origin and the authorization header. Restrict externally reachable routes to `/mcp`, `/.well-known/oauth-protected-resource`, `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server`, and the required `/oauth/` routes. Make the browser sign-in and OIDC callback reachable from the employee’s browser. Keep administrative APIs private. Apply TLS and request limits at the ingress and exclude authorization headers, cookies, request bodies and query strings from logs. A cloud assistant needs an approved network path to the endpoint.
+The chart's `coreIngress` routes every path under `/` to Core. For a cloud assistant, keep that ingress private and publish only these paths through an HTTPS reverse proxy on your infrastructure.
+
+| Purpose | Public paths |
+| --- | --- |
+| Tool calls | `/mcp` |
+| Discovery | `/.well-known/oauth-protected-resource`, `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server` |
+| Sign-in and consent | `/oauth/authorize`, `/oauth/login`, `/oauth/consent` |
+| Token exchange and revocation | `/oauth/token`, `/oauth/revoke` |
+
+Match paths exactly. Keep administrative APIs private. If you use OIDC, the employee’s browser also needs access to the sign-in flow and callback. Preserve the public origin and authorization header, verify TLS to the upstream and apply request limits. Exclude authorization headers, cookies, request bodies and query strings from logs.
+
+### Set connection lifetimes
+
+Set both limits per client in `clients.json`. Core shows them to the employee before consent.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `grant_ttl_hours` | 720 (30 days) | Maximum time from consent. Choose 1 to 720 whole hours. |
+| `idle_timeout_hours` | 24 or the shorter grant lifetime | Maximum time between token renewals. Choose 1 to `grant_ttl_hours` whole hours. |
+
+A native sign-in lasts 15 minutes. An assistant can keep working after that session expires. With managed OIDC the Core session also limits the connection. Access tokens last at most five minutes. Each successful renewal rotates the refresh token and moves the idle deadline up to the original limit. Background renewals count as activity. Once either limit expires, the employee must reconnect.
+
+Core checks current permissions on every governed action. [Revoke a connection](../../cli/README.md#manage-connections-across-a-tenant) to stop access immediately. Signing out of all native sessions also ends the employee’s connections. Updating the client policy invalidates existing grants across the tenant. Upgrading Core alone never extends an existing grant.
 
 ### Control writes and approvals
 
@@ -545,6 +572,8 @@ An operator can register a workload that accepts Responses function calls. Core 
 
 Replace the example endpoints and models. For bearer-authenticated endpoints supply a separate workload-only `token` in each entry of the private Secret. Restrict network access to the approved destinations. Disable independent tools, downloads, credentials, persistent history and cross-user memory on the workload. Qualify its storage and model provider before sending any data. Core does not police a provider's internal actions or guarantee that its verdict is correct.
 
+The workload connects to the model provider. Give it a dedicated workload identity or use an authenticated model gateway on your infrastructure. Verify that both the assistant and the workload can complete a request with the developer’s machine offline.
+
 Each workload has a separate principal with no roles by default. Allow invocation through the chain and grant each participant only the underlying rights it can delegate.
 
 ```sh
@@ -597,7 +626,16 @@ Use the [normal app deployment](#deploy-an-app). The agent must accept `POST /v1
 
 Run a stateless service with its own tools disabled. Core supplies the allowed functions on each turn. The service must return one function call or one permitted outcome, then accept the function result on the next turn. Verify this behavior before connecting real data. Support for MCP or a `/v1/responses` route alone is insufficient.
 
-We verified delegated submissions on Kubernetes and OpenShift with OpenClaw 2026.12.17 and a custom service built with Vercel AI SDK 7.1.18. Hermes Agent 1.0.8 worked as a personal client. Its hosted API did not offer the supplied functions to the model in our tests. Use the personal connection for this version.
+| Supported runtime | Configuration for delegated submissions |
+| --- | --- |
+| OpenClaw 2026.12.17 | Use the Responses endpoint with one allowed function per role. |
+| Custom service using Vercel AI SDK 7.1.18 | Run one model turn per request and return function calls to Core. |
+
+We tested both configurations on K3s 1.34.13 with gVisor and OpenShift 4.22.26 with Kata. Each role ran on 2 replicas. The operator supplied the Amazon Bedrock gateway separately. The web clients used the AI SDK service. We tested OpenClaw with independent MCP clients.
+
+Size timeouts for the full queue and model latency. With 200 simultaneous requests and 8 active chains per Core replica across 2 replicas, OpenClaw took 171 s at p95 on K3s and 120 s on OpenShift to return a pending proposal. This excludes human review time.
+
+The tested OpenShift configuration ran without a seccomp filter inside the Kata guest. If your policy requires an in-guest filter, exclude this configuration.
 
 The tenant network policy denies outbound connections by default. If inference runs elsewhere, the cluster operator must allow only the approved model destination and port for the agent pods. Size the workload for the selected runtime. Use multiple replicas only if any replica can resume the next turn from the supplied input.
 
@@ -632,19 +670,23 @@ Each entry needs its own `app:APP:mcp:NAME.inspect` permission and `app:APP:invo
 
 Each Core accepts 128 concurrent `invoke_agent` requests by default. Up to 32 can run at once. The rest wait for up to eight seconds within a 60-second total budget. Set `mcpLimits` in your tenant values to match the capacity of your agents and model provider.
 
-For example, these settings admit a burst of 200 calls on one Core. Up to 16 run at a time. Each caller keeps its HTTP connection open while it waits. Admission does not guarantee completion. With 16 slots, the last group of a 200-call burst waits for 12 groups to finish. At 10 seconds per group that's about 120 seconds of waiting. At 20 seconds the queue deadline would expire.
+These limits apply per Core replica. Two replicas with `concurrency: 8` can run up to 16 chains when requests reach both replicas. Account for the busiest replica when sizing the queue. Scaling Core can increase load on the same agent pods.
+
+For the [OpenClaw configuration](#host-an-agent-on-the-cluster), we used these limits on each of 2 Core replicas. All 200 concurrent requests returned a proposal on both clusters. Each client kept its connection open until Core responded. Measure queue time with your own model and workload before choosing limits.
 
 ```yaml
 mcpLimits:
   maxInFlight: 256
-  concurrency: 16
-  queueTimeoutSeconds: 180
-  timeoutSeconds: 240
+  concurrency: 8
+  queueTimeoutSeconds: 220
+  timeoutSeconds: 270
 ```
 
-Set client and ingress timeouts above the total budget. For OpenShift ingress classes named `openshift-*`, including dedicated controllers, Helm sets the Route timeout to the total budget plus ten seconds. After a rollout, verify `/ready` through the public host before sending traffic. A full replica or an expired wait returns `Agent capacity reached`. A waiting request stays in the receiving Core's memory and holds no database connection. A restart can interrupt it. Never replay an ambiguous outcome automatically.
+Set client and ingress timeouts above the total budget. For OpenShift ingress classes named `openshift-*`, including dedicated controllers, Helm sets the Route timeout to the total budget plus ten seconds. After a rollout, verify `/ready` over the private network and check OAuth discovery from the assistant's network. A full replica or an expired wait returns `Agent capacity reached`. A waiting request stays in the receiving Core's memory and holds no database connection. A restart can interrupt it. Never replay an ambiguous outcome automatically.
 
 Core checks the caller's grant and permissions again before starting the chain. The chain has at most 60 seconds to run, including calls to child agents. Increasing the wait budget does not extend grants or execution time.
+
+Once Core returns a pending proposal, PostgreSQL holds the request for review. In failover tests, an independent reviewer could approve the same proposal after a Core replacement or a database promotion. Repeating the approval created no second record.
 
 Use 1–1,024 requests per replica, 1–128 running calls up to `maxInFlight`, and a total budget of 1–300 seconds. Set the wait below the total budget. Zero disables waiting. Test with your own clients and tools before choosing a timeout.
 

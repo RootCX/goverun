@@ -38,7 +38,8 @@ try {
   copyFiles('skills/goverun', join(dist,'skills/goverun'), ['SKILL.md', 'scripts/ready.mjs', 'agents/openai.yaml', 'references/postgresql.md', 'references/operations.md', 'references/assistants.md'])
   copy('NOTICE',join(dist,'NOTICE'))
   copy('LICENSE.md',join(dist,'LICENSE.md'))
-  copy('cli/README.md',join(dist,'README.md'))
+  const docs = `https://github.com/RootCX/goverun/blob/v${pkg.version}/`
+  save('README.md', read('cli/README.md').replaceAll('](../', `](${docs}`))
   copy('goverun',join(dist,'runtime/goverun'))
   for (const file of ['operator.ts','web.ts'])
     save('runtime/docker/'+file, read('docker/'+file).replaceAll('./goverun ', 'goverun '))

@@ -91,7 +91,7 @@ For a forgotten password, run `goverun recover` with your recovery code and auth
 
 ## Use your own app
 
-Install the [Goverun skill](https://github.com/RootCX/goverun/tree/main/skills/goverun) bundled with the CLI. Choose Claude Code, Cursor, Codex, OpenCode, or [another supported agent](https://github.com/vercel-labs/skills/blob/main/docs/agents.md) when prompted.
+Install the [Goverun skill](https://github.com/RootCX/goverun/tree/main/skills/goverun) bundled with the CLI. When prompted, choose your [coding agent](https://github.com/vercel-labs/skills/blob/main/docs/agents.md).
 
 ```sh
 npx skills add "$(npm root -g)/goverun" -g
@@ -228,7 +228,7 @@ See the [examples](https://github.com/RootCX/goverun#examples) and the [Kubernet
 
 ## Personal MCP connections
 
-On a [managed server](../deploy/onprem/README.md#connect-an-assistant), use your normal Goverun session to review and revoke authorizations. A client logout can leave its server-side grant active.
+On a [managed server](../deploy/onprem/README.md#connect-an-assistant), use your normal Goverun session to review and revoke authorizations. A client logout can leave its server-side grant active. The expiry shown by `goverun connections` is the current deadline. A successful renewal can move it up to the [limit set for that client](../deploy/onprem/README.md#set-connection-lifetimes).
 
 ```sh
 goverun connections
@@ -266,6 +266,8 @@ goverun connections revoke --admin --client "$CLIENT_ID" --confirm "$PLAN"
 ```
 
 Revocation invalidates the selected authorizations, including refresh tokens and unused codes. Users can connect again if their role and the server policy still permit it. The receipt includes a trace ID for the decision and the audit event for each revoked connection.
+
+An assistant can keep an earlier read-only connection after the employee grants write access. To disconnect that employee from every assistant, preview `goverun connections revoke --admin --user "$USER_UUID"`, check the count and repeat with `--confirm "$PLAN"`.
 
 ### Review a proposed record
 

@@ -1,6 +1,6 @@
 apiVersion: v2
 name: goverun
-version: 0.3.2
+version: 0.4.0
 description: Goverun tenant
 annotations:
   org.opencontainers.image.source: https://github.com/RootCX/goverun
@@ -8,5 +8,5 @@ annotations:
 dependencies:
   - name: goverun-database
     alias: database
-    version: 0.3.2
+    version: 0.4.0
     condition: database.enabled
