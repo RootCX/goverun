@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Expenses</title>
+  <style>
+    * { box-sizing: border-box }
+    body { margin: 0; background: #f7f8fa; color: #172033; font: 15px/1.5 system-ui, sans-serif }
+    header, section, form, .row { display: flex; align-items: center; gap: 16px }
+    header { background: white; border-bottom: 1px solid #e1e4eb; padding: 16px 5%; font-size: 14px; flex-wrap: wrap }
+    header strong { font-size: 17px; margin-right: auto; letter-spacing: -.5px }
+    header span { overflow-wrap: anywhere }
+    main { max-width: 760px; margin: 9vh auto; padding: 0 20px }
+    section, .row { justify-content: space-between }
+    section { margin-bottom: 24px; align-items: end }
+    h1 { margin: 0; font-size: clamp(24px, 5vw, 34px); letter-spacing: -1px }
+    p { margin: 0; color: #596579 }
+    .total { text-align: right; font-size: 14px }
+    .total strong { display: block; color: #172033; font-size: 22px }
+    article { background: white; border: 1px solid #dee3ec; border-radius: 14px; overflow: hidden }
+    form { align-items: end; padding: 24px }
+    label { flex: 1; min-width: 0; font-weight: 500; font-size: 13px }
+    label:first-child { flex: 2 }
+    input, button { font: inherit; font-size: 15px; border-radius: 7px; padding: 0 12px; height: 42px }
+    input { display: block; width: 100%; margin-top: 6px; border: 1px solid #cbd2df; font-weight: 400 }
+    button { background: #1452df; font-weight: 550; color: white; border: 0; cursor: pointer }
+    button:hover { filter: brightness(.9) }
+    header button { font-size: 14px; height: 34px; background: #eef2f8; color: #243248 }
+    .row { border-top: 1px solid #edf0f4; padding: 17px 24px; overflow-wrap: anywhere }
+    .row strong, .total { font-variant-numeric: tabular-nums; white-space: nowrap }
+    [role=alert]:not(:empty) { padding: 0 24px 20px; color: #a32b18 }
+    @media (max-width: 600px) {
+      main { margin-top: 40px }
+      form { align-items: stretch; flex-direction: column }
+      header strong { width: 100% }
+      header span { flex: 1 }
+    }
+  </style>
+</head>
+<body>
+  <header><strong>Expenses</strong><span>{{ email }}</span><button id="logout">Sign out</button></header>
+  <main>
+    <section>
+      <h1>Expense report</h1>
+      <p class="total">Total<strong>€{{ "%.2f" | format(rows | sum(attribute="amount")) }}</strong></p>
+    </section>
+    <article>
+      <form method="post">
+        <label>Description<input name="description" placeholder="Train ticket" required maxlength="100"></label>
+        <label>Amount (€)<input name="amount" type="number" placeholder="42.00" min="0.01" max="99999999.99" step="0.01" required></label>
+        <button>Add expense</button>
+      </form>
+      <p role="alert"></p>
+      {% for row in rows %}
+        <div class="row"><span>{{ row.description }}</span><strong>€{{ "%.2f" | format(row.amount) }}</strong></div>
+      {% else %}
+        <p class="row">No expenses yet. Add your first receipt above.</p>
+      {% endfor %}
+    </article>
+  </main>
+  <script>
+    const alertBox = document.querySelector('[role=alert]')
+    const form = document.querySelector('form')
+    form.onsubmit = async event => {
+      event.preventDefault()
+      const button = form.querySelector('button')
+      button.disabled = true
+      try {
+        const response = await fetch('/', {method:'POST', body:new URLSearchParams(new FormData(form))})
+        if (response.status === 201) return location.reload()
+        alertBox.textContent = response.status === 403 ? 'Permission denied. You cannot add expenses.' : 'Check the description and amount and try again.'
+      } catch {
+        alertBox.textContent = 'Could not confirm the save. Refresh before trying again.'
+      } finally { button.disabled = false }
+    }
+    document.querySelector('#logout').onclick = async () => {
+      const result = await fetch('/.goverun/logout', {method:'POST'})
+      if (result.ok) location.replace('/')
+      else alertBox.textContent = 'Could not sign out. Try again.'
+    }
+  </script>
+</body>
+</html>

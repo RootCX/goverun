@@ -1,11 +1,11 @@
 import { lstatSync, readFileSync, realpathSync } from 'node:fs'
-import { sep } from 'node:path'
+import { within } from './platform.mjs'
 
 // A private development link can carry a small synthetic starter dataset.
 // Never discover files in a checkout or fetch example rows from the source.
 export function loadSamples(project, filename, contract) {
   const stat = lstatSync(filename)
-  if (!stat.isFile() || stat.size > 65536 || realpathSync(filename).startsWith(realpathSync(project) + sep))
+  if (!stat.isFile() || stat.size > 65536 || within(realpathSync(project),realpathSync(filename)))
     throw new Error('Provide a regular synthetic JSON file outside the project, up to 64 KiB.')
   let samples
   try { samples = JSON.parse(readFileSync(filename, 'utf8')) }

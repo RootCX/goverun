@@ -1,6 +1,6 @@
 {
   "name": "goverun",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Deploy internal apps and AI agents on your own infrastructure.",
   "license": "Apache-2.0",
   "author": "RootCX SRL",
@@ -8,5 +8,7 @@
   "type": "module",
   "bin": { "goverun": "bin.mjs" },
   "engines": { "node": ">=22" },
+  "dependencies": { "pg": "8.23.1" },
+  "bundleDependencies": ["pg"],
   "files": ["*.mjs", "vendor/uqr.mjs", "skills", "runtime", "templates", "operator", "NOTICE"]
 }

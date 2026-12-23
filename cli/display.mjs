@@ -1,8 +1,9 @@
 import { styleText } from 'node:util'
 
+export const launcher = process.env.npm_command === 'exec' ? 'npx goverun' : 'goverun'
 // Escape terminal control characters even when a value comes from Core.
 export const safe = value => String(value ?? '—').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,'')
-const paint = (style,value,stream=process.stdout) => stream.isTTY && !('NO_COLOR' in process.env) && process.env.TERM !== 'dumb'
+export const paint = (style,value,stream=process.stdout) => stream.isTTY && !('NO_COLOR' in process.env) && process.env.TERM !== 'dumb'
   ? styleText(style,safe(value),{stream}) : safe(value)
 const dim = s => paint('dim',s)
 const bold = s => paint('bold',s)
@@ -42,7 +43,8 @@ function table(headers, rows, compact) {
 }
 
 const title = value => safe(value.charAt(0).toUpperCase()+value.slice(1))
-function hint(...commands) {
+function hint(...examples) {
+  const commands = examples.map(command => command.replace(/^goverun /,launcher+' '))
   const full = commands.join('   ·   ')
   const lines = full.length+6 <= columns() ? [full] : commands
   console.log()

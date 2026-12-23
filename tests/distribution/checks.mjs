@@ -11,6 +11,42 @@ import { createHash } from 'node:crypto'
 import { remote } from '../../cli/remote.mjs'
 import { appId, directoryId } from '../../cli/local.mjs'
 
+import { apiDestinations, buildProfile, certificates, mirrors, targetPort } from '../../cli/build-setup.mjs'
+
+test('guided Git builds use isolated runtimes and require independent approval', () => {
+  for (const openshift of [false,true]) {
+    const {isolation,builds}=buildProfile(openshift,'registry.company.test:5000/finance')
+    assert.deepEqual(isolation,{profile:'hardened',runtimeClassName:openshift?'kata':'gvisor'})
+    assert.equal(builds.enabled,true)
+    assert.equal(builds.requireSourceApproval,true)
+    assert.equal(builds.allowExternalImages,false)
+    assert.notEqual(builds.pushSecret,builds.pullSecret)
+    assert.equal(!!builds.openShiftSandbox,openshift)
+    assert.equal(!!builds.kataFileCapabilities,openshift)
+  }
+  for (const invalid of ['registry.test','https://registry.test/t','user:pass@registry.test/t','registry.test:65536/t','10.96.0.2/t'])
+    assert.throws(()=>buildProfile(false,invalid),/private registry/)
+  assert.throws(()=>certificates('-----BEGIN PRIVATE KEY-----'),/public CA/)
+})
+
+test('builder routes resolve named ports and keep controller addresses out of the build network', () => {
+  const service={metadata:{namespace:'default',name:'kubernetes'},spec:{clusterIP:'10.96.0.1',
+    ports:[{name:'https',protocol:'TCP',port:443,targetPort:'secure'}]}}
+  const item=port=>({ports:[{port,name:'https',protocol:'TCP'}],endpoints:[{addresses:['192.0.2.1']}]})
+  const slices={items:[item(6443)]}
+  const targets=apiDestinations(service,slices)
+  assert.deepEqual(targets,[{ip:'10.96.0.1',port:443},{ip:'192.0.2.1',port:6443}])
+  assert.equal(targetPort(service,443,()=>slices),6443)
+  assert.throws(()=>targetPort(service,443,()=>({items:[item(8443),item(6443)]})),/one HTTPS/)
+  assert.throws(()=>apiDestinations(service,{items:[]}),/API addresses/)
+  const blocked=new Set(['registry.test',...targets.map(t=>t.ip)])
+  assert.deepEqual(mirrors('',blocked),[])
+  assert.deepEqual(mirrors('mirror.test=192.0.2.5',blocked),[{host:'mirror.test',ip:'192.0.2.5'}])
+  for (const invalid of ['registry.test=192.0.2.5','mirror.test=10.96.0.1','mirror.test=192.0.2.1',
+      'mirror.test=0.0.0.0/0','mirror.test=127.0.0.1','mirror.test=169.254.169.254','mirror.test=192.0.2.3,mirror.test=192.0.2.4'])
+    assert.throws(()=>mirrors(invalid,blocked))
+})
+
 test('only inferred directory IDs are normalized', () => {
   assert.equal(directoryId('/tmp/Job-Tracker'),'job_tracker')
   assert.equal(directoryId('/tmp/valid_id'),'valid_id')
@@ -26,6 +62,36 @@ test('only inferred directory IDs are normalized', () => {
 
 const cli = fileURLToPath(new URL('../../cli/bin.mjs', import.meta.url))
 const image = 'sha256:' + 'a'.repeat(64)
+
+test('the guide stays local and skips prompts in scripts', t => {
+  const cwd = mkdtempSync(join(tmpdir(),'goverun-guide-'))
+  t.after(() => rmSync(cwd,{recursive:true,force:true}))
+  const run = (args,extra={}) => spawnSync(process.execPath,[cli,...args],{
+    cwd,env:{GOVERUN_HOME:join(cwd,'home'),npm_command:'exec',...extra},encoding:'utf8',timeout:5000
+  })
+  const help=run([])
+  assert.equal(help.status,0)
+  assert.match(help.stdout,/goverun up/)
+  assert.doesNotMatch(help.stdout,/What would you like/)
+  const guide=run(['guide'])
+  assert.equal(guide.status,0)
+  assert.match(guide.stdout,/npx goverun example expenses/)
+  assert.doesNotMatch(guide.stdout,/What would you like/)
+  for (const args of [['guide'],['example','expenses']]) {
+    for (const env of [{GOVERUN_SERVER:'https://example.org'},{GOVERUN_TOKEN:'unavailable'}])
+      assert.match(run(args,env).stderr,/local administrator/)
+    assert.match(run([...args,'--server','https://example.org']).stderr,/local administrator/)
+  }
+  for (const args of [['guide','expenses'],['example'],['example','../expenses'],['example','expenses','--app','other']])
+    assert.equal(run(args).status,1)
+  assert.deepEqual(readdirSync(cwd),[])
+  mkdirSync(join(cwd,'expenses'))
+  writeFileSync(join(cwd,'expenses','app.py'),'original')
+  assert.match(run(['example','expenses']).stderr,/already exists/)
+  assert.match(run(['init','expenses']).stderr,/Next.js task list/)
+  assert.equal(readFileSync(join(cwd,'expenses','app.py'),'utf8'),'original')
+  assert.deepEqual(readdirSync(join(cwd,'expenses')),['app.py'])
+})
 
 test('CLI validates names and remote targets before invoking Docker', () => {
   assert.match(execFileSync(process.execPath,[cli,'--help'],{ encoding:'utf8' }), /goverun init[\s\S]*deploy/)
@@ -161,7 +227,6 @@ function fixture(t) {
   for (const name of readdirSync(join(source,'cli'))) {
     if (name.endsWith('.mjs') || name==='package.json') copyFileSync(join(source,'cli',name),join(root,'cli',name))
   }
-  copyFileSync(join(source,'goverun'),join(root,'goverun'))
   const file = join(dir,'governance.json')
   const env = {
     GOVERUN_TEST_FIXTURES:'1', COMPOSE_PROJECT_NAME:'gvrtest',
@@ -170,15 +235,37 @@ function fixture(t) {
     GOVERUN_DEV_DATABASE_URL: 'postgresql://dev:secret%3Dtest@127.0.0.1:5533/app?sslmode=require',
     GOVERUN_TOKEN: 'never-forward'
   }
-  writeFileSync(join(dir,'psql'), `#!/usr/bin/env node
-const fs = require('node:fs')
-const sql = fs.readFileSync(0,'utf8')
-if (process.argv.join().includes('secret') || !process.argv.includes('source=dev')
-    || process.env.PGPASSWORD !== 'secret=test' || process.env.PGSSLMODE !== 'require'
-    || process.env.GOVERUN_TOKEN || process.env.GOVERUN_DEV_DATABASE_URL
-    || !sql.includes('BEGIN READ ONLY;') || !sql.includes('pg_catalog')) process.exit(1)
-process.stdout.write(fs.readFileSync('catalog.json'))
-`, {mode:0o700})
+  // Unit fixtures replace the driver at its module boundary. tests/orm runs the
+  // packed client against PostgreSQL without a host database client.
+  const driver = join(root,'cli/node_modules/pg')
+  mkdirSync(driver,{recursive:true})
+  writeFileSync(join(driver,'index.js'),`const assert = require('node:assert/strict')
+module.exports.Client = class {
+  constructor(config) {
+    this.config = config
+    assert.equal(config.user,'dev')
+    assert.equal(config.database,'app')
+    assert.equal(config.host,'127.0.0.1')
+    assert.equal(config.port,5533)
+    assert.equal(config.ssl.rejectUnauthorized,true)
+    assert.equal(config.enableChannelBinding,true)
+    assert.ok(!process.argv.join().includes('secret'))
+    assert.ok(!process.env.PGPASSWORD && !process.env.PGOPTIONS && !process.env.GOVERUN_TOKEN && !process.env.GOVERUN_DEV_DATABASE_URL)
+  }
+  on() {}
+  async connect() { assert.equal(await this.config.password(),'secret=test') }
+  async query(sql) {
+    if (!this.began) {
+      assert.match(sql,/BEGIN READ ONLY;.*SET LOCAL search_path = pg_catalog;.*statement_timeout/s)
+      this.began=true
+    } else if (sql!=='COMMIT') {
+      assert.deepEqual(sql.values,['dev'])
+      assert.ok(sql.text.includes('n.nspname=$1') && !sql.text.includes('secret'))
+      return {rows:[[JSON.parse(require('node:fs').readFileSync('catalog.json','utf8'))]]}
+    }
+  }
+  async end() {}
+}`)
   const run = (...args) => spawnSync(process.execPath,[fixtureCLI, ...args],{cwd:dir,env,encoding:'utf8'})
   const catalog = tables => writeFileSync(join(dir,'catalog.json'), JSON.stringify(tables))
   const policy = obj => writeFileSync(file, JSON.stringify(obj))
@@ -205,6 +292,31 @@ test('inspection reads catalog facts locally and never overwrites an existing po
   assert.deepEqual(f.read(),expected)
   writeFileSync(join(f.dir,'manifest.json'),'{}')
   assert.match(f.run('deploy').stderr,/either manifest.json or governance.json/)
+})
+
+test('direct inspections reject ambiguous or unenforceable settings without exposing credentials', t => {
+  const f = fixture(t)
+  const inspect = source => spawnSync(process.execPath,[f.fixtureCLI,'inspect','--app','claims','--schema','dev'],{
+    cwd:f.dir,encoding:'utf8',env:{HOME:f.dir,PATH:f.dir,PGOPTIONS:'untrusted',PGPASSWORD:'untrusted',
+      GOVERUN_DEV_DATABASE_URL:'postgresql://dev:secret%3Dtest@'+source}
+  })
+  for (const [source,reason] of [
+    ['db.example.org/app?sslmode=disable',/verified TLS/],
+    ['127.0.0.1/app?channel_binding=require',/channel_binding=require/],
+    ['127.0.0.1/app?sslmode=require&sslmode=disable',/Invalid PostgreSQL/],
+    ['127.0.0.1/app?sslmode=no-verify',/Invalid PostgreSQL/],
+    ['127.0.0.1/app?options=untrusted',/Invalid PostgreSQL/],
+    ['127.0.0.1/app?sslcert=missing',/Invalid PostgreSQL/]
+  ]) {
+    const r = inspect(source)
+    assert.equal(r.status,1)
+    assert.match(r.stderr,reason)
+    assert.doesNotMatch(r.stdout+r.stderr,/secret|postgresql:|untrusted/)
+  }
+  assert.ok(!existsSync(join(f.dir,'governance.json')))
+  f.catalog({expenses:{columns}})
+  const valid = inspect('127.0.0.1:5533/app?sslmode=verify-full')
+  assert.equal(valid.status,0,valid.stderr)
 })
 
 test('incompatible metadata and ambiguous writes fail before starting local services', t => {
@@ -373,6 +485,7 @@ test('local identity links and fixtures stay inside the local operator', t => {
   const f = fixture(t)
   writeFileSync(join(f.dir,'docker'),`#!/usr/bin/env node
 if (process.env.GOVERUN_TOKEN || process.env.GOVERUN_DEV_DATABASE_URL) process.exit(1)
+if (process.argv[2]==='context') {console.log('unix:///test.sock');process.exit(0)}
 console.log(JSON.stringify({args:process.argv.slice(process.argv.indexOf('operator')+1),data:require('node:fs').readFileSync(0,'utf8')}))
 `, {mode:0o700})
   const seed = '{"table":"users","rows":[{"id":9223372036854775807}]}'
@@ -455,7 +568,7 @@ test('links stay private, project-specific, and opt-in for local deployments', t
   const f = fixture(t)
   const home = mkdtempSync(join(tmpdir(), 'goverun-home-'))
   t.after(() => rmSync(home, {recursive:true, force:true}))
-  const run = (args,extra={},cwd=f.dir) => spawnSync(process.execPath,[cli,...args],{
+  const run = (args,extra={},cwd=f.dir) => spawnSync(process.execPath,[f.fixtureCLI,...args],{
     cwd,encoding:'utf8',env:{HOME:home,PATH:f.dir+':'+process.env.PATH,...extra}
   })
   const setup = ['inspect','--app','claims','--schema','dev','--link']
@@ -548,17 +661,39 @@ test('only the batch commitment enters a proposal, and a mismatched release rece
   await assert.rejects(propose(mapped),/customer_id.*positive JSON integer/)
 })
 
+test('the source launcher creates an app with Node alone and preserves existing files', t => {
+  const {dir} = fixture(t)
+  const root = join(dir,'..')
+  const launcher = join(root,'goverun')
+  copyFileSync(fileURLToPath(new URL('../../goverun',import.meta.url)),launcher)
+  mkdirSync(join(root,'next'))
+  writeFileSync(join(root,'next/manifest.json'),'{"appId":"__APP_ID__"}')
+  const create = () => spawnSync(process.execPath,[launcher,'create','tasks'],{cwd:dir,env:{PATH:dir,HOME:dir},encoding:'utf8'})
+  const result = create()
+  assert.equal(result.status,0,result.stderr)
+  const file = join(root,'apps/tasks/manifest.json')
+  assert.equal(JSON.parse(readFileSync(file)).appId,'tasks')
+  writeFileSync(file,'edited')
+  assert.equal(create().status,1)
+  assert.equal(readFileSync(file,'utf8'),'edited')
+})
+
 test('the quickstart and all three source charts match the CLI release', () => {
   const read = path => readFileSync(new URL('../../' + path, import.meta.url), 'utf8')
   const { version } = JSON.parse(read('cli/package.json'))
   const quickstart = read('README.md')
+  for (const doc of [quickstart, read('cli/README.md')]) {
+    assert.ok(doc.split('\n').includes('npx goverun'))
+    for (const title of ['Try Goverun locally','Connect to your organization','Install Goverun for your team'])
+      assert.ok(doc.includes(title))
+  }
   const install = version.includes('-dev.') ? './cli' : 'goverun@' + version
   assert.ok(quickstart.includes('npm install -g ' + install + '\ngoverun up'))
   for (const [, pin] of quickstart.matchAll(/\bgoverun@([\w.-]+)/g)) {
     assert.equal(pin, version)
     assert.ok(!pin.includes('-dev.'))
   }
-  assert.ok(quickstart.includes('goverun deploy "$(npm root -g)/goverun/templates/hello"'))
+  assert.ok(quickstart.includes('goverun deploy --local "$(npm root -g)/goverun/templates/hello"'))
   const installSkill = 'npx skills add "$(npm root -g)/goverun" -g'
   for (const doc of [quickstart, read('cli/README.md')]) assert.ok(doc.split('\n').includes(installSkill))
   assert.ok(read('examples/hello/Dockerfile').includes('COPY --chmod=0444 server.mjs'))
@@ -653,7 +788,7 @@ test('local samples are opt-in, private and limited to selected read-only rows',
   const home=mkdtempSync(join(tmpdir(),'goverun-samples-'))
   t.after(() => rmSync(home,{recursive:true,force:true}))
   const file=join(home,'synthetic.json')
-  const run = args => spawnSync(process.execPath,[cli,...args],{cwd:f.dir, encoding:'utf8',
+  const run = args => spawnSync(process.execPath,[f.fixtureCLI,...args],{cwd:f.dir, encoding:'utf8',
     env:{HOME:home,PATH:f.dir+':'+process.env.PATH,GOVERUN_DEV_DATABASE_URL:'postgresql://dev:secret%3Dtest@127.0.0.1:5533/app?sslmode=require'}})
   const identity={...column('id','integer'),default:'identity'}
   const customers = {columns:[identity,column('name','text'),column('password','text',false)]}
@@ -790,7 +925,7 @@ test('a session URL or a link in another profile cannot qualify a default deploy
   f.catalog({expenses:{columns}})
   f.policy({appId:'claims',schema:'dev',version:2,tables:{expenses:{scope:'user',owner:'employee_id',select:['title']}}})
   const env = {HOME:home, PATH:f.dir+':'+process.env.PATH}
-  const run = (args,extra={}) => spawnSync(process.execPath,[cli,...args],{cwd:f.dir,env:{...env,...extra},encoding:'utf8'})
+  const run = (args,extra={}) => spawnSync(process.execPath,[f.fixtureCLI,...args],{cwd:f.dir,env:{...env,...extra},encoding:'utf8'})
   const agent = {
     GOVERUN_HOME:join(home,'agent'),
     GOVERUN_DEV_DATABASE_URL:'postgresql://dev:secret%3Dtest@127.0.0.1:5533/app?sslmode=require'
@@ -826,10 +961,10 @@ test('the skill links in the default profile and verifies it in a second clean p
     'if [ "$1" = check ]; then',
     '  test "$*" = "check --trial --probe /expenses"',
     '  test -z "$GOVERUN_DEV_DATABASE_URL"',
-    '  node "'+cli+'" inspect',
+    '  node "'+f.fixtureCLI+'" inspect',
     '  exit 13',
     'fi',
-    'exec node "'+cli+'" "$@"'
+    'exec node "'+f.fixtureCLI+'" "$@"'
   ].join('\n'))
   const result=run('--link','--probe','/expenses')
   assert.notEqual(result.status,0)
@@ -844,7 +979,7 @@ test('the skill links in the default profile and verifies it in a second clean p
   const fake = (output,account='') => writeFileSync(launcher,[
     '#!/bin/sh','if [ "$1" = check ]; then', 'echo "'+output+'"', 'exit 0', 'fi',
     'if [ "$1" = whoami ]; then', "echo '"+account+"'", 'exit 0', 'fi',
-    'exec node "'+cli+'" "$@"'
+    'exec node "'+f.fixtureCLI+'" "$@"'
   ].join('\n'))
   fake('HTTP 200')
   assert.match(run().stderr,/has not been verified/)
@@ -1343,12 +1478,13 @@ test('linked source deployment needs Git only and binds the returned build to th
   commit()
   const requests = []
   const buildId='00000000-0000-4000-8000-000000000001'
-  let sha256, tamper=false
+  let sha256, tamper=false, failure
   const server=createServer(async (req,res)=>{
     const parts=[]
     for await(const part of req) parts.push(part)
     const raw=Buffer.concat(parts)
     requests.push({url:req.url,body:raw.length ? JSON.parse(raw) : null})
+    if (failure) return res.writeHead(failure).end()
     if (req.url.endsWith('/deployments')) return res.end(JSON.stringify({id:'job',state:'deployed'}))
     if (req.method==='POST') sha256=createHash('sha256').update(raw).digest('hex')
     res.end(JSON.stringify({id:buildId,state:'ready',sha256:tamper?'wrong':sha256,digest:image}))
@@ -1369,6 +1505,12 @@ test('linked source deployment needs Git only and binds the returned build to th
   assert.equal(requests[1].url,'/api/v1/apps/portal/deployments/builds/'+buildId)
   assert.deepEqual(requests[2].body,{requestId,buildId,digest:image})
   assert.equal(existsSync(join(root,'docker-called')),false)
+  for (const [status,hint] of [[403,/Deployment denied/],[502,/Upload unconfirmed/],[404,/Source builds are unavailable/]]) {
+    failure=status
+    await assert.rejects(run('deploy'),hint)
+  }
+  assert.equal(requests.length,6)
+  failure=undefined
   tamper=true
   await assert.rejects(run('deploy'),/Build context mismatch/)
   git('add','-f','.env')
@@ -1378,5 +1520,5 @@ test('linked source deployment needs Git only and binds the returned build to th
   writeFileSync(join(cwd,'secret.txt'),'-----BEGIN PRIVATE KEY-----')
   commit()
   await assert.rejects(run('deploy'),/private key/)
-  assert.equal(requests.length,4)
+  assert.equal(requests.length,7)
 })

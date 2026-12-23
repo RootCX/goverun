@@ -35,15 +35,16 @@ const save = (path, data) => writeFileSync(join(dist, path), data)
 try {
   mkdirSync(join(dist,'runtime/docker'), { recursive: true })
   for (const file of ['package.json','bin.mjs','project.mjs','remote.mjs','schema.mjs','source.mjs','compose-source.mjs','samples.mjs','check.mjs','trial.mjs','console.mjs','company.mjs','local.mjs','down.mjs','display.mjs','accounts.mjs','authenticator.mjs','passkeys.mjs','vendor/uqr.mjs','mounts.mjs']) copy('cli/'+file, join(dist,file))
+  copyFiles('cli', dist, ['package-lock.json','platform.mjs','docker.mjs','pg-inspect.mjs','compose.mjs','guide.mjs','prompts.mjs','install.mjs','build-setup.mjs'])
   copyFiles('skills/goverun', join(dist,'skills/goverun'), ['SKILL.md', 'scripts/ready.mjs', 'agents/openai.yaml', 'references/postgresql.md', 'references/operations.md', 'references/assistants.md'])
   copy('NOTICE',join(dist,'NOTICE'))
   copy('LICENSE.md',join(dist,'LICENSE.md'))
   const docs = `https://github.com/RootCX/goverun/blob/v${pkg.version}/`
   save('README.md', read('cli/README.md').replaceAll('](../', `](${docs}`))
-  copy('goverun',join(dist,'runtime/goverun'))
   for (const file of ['operator.ts','web.ts'])
     save('runtime/docker/'+file, read('docker/'+file).replaceAll('./goverun ', 'goverun '))
   copyFiles('examples/hello', join(dist,'templates/hello'), ['Dockerfile', '.dockerignore', 'server.mjs'])
+  copyFiles('examples/expenses', join(dist,'templates/expenses'), ['Dockerfile', '.dockerignore', 'app.py', 'index.html', 'manifest.json'])
   const shared = ['Dockerfile', '.dockerignore', 'package.json', 'package-lock.json',
     'next.config.mjs', 'tsconfig.json', 'postcss.config.mjs', 'app/database.ts']
   copyFiles('next', join(dist,'templates/next'), [
@@ -91,6 +92,8 @@ try {
     execFileSync('helm',['package',target,'--destination',out],{stdio:'inherit'})
     copy(join(out,name+'-'+pkg.version+'.tgz'),join(dist,'operator',name+'.tgz'))
   }
+  // Bundle only the locked driver tree from a clean staging directory, including its licenses.
+  execFileSync('npm',['ci','--ignore-scripts','--omit=dev','--no-fund','--no-audit'],{cwd:dist,stdio:'inherit'})
   execFileSync('npm',['pack','--ignore-scripts','--pack-destination',join(out,'npm'),'--loglevel','error'],{cwd:dist,stdio:'inherit'})
   writeFileSync(join(out,'images.json'),JSON.stringify(images,null,2)+'\n')
 } finally {

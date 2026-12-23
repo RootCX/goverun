@@ -4,10 +4,10 @@ import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { Writable } from 'node:stream'
 import { parseArgs } from 'node:util'
-import { accessToken, coreOrigin, remote, saveSession, sessionFile } from './remote.mjs'
+import { accessToken, coreOrigin, printLink, remote, saveSession, sessionFile } from './remote.mjs'
 import { passkey } from './passkeys.mjs'
 import { authenticatorCode } from './authenticator.mjs'
-import { inputPrompt, safe } from './display.mjs'
+import { inputPrompt, launcher, safe } from './display.mjs'
 
 export function localOrigin() {
   const port = process.env.GOVERUN_CORE_PORT ?? '9100'
@@ -49,6 +49,8 @@ export function prepareAccounts(home,project) {
 
 async function request(server,path,body,options,method=body ? 'POST' : 'GET') {
   const headers = {'content-type':'application/json'}
+  // Compose may recreate the local Core between authentication and app login.
+  if (server.protocol==='http:') headers.connection='close'
   if (options) headers.authorization='Bearer '+(options.accessToken ?? accessToken(server,options['token-file']))
   const response = await fetch(new URL('/api/v1/'+path,server),{
     method,body:Buffer.isBuffer(body) ? body : body && JSON.stringify(body),headers,
@@ -85,7 +87,7 @@ async function request(server,path,body,options,method=body ? 'POST' : 'GET') {
         'Check the organization, existing account or administrator role.',
       503:'Core is busy or unavailable. Try again.'
     }
-    throw new Error('HTTP '+response.status+' · '+(hints[response.status] ?? 'Check Core status.'))
+    throw Object.assign(new Error('HTTP '+response.status+' · '+(hints[response.status] ?? 'Check Core status.')),{status:response.status})
   }
   if (method==='DELETE' && response.status===204) return
   if (path.startsWith('mcp/approvals')) {
@@ -99,7 +101,7 @@ async function request(server,path,body,options,method=body ? 'POST' : 'GET') {
   return response.json().catch(()=>{throw new Error('Invalid reply from Core.')})
 }
 
-async function credentials(action,token,lost,createPasskey=false) {
+async function credentials(action,token,lost,createPasskey=false,email) {
   if (!process.stdin.isTTY || !process.stderr.isTTY)
     throw new Error('Run this command in an interactive terminal or supply the enrollment JSON with --stdin.')
   let hidden = false
@@ -130,7 +132,7 @@ async function credentials(action,token,lost,createPasskey=false) {
       process.stderr.write('\n')
       data.organization=await ask('Organization name')
     }
-    data.email=await ask(action==='bootstrap' ? 'Administrator email' : 'Email')
+    data.email=email ?? await ask(action==='bootstrap' ? 'Administrator email' : 'Email')
     if (action==='login') return {...data,password:await ask('Password',true),code:await ask('Authenticator code',true)}
     if (action==='recover') {
       data.recovery=await ask('Recovery code',true)
@@ -155,7 +157,7 @@ async function credentials(action,token,lost,createPasskey=false) {
   } finally {rl.close()}
 }
 
-async function signIn(server,action,v,token,status) {
+async function authenticate(server,action,v,token,status,email) {
   const useTotp=v.totp || v.stdin || action==='recover'
   if (!v.stdin) {
     status??=await request(server,'auth/native/status')
@@ -169,12 +171,12 @@ async function signIn(server,action,v,token,status) {
     if (v.stdin) {
       try {data=JSON.parse(readFileSync(0,'utf8'))} catch {throw new Error('Expected credentials as JSON on standard input.')}
       if (token) data.token=token
-    } else data=await credentials(action,token,v['lost-authenticator'])
+    } else data=await credentials(action,token,v['lost-authenticator'],false,email)
     result=await request(server,'auth/native/'+action,data)
   } else {
     let data
     if (action==='bootstrap'||action==='activate') {
-      data={action,...await credentials(action,token,false,true)}
+      data={action,...await credentials(action,token,false,true,email)}
     } else if (action==='add' && v.totp) {
       data={...await credentials('login'),addPasskey:true}
     } else {
@@ -182,14 +184,19 @@ async function signIn(server,action,v,token,status) {
     }
     result=await passkey(server,data,v['no-browser'],request)
   }
+  return result
+}
+
+async function signIn(server,action,v,token,status) {
+  const result=await authenticate(server,action,v,token,status)
   const file=saveSession(server,result.accessToken)
   if (v.stdin) console.log(JSON.stringify({email:result.email,recovery:result.recovery,session:file}))
   else {
     console.error('Signed in as '+safe(result.email)+' on '+server.origin)
     if (result.recovery) console.error('\nSave this one-time recovery code in a password manager.\n'+safe(result.recovery)+'\n')
     if (action==='login') console.log(file)
-    if (!useTotp && ['activate','bootstrap'].includes(action))
-      console.error('Keep a second way to sign in. Run goverun passkey add to register another authenticator.')
+    if (!v.totp && ['activate','bootstrap'].includes(action))
+      console.error('Keep a second way to sign in. Run '+launcher+' passkey add to register another authenticator.')
     if (action==='add') console.error('Passkey added. Next time, run goverun login.')
     if (action.startsWith('passkey-')) console.error('Organization policy · '+action)
   }
@@ -205,9 +212,10 @@ export async function initialize(home,options) {
   } else if (status.initialized!==true) throw new Error('Could not confirm the organization on this server.')
   if (existsSync(path)) unlinkSync(path)
   if (!options.stdin && status.initialized) {
-    console.log('Run goverun whoami to check your session or goverun login to sign in.')
-    if (status.passkeys && status.policy!=='passkey-only') console.log('Already using a password and an authenticator app? Run goverun passkey add --totp.')
+    console.log('Run '+launcher+' whoami to check your session or '+launcher+' login to sign in.')
+    if (status.passkeys && status.policy!=='passkey-only') console.log('Already using a password and an authenticator app? Run '+launcher+' passkey add --totp.')
   }
+  return !status.initialized
 }
 
 export async function localAdministrator() {
@@ -215,6 +223,22 @@ export async function localAdministrator() {
   if (process.env.GOVERUN_TOKEN) throw new Error('Unset GOVERUN_TOKEN and sign in locally with goverun login.')
   await request(server,'accounts',undefined,{})
   return sessionFile(server)
+}
+
+// Keep the second account's session in memory. The CLI stays signed in as the administrator.
+export async function activateLocalMember(email,options) {
+  const server=coreOrigin(localOrigin())
+  const {users}=await request(server,'accounts',undefined,{})
+  if (users.some(u=>u.email.toLowerCase()===email))
+    throw new Error('That address already has an account or invitation. Use a new address.')
+  const {invitation}=await request(server,'accounts/invite',{email},{})
+  const member=await authenticate(server,'activate',options,invitation,undefined,email)
+  if (member.email?.toLowerCase()!==email || !member.accessToken) throw new Error('Could not verify the new account.')
+  if (member.recovery) console.error('Save the new account’s recovery code privately.\n'+safe(member.recovery))
+  return async app => {
+    const link=await request(server,'apps/'+app+'/web-session',{}, {accessToken:member.accessToken})
+    printLink(link,app,true)
+  }
 }
 
 export async function localMapping(command,app,args) {
@@ -368,6 +392,17 @@ async function mcpCommand(command,args) {
   use()
 }
 
+export async function signedIn(server) {
+  if (!existsSync(sessionFile(server))) return false
+  try {
+    await request(server,'auth/me',undefined,{})
+    return true
+  } catch (error) {
+    if (error.status===401) return false
+    throw error
+  }
+}
+
 export async function accountCommand(command,args,appId,state) {
   if (command==='connections' || command==='approvals') return mcpCommand(command,args)
   const string={type:'string'},flag={type:'boolean'}
@@ -452,7 +487,7 @@ export async function accountCommand(command,args,appId,state) {
     if (v.json) return console.log(JSON.stringify(result))
     if (action==='invite') {
       console.log('Share this one-use code privately with '+safe(result.email)+'. It expires in 24 hours.')
-      console.log('Run goverun activate --server '+server.origin+' and enter the code when prompted.')
+      console.log('Choose Accept an invitation when connecting to '+server.origin+' or run '+launcher+' activate --server '+server.origin+'.')
       return console.log(safe(result.invitation))
     }
     return console.log(safe(result.email)+'  '+({cancel:'Invitation cancelled',disable:'Disabled',enable:'Enabled'})[action])

@@ -188,7 +188,7 @@ def bootstrap(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(prog="goverun operator bootstrap",description=__doc__)
     for key in ("kubeconfig","context","namespace"):
         parser.add_argument("--"+key, required=True)
     parser.add_argument("--pki", type=Path,required=True,help="Private directory outside the project")
