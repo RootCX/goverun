@@ -364,6 +364,9 @@ mod tests {
                 );
             }
         }
+        let site = include_str!("../../../site/index.html");
+        assert!(site.contains(r#"<code id="command">goverun up</code>"#));
+        assert!(site.contains("https://github.com/RootCX/goverun#getting-started"));
         let hello = include_str!("../../../examples/hello-rust/src/main.rs");
         let build = include_str!("../../../examples/hello-rust/Dockerfile");
         assert!(hello.contains("x-goverun-email"));

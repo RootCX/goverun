@@ -11,6 +11,7 @@ on:
       - 'Cargo.*'
       - 'goverun'
       - 'goverun.ps1'
+      - 'site/index.html'
       - 'examples/static/**'
       - 'starter/**'
       - 'tests/distribution/archive/**'
