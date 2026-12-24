@@ -16,6 +16,14 @@ shift 6
 echo "$*" >> called
 echo "private diagnostic" >&2
 case "$*" in
+    "create configmap rootcx-onprem-operation "*) echo lock ;;
+    "get configmap rootcx-onprem-operation -o jsonpath="*) echo lock ;;
+    "delete configmap rootcx-onprem-operation") echo deleted ;;
+    "get secret core-keys -o json") echo '{"data":{"master":"YWJj","jwt":"not-included"}}' ;;
+    "get clusters.postgresql.cnpg.io pg -o jsonpath={.spec.imageName}") echo pg:test ;;
+    "exec -i pg-2 -c postgres -- pg_dump -U postgres -d rootcx -Fc --no-subscriptions --no-publications "*)
+        printf 'private record'
+        if test "$MODE" = incomplete; then exit 1;fi ;;
     "get svc core -o json") echo '{"metadata":{"annotations":{"meta.helm.sh/release-name":"tenant"}}}' ;;
     "get deploy core -o json") echo '{"metadata":{"name":"core"},"spec":{"replicas":3}}' ;;
     "get deploy -l rootcx.io/workload -o json")
@@ -26,6 +34,9 @@ case "$*" in
     "exec -i pg-2 -c postgres -- psql -U postgres -d rootcx -XqAt -v ON_ERROR_STOP=1")
         stmt=$(/bin/cat)
         case "$stmt" in
+            "SELECT coalesce(json_object_agg"*)
+                if test "$MODE" = mismatch; then echo '{}';else echo '{"pool_app":true,"pool_old":false}';fi ;;
+            "SELECT coalesce(json_agg"*) echo '["app"]' ;;
             "SET statement_timeout="*)
                 if test "$MODE" = fail; then exit 1;fi
                 echo "31|180|0|1" ;;
@@ -42,14 +53,26 @@ set -eu
 test "$1" = "--kubeconfig"
 test "$2" -ef config
 shift 2
-test "$*" = "--kube-context test -n demo get values tenant --all -o json"
-echo '{"cloudNativePG":true,"replicatedCore":true}'
+test "$1 $2 $3 $4" = "--kube-context test -n demo"
+shift 4
+case "$*" in
+    "get values tenant --all -o json") echo '{"cloudNativePG":true,"replicatedCore":true,"coreImage":"core:test"}' ;;
+    "list --max 0 -o json") echo '[{"chart":"goverun-workload-0.1","name":"rx-app"},{"chart":"rootcx-workload-0.1","name":"rx-web"}]' ;;
+    "get values rx-app --all -o json") echo '{"appId":"app"}' ;;
+    "get values rx-web --all -o json") echo '{"appId":"web","sqlAccess":false}' ;;
+    *) exit 20 ;;
+esac
 "#;
 const OPENSSL: &str = r#"#!/bin/sh
 set -eu
 test "$1 $2 $3 $4 $5 $6 $7" = "cms -encrypt -binary -stream -outform DER -aes-256-gcm"
 test "$8" -ef cert
-test "$(/bin/cat)" = "private record"
+data=$(/bin/cat)
+case "$data" in
+  'private record'|'{}') ;;
+  *'"format":3'*) printf '%s' "$data" > meta ;;
+  *) exit 21 ;;
+esac
 echo 'simulated CMS'
 test ! -f consumer-error
 "#;
@@ -128,6 +151,60 @@ fn managed_metrics_distinguish_zero_and_preserve_last_complete_observation() {
     let partial = read();
     assert!(partial.contains("rootcx_tenant_sql_probe_success{tenant=\"demo\"} 0\n"));
     assert!(!partial.contains("sql_clients"));
+}
+
+#[test]
+fn managed_backup_excludes_pending_access_and_reports_exact_manifest() {
+    use sha2::{Digest, Sha256};
+    for mode in ["mismatch", "incomplete", ""] {
+        let dir = fixture();
+        let root = dir.path();
+        let out = cli(root, mode, &["backup", "copy", "--certificate", "cert"]);
+        let calls = fs::read_to_string(root.join("called")).unwrap();
+        assert!(calls.contains("delete configmap rootcx-onprem-operation"));
+        assert!(!calls.contains("scale "));
+        if !mode.is_empty() {
+            assert!(!out.status.success() && out.stdout.is_empty());
+            assert!(
+                !root.join("copy/manifest.cms").exists()
+                    && !root.join("copy/database.cms").exists()
+            );
+            assert_eq!(calls.contains("pg_dump"), mode == "incomplete");
+            continue;
+        }
+        assert!(out.status.success(), "{out:?}");
+        for name in [
+            "rootcx_system.native_ceremonies",
+            "rootcx_system.native_invitations",
+            "pooled.web_sessions",
+            "pooled.direct_leases",
+            "rootcx_system.build_inputs",
+        ] {
+            assert!(calls.contains(&format!("--exclude-table-data={name}")));
+        }
+        let receipt: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let manifest = fs::read(root.join("copy/manifest.cms")).unwrap();
+        assert_eq!(
+            receipt["manifest_sha256"],
+            hex::encode(Sha256::digest(manifest))
+        );
+        assert_eq!(receipt["workloads"], 2);
+        let meta: Value = serde_json::from_slice(&fs::read(root.join("meta")).unwrap()).unwrap();
+        assert_eq!(meta["pool_roles"]["pool_old"], false);
+        assert_eq!(meta["orm_apps"][0], "app");
+        assert_eq!(meta["master"], "YWJj");
+        assert!(!meta.to_string().contains("not-included"));
+        let data = fs::read(root.join("copy/database.cms")).unwrap();
+        assert_eq!(meta["database_sha256"], hex::encode(Sha256::digest(data)));
+        assert_eq!(
+            fs::metadata(root.join("copy"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o077,
+            0
+        );
+    }
 }
 
 #[test]

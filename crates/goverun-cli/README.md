@@ -149,9 +149,17 @@ Run `goverun operator recover --kubeconfig FILE --context NAME --namespace NAME`
 
 The kind test checks the metrics file, decrypts the export with a disposable key and checks the deployment against the recorded trace. The [managed database tests](tests/common/recovery.rs) simulate a lost database probe, an interrupted query and an encryption failure.
 
+### Encrypted backups
+
+Use the same recovery prefix followed by `backup DIRECTORY --certificate recipient.pem`. Choose a new directory on protected storage. Keep the matching key outside the cluster. Retain the exact images and Helm packages separately.
+
+For a single-replica tenant, schedule downtime. Core and PostgreSQL are stopped and both volumes are mounted read-only under their own workload identities. The connector image supplies BusyBox tar. OpenSSL encrypts each stream as it arrives on the operator's machine. The CLI starts PostgreSQL and then Core again. The receipt gives the checkpoint, write pause duration and total encrypted size.
+
+For replicated Core with CloudNativePG, the CLI takes an online logical snapshot, checks active application logins and excludes temporary sessions, invitations, access tickets and build payloads. Save the manifest SHA-256 from the JSON receipt independently. An interrupted export may leave files in its destination. Only use a backup with a successful receipt.
+
 ## Remaining migration work
 
 - Extend coverage for mappings, synthetic samples and static archives.
-- Port operator backup and restoration.
+- Port operator restoration.
 - Finish replacing the legacy distribution tests, run the complete browser and platform matrix, and compare the results with the shipping CLI.
 - Integrate image publication and native downloads in the release workflow, verify release artifacts and installers, and update the public documentation when the distribution is available.

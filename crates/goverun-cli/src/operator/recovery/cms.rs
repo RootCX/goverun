@@ -1,6 +1,6 @@
 //! Stream the export to OpenSSL and publish only after both programs succeed.
 //! No cleartext audit file and no unbounded copy of the query result in RAM.
-use crate::platform::client_command;
+use crate::platform::{capture, client_command, sha256};
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
@@ -57,6 +57,52 @@ pub(super) fn digest(file: &mut File) -> Result<Receipt> {
     })
 }
 
+fn encoder(cert: &Path) -> Result<Command> {
+    ensure!(cert.is_file(), "Choose a recipient certificate.");
+    let mut cmd = client_command("openssl")?;
+    cmd.args([
+        "cms",
+        "-encrypt",
+        "-binary",
+        "-stream",
+        "-outform",
+        "DER",
+        "-aes-256-gcm",
+    ])
+    .arg(std::path::absolute(cert)?);
+    Ok(cmd)
+}
+
+fn encode(data: Vec<u8>, cert: &Path) -> Result<Vec<u8>> {
+    let encrypted = capture(
+        &mut encoder(cert)?,
+        Some(data),
+        64 * 1024 * 1024,
+        Duration::from_secs(60),
+    )
+    .context("Check the recipient certificate and OpenSSL CMS support.")?;
+    ensure!(!encrypted.is_empty(), "Missing encrypted manifest.");
+    Ok(encrypted)
+}
+
+pub(super) fn preflight(cert: &Path) -> Result<()> {
+    // Refuse an unusable certificate before pausing service.
+    encode(b"{}".to_vec(), cert)?;
+    Ok(())
+}
+
+pub(super) fn manifest(dir: &Path, cert: &Path, data: &serde_json::Value) -> Result<Receipt> {
+    let bytes = encode(serde_json::to_vec(data)?, cert)?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(&bytes)?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber(dir.join("manifest.cms"))?;
+    Ok(Receipt {
+        bytes: bytes.len() as u64,
+        sha256: sha256(&bytes),
+    })
+}
+
 pub(super) fn encrypt(
     path: &Path,
     cert: &Path,
@@ -65,21 +111,10 @@ pub(super) fn encrypt(
 ) -> Result<Receipt> {
     let dest = std::path::absolute(path)?;
     ensure!(!dest.try_exists()?, "The export already exists.");
-    ensure!(cert.is_file(), "Choose a recipient certificate.");
     let mut file =
         tempfile::NamedTempFile::new_in(dest.parent().context("Choose an output file.")?)?;
-    let mut encrypt = client_command("openssl")?;
+    let mut encrypt = encoder(cert)?;
     encrypt
-        .args([
-            "cms",
-            "-encrypt",
-            "-binary",
-            "-stream",
-            "-outform",
-            "DER",
-            "-aes-256-gcm",
-        ])
-        .arg(std::path::absolute(cert)?)
         .stdout(file.as_file().try_clone()?)
         .stderr(Stdio::null());
     let mut producer = Running(

@@ -7,7 +7,7 @@ mod rollout;
 
 use super::{
     Usage,
-    cluster::{Tenant, helm_connection, output},
+    cluster::{LOCK, Tenant, helm_connection, locked, output},
 };
 use crate::{api::hash, args::Args, platform::random, resources};
 use anyhow::{Context, Result, bail, ensure};
@@ -20,7 +20,6 @@ use std::{
 };
 use uuid::Uuid;
 
-const LOCK: &str = "rootcx-onprem-operation";
 pub(super) const USAGE: &str =
     "Usage: goverun operator --kubeconfig FILE --context NAME --namespace NAME COMMAND
 
@@ -82,31 +81,6 @@ impl Options {
             source: source.map(str::to_owned),
         })
     }
-}
-
-fn locked(t: &Tenant, action: &str, run: impl FnOnce(&str) -> Result<()>) -> Result<()> {
-    let uid = t
-        .read(&[
-            "create",
-            "configmap",
-            LOCK,
-            &format!("--from-literal=operation={action}"),
-            "-o",
-            "jsonpath={.metadata.uid}",
-        ])
-        .context("Cannot acquire the operator lock. Check for an operation in progress.")?;
-    ensure!(!uid.is_empty(), "Missing operator lock UID.");
-    let result = run(&uid);
-    let release = (|| -> Result<()> {
-        if t.read(&["get", "configmap", LOCK, "-o", "jsonpath={.metadata.uid}"])? == uid {
-            t.read(&["delete", "configmap", LOCK])?;
-        }
-        Ok(())
-    })();
-    if release.is_err() && result.is_err() {
-        eprintln!("Could not release the operator lock. Review the tenant before retrying.");
-    }
-    result.and(release)
 }
 
 pub(super) fn command(t: &Tenant, action: &str, raw: &[String]) -> Result<()> {

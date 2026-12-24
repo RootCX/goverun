@@ -1,6 +1,9 @@
 //! Operator commands use an explicit tenant even when a personal profile is active.
+mod backup;
 mod cms;
 mod metrics;
+mod snapshot;
+mod volume;
 use super::{
     Usage,
     cluster::{Tenant, output},
@@ -14,6 +17,7 @@ use std::{path::Path, process::Command};
 pub(super) const USAGE: &str =
     "Usage: goverun operator recover --kubeconfig FILE --context NAME --namespace NAME COMMAND
 
+  backup DIRECTORY --certificate FILE
   metrics --textfile FILE
   audit --output FILE --certificate FILE
 
@@ -22,20 +26,23 @@ pub(super) const USAGE: &str =
 pub(super) fn command(raw: &[String]) -> Result<()> {
     let (t, action, rest) = target(raw).map_err(|e| Usage(format!("{e}\n{USAGE}")))?;
     let fields: &[&str] = match action {
+        "backup" => &["certificate"],
         "metrics" => &["textfile"],
         "audit" => &["certificate", "output"],
         _ => bail!(Usage(USAGE.to_owned())),
     };
     let args = Args::unique(rest, fields, &[]).map_err(|e| Usage(format!("{e}\n{USAGE}")))?;
     ensure!(
-        args.positional.is_empty() && fields.iter().all(|k| args.has(k)),
+        args.positional.len() == usize::from(action == "backup")
+            && fields.iter().all(|k| args.has(k)),
         Usage(USAGE.to_owned())
     );
     let file = |k: &str| Path::new(&args.options[k]);
-    let managed = Operations::new(&t)?;
+    let ops = Operations::new(&t)?;
     let receipt = match action {
-        "metrics" => metrics::export(&managed, file("textfile"))?,
-        "audit" => managed.audit(file("output"), file("certificate"))?,
+        "backup" => ops.backup(Path::new(&args.positional[0]), file("certificate"))?,
+        "metrics" => metrics::export(&ops, file("textfile"))?,
+        "audit" => ops.audit(file("output"), file("certificate"))?,
         _ => unreachable!(),
     };
     println!("{receipt}");
@@ -45,6 +52,7 @@ pub(super) fn command(raw: &[String]) -> Result<()> {
 struct Operations<'a> {
     t: &'a Tenant,
     managed: bool,
+    values: Value,
 }
 impl<'a> Operations<'a> {
     fn new(t: &'a Tenant) -> Result<Self> {
@@ -56,7 +64,7 @@ impl<'a> Operations<'a> {
                 .as_bool()
                 .context("Invalid database profile.")?,
         };
-        Ok(Self { t, managed })
+        Ok(Self { t, managed, values })
     }
     fn primary(&self, tool: &str) -> Result<Command> {
         ensure!(self.managed, "Requires a managed database.");

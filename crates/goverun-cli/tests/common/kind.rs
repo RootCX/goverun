@@ -301,6 +301,50 @@ impl Cluster {
                     && row["deployment"].get("contract").is_none())
         );
     }
+    fn backup(&self) {
+        use sha2::{Digest, Sha256};
+        let run = || {
+            self.operator(&[
+                "recover",
+                "backup",
+                "snapshot",
+                "--certificate",
+                "backup.crt",
+            ])
+        };
+        let receipt: Value = serde_json::from_str(&ok(run())).unwrap();
+        assert!(!run().status.success());
+        let meta: Value = serde_json::from_str(&ok(self
+            .cmd("openssl", "platform")
+            .args([
+                "cms",
+                "-decrypt",
+                "-binary",
+                "-inform",
+                "DER",
+                "-recip",
+                "backup.crt",
+                "-inkey",
+                "backup.key",
+                "-in",
+                "snapshot/manifest.cms",
+            ])
+            .output()
+            .unwrap()))
+        .unwrap();
+        assert_eq!(meta["format"], 1);
+        assert_eq!(meta["apps"].as_object().unwrap().len(), 2);
+        assert_eq!(meta["checkpoint_unix"], receipt["checkpoint_unix"]);
+        let dir = self.root.join("snapshot");
+        let mut size = dir.join("manifest.cms").metadata().unwrap().len();
+        for component in ["postgres", "core"] {
+            let mut file = fs::File::open(dir.join(format!("{component}.cms"))).unwrap();
+            let mut h = Sha256::new();
+            size += std::io::copy(&mut file, &mut h).unwrap();
+            assert_eq!(meta["sha256"][component], hex::encode(h.finalize()));
+        }
+        assert_eq!(receipt["encrypted_archive_bytes"], size);
+    }
     fn report(&self) -> Value {
         serde_json::from_str(&ok(self.operator(&["inventory"]))).unwrap()
     }
@@ -503,6 +547,9 @@ fn native_deploy_sync_revoke() {
     }
     eprintln!("Verifying tenant metrics and a CMS audit export with an ephemeral recipient.");
     t.exports(deployment);
+    drop(_api);
+    eprintln!("Checking a cold backup, its encrypted manifest and automatic restart.");
+    t.backup();
     eprintln!("Revoking both workloads and checking the resulting inventory.");
     for app in ["expenses", "portal"] {
         ok(t.operator(&["revoke", app]));

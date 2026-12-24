@@ -184,3 +184,35 @@ impl Tenant {
         serde_json::from_str(&self.read(args)?).context("Invalid JSON response from Kubernetes.")
     }
 }
+
+pub(super) const LOCK: &str = "rootcx-onprem-operation";
+pub(super) fn locked<T>(
+    t: &Tenant,
+    action: &str,
+    run: impl FnOnce(&str) -> Result<T>,
+) -> Result<T> {
+    let uid = t
+        .read(&[
+            "create",
+            "configmap",
+            LOCK,
+            &format!("--from-literal=operation={action}"),
+            "-o",
+            "jsonpath={.metadata.uid}",
+        ])
+        .context("Cannot acquire the operator lock. Check for an operation in progress.")?;
+    ensure!(!uid.is_empty(), "Missing operator lock UID.");
+    let result = run(&uid);
+    let release = (|| -> Result<()> {
+        if t.read(&["get", "configmap", LOCK, "-o", "jsonpath={.metadata.uid}"])? == uid {
+            t.read(&["delete", "configmap", LOCK])?;
+        }
+        Ok(())
+    })();
+    if release.is_err() && result.is_err() {
+        eprintln!("Could not release the operator lock. Review the tenant before retrying.");
+    }
+    let value = result?;
+    release?;
+    Ok(value)
+}
