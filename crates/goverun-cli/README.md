@@ -40,6 +40,14 @@ powershell.exe -NoProfile -File tests/distribution/native-install.ps1 -Binary ta
 | Local lifecycle | [Profile tests](tests/lifecycle.rs) verify legacy profiles, explicit reset consent, Docker context and volume ownership, failed shutdown and retry. |
 | Local apps | [Compose tests](tests/compose.rs) run real deployments, test revocation and check HTTP and PostgreSQL evidence using temporary projects. |
 
+## Built-in applications
+
+`goverun create` writes a standalone [Rust task list](../../examples/tasks) in a new `tasks` directory. It needs no external tools, no network and no signed-in session. `goverun init` also deploys it to the local installation. Both accept a directory and an optional `--app ID`. Use `--template hello` for the [minimal Rust app](../../examples/hello-rust) without PostgreSQL.
+
+The task list keeps the original manifest, server rendering and row-level access rules. Docker builds the server with Cargo and a locked dependency graph. Its browser script is an ordinary web asset. Neither application container needs a JavaScript runtime. To copy the previous Next.js source explicitly, use `goverun create tasks --template next`. That application's own Dockerfile still installs Node.js dependencies.
+
+[Task list checks](tests/common/tasks.rs) exercise a real local installation with two accounts, session exchange, SSR, changes of role, revocation and SQL audit. Set `GOVERUN_TEST_CHROMIUM` to a local Chrome or Chromium executable on Unix to include form submission, access denial, completion and page reload in a fresh headless browser profile. The CI Compose job enables this check.
+
 ## Application handoff
 
 The native `goverun ready` command implements the [skill's handoff check](../../skills/goverun/SKILL.md). Run it from the application directory with the binary installed outside that directory. It launches the same native binary in fresh processes. It removes temporary Goverun and Compose settings and only forwards the development URL to an explicit `--link` operation. The check confirms the signed-in administrator separately from the disposable trial. It does not deploy to the developer's running project.
@@ -74,7 +82,7 @@ python3 -B tests/mcp/verify.py
 
 ## Remaining migration work
 
-- Finish templates and interactive onboarding. Extend coverage for mappings, synthetic samples and static archives.
+- Finish interactive onboarding. Extend coverage for mappings, synthetic samples and static archives.
 - Replace cluster operator and restoration scripts. Keep third-party application runtimes separate from Goverun.
 - Finish replacing the legacy distribution tests, run the complete browser and platform matrix, and compare the results with the shipping CLI.
 - Package release images and native resources, verify the release artifacts and installers, and update the public documentation when the distribution is available.

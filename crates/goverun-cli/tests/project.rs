@@ -80,6 +80,89 @@ fn rejected(result: Output, reason: &str) {
 }
 
 #[test]
+fn standalone_rust_template_has_no_external_tool_requirement_and_never_overwrites() {
+    let p = Project::new();
+    let create = || {
+        Command::new(env!("CARGO_BIN_EXE_goverun"))
+            .current_dir(p.dir())
+            .env("PATH", "")
+            .env("GOVERUN_HOME", p.0.path().join("unused"))
+            .arg("create")
+            .output()
+            .unwrap()
+    };
+    assert!(stdout(create()).contains("Created "));
+    let dir = p.dir().join("tasks");
+    assert!(!p.0.path().join("unused").exists());
+    for name in [
+        "Cargo.toml",
+        "Cargo.lock",
+        "src/main.rs",
+        "src/page.rs",
+        "src/index.html",
+        "src/style.css",
+        "src/browser.js",
+        ".dockerignore",
+        ".gitignore",
+    ] {
+        assert!(dir.join(name).is_file(), "{name}");
+    }
+    assert!(!dir.join("package.json").exists() && !dir.join("target").exists());
+    let build = fs::read_to_string(dir.join("Dockerfile")).unwrap();
+    assert!(
+        build.contains("cargo build --locked") && !build.contains("node") && !build.contains("npm")
+    );
+    let file = dir.join("manifest.json");
+    let expected = include_str!("../../../next/manifest.json").replace("__APP_ID__", "tasks");
+    assert_eq!(fs::read_to_string(&file).unwrap(), expected);
+    fs::write(&file, "edited").unwrap();
+    rejected(create(), "already exists");
+    assert_eq!(fs::read_to_string(file).unwrap(), "edited");
+}
+
+#[test]
+fn create_supports_custom_ids_and_optional_application_sources() {
+    let p = Project::new();
+    let dir = p.dir();
+    rejected(p.cli(&["create", "Bad name"]), "lowercase");
+    rejected(p.cli(&["create", "bad", "--app", "public"]), "lowercase");
+    rejected(
+        p.cli(&["create", "bad", "--template", "unknown"]),
+        "Choose tasks or hello",
+    );
+    rejected(
+        p.cli(&["init", "bad", "--template", "next"]),
+        "optional Next.js",
+    );
+    assert!(!dir.join("Bad name").exists() && !dir.join("bad").exists());
+    stdout(p.cli(&["create", "Team space", "--app", "team-tasks"]));
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("Team space/manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["appId"], "team_tasks");
+    stdout(p.cli(&["create", "--template=hello"]));
+    assert!(dir.join("hello/src/main.rs").is_file() && !dir.join("hello/manifest.json").exists());
+    stdout(p.cli(&["create", "legacy", "--template", "next"]));
+    for name in [
+        "legacy/app/Tasks.tsx",
+        "legacy/manifest.json",
+        "legacy/package-lock.json",
+    ] {
+        assert!(dir.join(name).is_file());
+    }
+    assert!(!dir.join("legacy/node_modules").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn create_rejects_a_symlink_in_place_of_the_destination() {
+    let p = Project::new();
+    let original = tempdir().unwrap();
+    std::os::unix::fs::symlink(original.path(), p.dir().join("tasks")).unwrap();
+    rejected(p.cli(&["create"]), "already exists");
+    assert_eq!(fs::read_dir(original.path()).unwrap().count(), 0);
+}
+
+#[test]
 fn existing_project_link_is_private_and_bound_to_the_checkout() {
     let p = Project::new();
     let server = "https://team.example.org";

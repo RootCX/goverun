@@ -72,6 +72,7 @@ impl Terminal {
             .unwrap();
         drop(self.cmd);
         let mut steps = self.steps.into_iter().peekable();
+        let mut bytes = Vec::new();
         let mut text = String::new();
         let mut matched = 0;
         let deadline = Instant::now() + Duration::from_secs(22);
@@ -92,10 +93,16 @@ impl Terminal {
             };
             // SAFETY: fd is a valid single descriptor for the whole call.
             let n = unsafe { libc::poll(&mut fd, 1, 25) };
-            if n > 0 && fd.revents & libc::POLLIN != 0 {
+            // The last diagnostic can arrive between a poll timeout and waitpid.
+            // Drain the terminal through EOF (or Linux EIO) even after exit.
+            if n > 0 && fd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
                 match master.read(&mut buf) {
                     Ok(0) => break,
-                    Ok(n) => text.push_str(&String::from_utf8_lossy(&buf[..n])),
+                    Ok(n) => {
+                        bytes.extend_from_slice(&buf[..n]);
+                        text = String::from_utf8_lossy(&bytes).into_owned();
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(e) if e.raw_os_error() == Some(libc::EIO) => break,
                     Err(e) => panic!("{e}"),
                 }
@@ -117,8 +124,11 @@ impl Terminal {
                         }
                     }
                 }
-            } else if child.try_wait().unwrap().is_some() {
-                break;
+            } else if n < 0 {
+                assert_eq!(
+                    std::io::Error::last_os_error().kind(),
+                    std::io::ErrorKind::Interrupted
+                );
             }
         }
         let status = child.wait().unwrap();

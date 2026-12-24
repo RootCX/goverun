@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Release checklist · {app}</title>
+  <style>{style}</style>
+</head>
+<body>
+  <header>
+    <div><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <rect x="3" y="3" width="12" height="12" rx="3"/><rect x="9" y="9" width="12" height="12" rx="3"/>
+    </svg><strong>Goverun</strong><span>/</span><span>{app}</span><small>{email}</small></div>
+  </header>
+  <main>
+    <section><h1>Release checklist</h1><output>{open} open</output></section>
+    <form>
+      <input type="text" aria-label="Task title" maxlength="140" placeholder="What needs doing?" required>
+      <button type="submit" disabled>Add task</button>
+    </form>
+    <p role="alert" hidden></p>
+    <ul>{items}</ul>
+    <p role="status">No tasks yet</p>
+  </main>
+  <script>{script}</script>
+</body>
+</html>

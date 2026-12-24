@@ -1,5 +1,10 @@
 //! Opt-in full-stack checks. Only the randomly named project and its private
 //! test profile are ever handed to lifecycle commands, including cleanup.
+#[cfg(unix)]
+#[path = "common/browser.rs"]
+mod browser;
+#[path = "common/tasks.rs"]
+mod tasks;
 use hmac::{Hmac, Mac};
 use serde_json::{Value, json};
 use sha1::Sha1;
@@ -317,6 +322,30 @@ fn trial_requires_authenticated_get_and_leaves_no_profile() {
     let out = String::from_utf8(response.stdout).unwrap();
     assert!(out.contains("GET /account succeeded") && out.contains("temporary project removed"));
     assert!(!out.contains("/.goverun/login#") && !out.contains("dev@probe.test"));
+    assert!(!t.home().exists());
+}
+
+#[test]
+#[ignore = "requires local Docker, Compose and a built Core image"]
+fn rust_hello_uses_the_web_identity_and_needs_no_database() {
+    let t = Tenant::new();
+    t.success(&["create", "--template", "hello"], None);
+    let response = t
+        .cli()
+        .current_dir(t.root.path().join("hello"))
+        .args(["check", "--trial"])
+        .output()
+        .unwrap();
+    assert!(
+        response.status.success(),
+        "{}",
+        String::from_utf8_lossy(&response.stderr)
+    );
+    assert!(
+        String::from_utf8(response.stdout)
+            .unwrap()
+            .contains("GET / succeeded")
+    );
     assert!(!t.home().exists());
 }
 

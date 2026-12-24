@@ -1,0 +1,16 @@
+[package]
+name = "tasks"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["macros", "rt", "net", "sync", "time"] }
+tokio-postgres = "0.7"
+
+[profile.release]
+strip = true

@@ -12,6 +12,7 @@ mod project;
 mod prompts;
 mod ready;
 mod remote;
+mod templates;
 mod views;
 #[cfg(windows)]
 mod windows;
@@ -56,6 +57,7 @@ fn run(args: &[String]) -> Result<()> {
         cmd if args.iter().any(|a| a == "--help" || a == "-h") => help(cmd),
         "--internal-read-catalog" if args.is_empty() => inspect::postgres::worker()?,
         "up" | "stop" | "down" => local::lifecycle(cmd, args)?,
+        "create" | "init" => templates::command(cmd, args)?,
         "check" => local::check(args)?,
         "ready" => ready::command(args)?,
         "deploy" => deploy::command(args)?,

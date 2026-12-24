@@ -13,8 +13,11 @@ Build and deploy
   goverun up                            Set up Docker Compose, Kubernetes or OpenShift
   goverun guide [--no-browser]          Open the local app menu
   goverun example expenses              Copy and deploy the Expenses app locally
-  goverun init [name]                   Create and deploy a Next.js task list
-  goverun create [name]                 Create the same task list without deploying it
+  goverun init [name] [--app ID]        Create and deploy a Rust task list with PostgreSQL
+  goverun init --template hello         Create and deploy a small Rust app
+  goverun create [name] [--app ID]      Create the task list without deploying it
+  goverun create --template hello       Copy the small Rust app
+  goverun create --template next        Copy the optional Next.js app (its container uses Node.js)
   goverun inspect [directory] [--app ID] [--schema NAME] [--compose SERVICE]
                                         Draft or check governance.json. Use --catalog to see metadata without writing.
                                         --link remembers a local Compose service or loopback URL including its password.
