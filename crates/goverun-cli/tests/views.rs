@@ -105,6 +105,12 @@ fn views_share_one_origin_and_keep_logs_out_of_json() {
     );
     assert!(out.stderr.is_empty());
     assert_eq!(ok(out), "stamp  pod  [31mhello");
+    let (out, calls) = f.invoke(&["logs", "sales_app", "-n2"], reply(json!([])));
+    assert!(out.status.success());
+    assert_eq!(
+        calls[0].route,
+        "GET /api/v1/console/apps/sales_app/logs?count=2"
+    );
 }
 
 #[test]

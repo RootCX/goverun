@@ -156,6 +156,7 @@ fn reset_only_removes_the_selected_legacy_installation() {
         "FROM scratch\n"
     );
     assert!(p.down(&["-v", "-y"]).contains("No local installation"));
+    assert!(p.down(&["-vy"]).contains("No local installation"));
 }
 
 #[test]
@@ -165,6 +166,7 @@ fn reset_requires_consent_and_matching_data() {
     for flags in [
         &["--yes"][..],
         &["-v", "--force"],
+        &["-vyx"],
         &["-v", "shop"],
         &["--server", "https://example.test", "-v", "--yes"],
     ] {

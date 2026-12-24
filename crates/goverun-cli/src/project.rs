@@ -212,11 +212,7 @@ pub fn link(cmd: &str, raw: &[String]) -> Result<()> {
             None => println!("No company deployment link."),
         }
     } else {
-        let args = Args::parse(raw, &["server", "app", "repository"], &[])?;
-        ensure!(
-            args.positional.is_empty(),
-            "Use goverun link --server URL [--app ID] [--repository REGISTRY/REPO]."
-        );
+        let args = Args::options_only(raw, &["server", "app", "repository"], &[])?;
         let policy = policy(&dir)?;
         let declared = policy.as_ref().and_then(|v| v["appId"].as_str());
         let target = Target {
