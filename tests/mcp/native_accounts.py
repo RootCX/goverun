@@ -127,6 +127,7 @@ def main():
         email = setup(environments[0], key)
         assert cli("whoami", "--json")["email"] == email
         assert len(cli("users", "--json")["users"]) == 1
+        assert cli("ps", "--json") == []
         print("PASS real terminal, private password, QR code, manual TOTP and bootstrap")
         user = Person("member@example.test")
         cancelled = cli("users", "invite", user.email, "--json")["invitation"]
@@ -138,6 +139,7 @@ def main():
         activation = staff("activate", "--stdin", data=enrollment)
         assert activation["recovery"] and Path(activation["session"]).stat().st_mode & 0o777 == 0o600
         staff("users", error="403")
+        staff("ps", "--json", error="admin:workloads.read")
         staff("users", "audit", error="403")
         staff("users", "invite", "other@example.test", error="403")
         staff("login", "--stdin", data=dict(email=user.email, password=user.password, code="invalid"), error="401")

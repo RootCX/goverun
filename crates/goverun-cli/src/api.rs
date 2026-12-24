@@ -19,6 +19,14 @@ pub fn safe(text: &str) -> String {
     CONTROLS.replace_all(text, "").into_owned()
 }
 
+pub fn display(value: &Value) -> String {
+    match value {
+        Value::String(s) => safe(s),
+        Value::Null => "—".into(),
+        other => safe(&other.to_string()),
+    }
+}
+
 pub fn uuid(text: &str) -> bool {
     Uuid::try_parse(text).is_ok_and(|id| id.to_string() == text)
 }

@@ -7,7 +7,7 @@ pub use manage::mapping;
 mod mcp;
 
 use crate::{
-    api::{Core, safe, selected_server, session_file},
+    api::{Core, display, safe, selected_server, session_file},
     args::Args,
     platform::{atomic_write, private_dir, profile},
     remote,
@@ -20,14 +20,6 @@ fn random<const N: usize>() -> Result<[u8; N]> {
     let mut bytes = [0; N];
     getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("Cannot obtain secure randomness."))?;
     Ok(bytes)
-}
-
-fn display(value: &Value) -> String {
-    match value {
-        Value::String(s) => safe(s),
-        Value::Null => "—".into(),
-        other => safe(&other.to_string()),
-    }
 }
 
 fn save(api: &Core, result: &Value) -> Result<PathBuf> {

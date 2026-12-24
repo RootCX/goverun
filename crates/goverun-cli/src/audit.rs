@@ -133,7 +133,11 @@ pub fn evidence(raw: &[String]) -> Result<()> {
         "Invalid audit response from Core."
     );
     let page: Vec<_> = events.iter().take(100).map(summary).collect();
-    println!("{}", serde_json::to_string_pretty(&page)?);
+    if args.has("json") || !std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+        println!("{}", serde_json::to_string_pretty(&page)?);
+    } else {
+        crate::views::audit(&app, &page, &args, true)
+    }
     if events.len() > page.len() {
         let id = &page[99]["id"];
         eprintln!(

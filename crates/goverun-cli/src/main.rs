@@ -10,6 +10,7 @@ mod platform;
 mod project;
 mod prompts;
 mod remote;
+mod views;
 #[cfg(windows)]
 mod windows;
 use anyhow::{Result, bail};
@@ -28,6 +29,10 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const HELP: &str = include_str!("help.txt");
 
 fn help(command: &str) {
+    if let Some(guide) = views::help(command) {
+        println!("{guide}");
+        return;
+    }
     let prefix = format!("  goverun {command} ");
     let entries: Vec<_> = HELP.lines().filter(|s| s.starts_with(&prefix)).collect();
     if command.is_empty() || entries.is_empty() || matches!(command, "inspect" | "check") {
@@ -53,12 +58,11 @@ fn run(args: &[String]) -> Result<()> {
         "link" | "unlink" => project::link(cmd, args)?,
         "source-hash" => artifact::source_hash(args)?,
         "login" | "logout" | "whoami" | "setup" | "activate" | "recover" | "passkey" | "auth"
-        | "users" | "access" | "roles" | "connections" | "approvals" => {
-            accounts::command(cmd, args)?
-        }
+        | "users" | "roles" | "connections" | "approvals" => accounts::command(cmd, args)?,
         "audit" if args.iter().any(|a| a == "--app" || a.starts_with("--app=")) => {
             audit::evidence(args)?
         }
+        "ps" | "ls" | "describe" | "access" | "audit" | "logs" => views::command(cmd, args)?,
         "action" | "status" | "review" | "approve" | "reject" | "import" | "link-user"
         | "unlink-user" => remote::command(cmd, args)?,
         _ => bail!("Unknown command. Run goverun --help."),
