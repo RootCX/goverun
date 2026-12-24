@@ -13,6 +13,7 @@
     [void][IO.Directory]::CreateDirectory($dest)
     $target = Join-Path $dest 'goverun.exe'
     $tmp = Join-Path $dest ("goverun-" + [guid]::NewGuid().ToString("N") + ".exe")
+    $backup = "$tmp.previous"
     try {
         $url = "https://github.com/RootCX/goverun/releases/download/v$version/$asset"
         & curl.exe -q -fsSL --proto '=https' --proto-redir '=https' --retry 3 $url -o $tmp
@@ -20,13 +21,16 @@
         if ((Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash -ne $expected) { throw 'Goverun checksum mismatch.' }
         $installed = & $tmp --version
         if ($LASTEXITCODE -ne 0 -or $installed -ne $version) { throw 'Unexpected Goverun version.' }
-        if ([IO.File]::Exists($target)) { [IO.File]::Replace($tmp, $target, $null) }
+        if ([IO.File]::Exists($target)) {
+            [IO.File]::Replace($tmp, $target, $backup)
+            [IO.File]::Delete($backup)
+        }
         else { [IO.File]::Move($tmp, $target) }
     } finally {
         if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) }
     }
     $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-    if (($userPath -split ';') -notcontains $dest) {
+    if ($env:GOVERUN_NO_MODIFY_PATH -ne '1' -and ($userPath -split ';') -notcontains $dest) {
         [Environment]::SetEnvironmentVariable('Path', ("$dest;" + $userPath).TrimEnd(';'), 'User')
     }
     if (($env:Path -split ';') -notcontains $dest) { $env:Path = "$dest;" + $env:Path }

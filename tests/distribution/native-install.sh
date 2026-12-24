@@ -4,11 +4,18 @@ set -eu
 binary=${1:?pass the path of a native Goverun binary}
 version=$("$binary" --version)
 root=$(mktemp -d)
-trap 'rm -rf "$root"' EXIT
+cleanup=$(command -v rm)
+trap '"$cleanup" -rf "$root"' EXIT
 export HOME="$root/user home" GOVERUN_INSTALL_DIR="$root/user home/.local/bin"
-export PATH="$root/tools:$GOVERUN_INSTALL_DIR:/usr/bin:/bin"
 export ASSETS="$root/assets"
 mkdir -p "$ASSETS" "$root/tools"
+for tool in sh uname dirname mkdir rmdir mktemp sed cp mv rm ls grep cmp cat tr chmod shasum sha256sum; do
+    if which_tool=$(command -v "$tool"); then ln -s "$which_tool" "$root/tools/$tool"; fi
+done
+export PATH="$root/tools:$GOVERUN_INSTALL_DIR"
+for tool in node npm npx bun cargo rustc; do
+    if command -v "$tool" >/dev/null 2>&1; then exit 1; fi
+done
 for arch in aarch64 x86_64; do
     for os in macos linux windows; do
         suffix=
