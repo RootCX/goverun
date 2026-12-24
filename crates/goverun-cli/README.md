@@ -123,6 +123,8 @@ The check uses Helm and jq locally. It compares all image references, verifies t
 
 The [native distribution workflow](../../.github/workflows/native-distribution.yml) stages binaries on the matching OS and CPU. Direct runs and pull requests that change packaging rehearse the build with non-routable image names. It has read access and cannot publish a release. For production, the caller must provide an artifact named `image-pins` containing the verified multi-architecture `images.json` and set `release` to true.
 
+For Windows distribution builds the workflow sets `-C target-feature=+crt-static` in the Cargo target flags and uses an explicit `--target`. This links the Visual C++ runtime into the CLI. Assembly checks both Windows binaries with LLVM and rejects imports of the separately installed runtime or Node.js.
+
 Use the same image manifest and commit on all six systems. For example, on a Mac run the following in a fresh checkout after setting `GOVERUN_RELEASE_IMAGES` as above.
 
 ```sh

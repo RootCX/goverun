@@ -46,6 +46,9 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
       CARGO_PROFILE_RELEASE_STRIP: symbols
+      # Keep the CLI usable on Windows without a separately installed VC runtime.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+      CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
       GOVERUN_RELEASE_IMAGES: ${{ github.workspace }}/images.json
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -127,6 +130,22 @@ jobs:
           pattern: native-*
           merge-multiple: true
           path: candidates
+      - name: Check Windows imports for external runtimes
+        run: |
+          if ! command -v llvm-objdump >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y llvm
+          fi
+          for binary in candidates/goverun-windows-{aarch64,x86_64}.exe; do
+            echo "$binary"
+            llvm-objdump -p "$binary" > imports.txt
+            grep -i 'DLL Name:' imports.txt
+            grep -Eiq 'DLL Name: +kernel32\.dll' imports.txt
+            if grep -Eiq 'DLL Name: +(vcruntime|msvcp|node|libnode)[^ ]*\.dll' imports.txt; then
+              echo "::error::Unexpected runtime dependency in $binary"
+              exit 1
+            fi
+          done
       - name: Match the six receipts, generate installers and verify the downloads
         run: |
           cargo build --locked -p goverun-cli --example release
