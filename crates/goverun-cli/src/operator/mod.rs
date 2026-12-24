@@ -5,6 +5,7 @@ mod network;
 mod pki;
 mod setup;
 mod values;
+mod workload;
 pub use setup::install;
 
 use crate::args::Args;
@@ -40,6 +41,14 @@ pub fn command(raw: &[String]) -> Result<()> {
         }
         return bootstrap::command(args);
     }
+    if help
+        && raw
+            .iter()
+            .any(|a| matches!(a.as_str(), "deploy" | "sync" | "revoke"))
+    {
+        println!("{}", workload::USAGE);
+        return Ok(());
+    }
     if help {
         println!("{USAGE}");
         return Ok(());
@@ -47,6 +56,7 @@ pub fn command(raw: &[String]) -> Result<()> {
     let (t, action, rest) = target(raw).map_err(|e| Usage(format!("{e}\n{USAGE}")))?;
     match action {
         "inventory" if rest.is_empty() => inventory::command(&t),
+        "deploy" | "sync" | "revoke" => workload::command(&t, action, rest),
         _ => bail!(Usage(USAGE.to_owned())),
     }
 }

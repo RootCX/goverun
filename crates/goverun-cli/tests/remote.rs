@@ -6,6 +6,9 @@ mod delivery;
 #[path = "common/inventory.rs"]
 mod inventory;
 #[cfg(unix)]
+#[path = "common/kind.rs"]
+mod kind;
+#[cfg(unix)]
 #[path = "common/setup.rs"]
 mod setup;
 #[cfg(unix)]
@@ -322,3 +325,7 @@ fn reviews_require_the_exact_plan_and_status_checks_the_id() {
         "mismatch",
     );
 }
+
+#[cfg(unix)]
+#[path = "common/workload.rs"]
+mod workload;

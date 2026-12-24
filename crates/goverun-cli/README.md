@@ -120,9 +120,29 @@ Run `sh tests/distribution/cluster.sh "$PWD/target/debug/goverun"` with Helm, Op
 
 Run `goverun operator --kubeconfig FILE --context NAME --namespace NAME inventory` as the tenant operator. The JSON report separates active registrations, pending changes, agents, desired images and running containers. It matches Pods to Deployments by owner UID through ReplicaSets. A terminating or orphaned container can still appear in the report. The query runs in a read-only transaction against the tenant PostgreSQL service or its CloudNativePG primary. Failed queries or missing list permissions produce no partial report.
 
+## Tenant applications
+
+Select a dedicated namespace with `goverun operator --kubeconfig FILE --context NAME --namespace NAME` and append one of these commands. The tenant operator needs kubectl and Helm, access to the tenant workloads and a separate Core operator session for deployment.
+
+- `deploy DIRECTORY --token-file FILE` installs the reviewed package in a tenant that accepts external images. Use `--direct-policy FILE` for explicitly approved API routes.
+- `sync DIRECTORY --token-file FILE --deployment UUID` checks the pending deployment and image digest. Include `--source-sha256 HASH` from an independent checkout when required. For reviewed ORM revisions, only supply the image in `workload.json`. Core supplies the approved schema.
+- `revoke APP_ID` denies pending requests, closes application access and removes the workload release.
+
+Both deployment commands accept `--replicas 1|2` and a trusted `--chart PATH`. Two replicas require separate schedulable nodes. The CLI checks pod readiness, placement behind the Service, the operation lock and live authorization before enabling access. After a rollout failure, inspect inventory and the deployment journal before retrying.
+
+[The integration test](tests/common/kind.rs) creates a disposable kind cluster with two workers on a local Docker Engine. It exercises enrollment, permissions, a repeated submission, independent approval by an operator, two replicas, HTTP sign-in and withdrawal of access, audit, SQL registration, direct policy and revocation. It uses a fresh kubeconfig. Run this only on a host where temporary privileged Kubernetes node containers are appropriate. It needs Bash, kind, kubectl, Helm, OpenSSL and Docker with platform-specific image export. First build the Core image as described above.
+
+```sh
+docker build -t goverun-connector:local deploy/onprem/connector
+docker build -t goverun-expenses:local examples/onprem-governance/apps/expenses
+bash tests/distribution/kind.sh
+```
+
+Use `TEST_CORE_IMAGE`, `TEST_CONNECTOR_IMAGE` and `TEST_EXPENSES_IMAGE` for alternate local tags. The script pulls the pinned PostgreSQL and Kubernetes node images if needed. The Python interpreter in the Expenses image belongs to that example application.
+
 ## Remaining migration work
 
 - Extend coverage for mappings, synthetic samples and static archives.
-- Port operator deployment, synchronization, revocation and restoration. Keep third-party application runtimes separate from Goverun.
+- Port operator backup, restoration, metrics and encrypted audit export.
 - Finish replacing the legacy distribution tests, run the complete browser and platform matrix, and compare the results with the shipping CLI.
 - Integrate image publication and native downloads in the release workflow, verify release artifacts and installers, and update the public documentation when the distribution is available.

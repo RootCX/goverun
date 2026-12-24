@@ -1,0 +1,435 @@
+//! Only run via tests/distribution/kind.sh. No access to a developer kubeconfig
+//! or CLI profile. Test accounts enroll through the native account API.
+#[path = "enrollment.rs"]
+mod registration;
+use registration::{authenticate_enrollment, enrollment};
+use serde_json::{Value, json};
+use std::{
+    env, fs,
+    io::{BufRead, BufReader, Write},
+    path::PathBuf,
+    process::{Child, Command, Output, Stdio},
+};
+use uuid::Uuid;
+
+struct Forward(Child);
+impl Drop for Forward {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+struct Cluster {
+    root: PathBuf,
+    context: String,
+}
+
+fn ok(out: Output) -> String {
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+impl Cluster {
+    fn new() -> Self {
+        let name = env::var("TEST_KIND").expect("Use tests/distribution/kind.sh.");
+        assert!(
+            regex::Regex::new("^gv-check-[0-9a-f]{12}$")
+                .unwrap()
+                .is_match(&name)
+        );
+        let root = PathBuf::from(env::var_os("TEST_KIND_STATE").unwrap());
+        assert!(root.is_absolute() && root.join("config").is_file());
+        let tenant = Self {
+            root,
+            context: format!("kind-{name}"),
+        };
+        let address = ok(tenant
+            .kube()
+            .args([
+                "config",
+                "view",
+                "--minify",
+                "-o",
+                "jsonpath={.clusters[0].cluster.server}",
+            ])
+            .output()
+            .unwrap());
+        assert!(
+            address
+                .strip_prefix("https://127.0.0.1:")
+                .is_some_and(|s| s.parse::<u16>().is_ok())
+        );
+        tenant
+    }
+    fn cmd(&self, program: &str, home: &str) -> Command {
+        let mut cmd = Command::new(program);
+        cmd.env_clear()
+            .env("PATH", env::var_os("PATH").unwrap())
+            .env("HOME", &self.root)
+            .env("GOVERUN_HOME", self.root.join(home))
+            .current_dir(&self.root);
+        cmd
+    }
+    fn options(&self, cmd: &mut Command) {
+        cmd.arg("--kubeconfig").arg(self.root.join("config")).args([
+            "--context",
+            &self.context,
+            "--namespace",
+            "gv-test",
+        ]);
+    }
+    fn kube(&self) -> Command {
+        let mut cmd = self.cmd("kubectl", "platform");
+        self.options(&mut cmd);
+        cmd
+    }
+    fn operator(&self, args: &[&str]) -> Output {
+        let mut cmd = self.cmd(env!("CARGO_BIN_EXE_goverun"), "platform");
+        cmd.arg("operator");
+        if args[0] == "bootstrap" {
+            cmd.arg(args[0]);
+            self.options(&mut cmd);
+            cmd.args(&args[1..]);
+        } else {
+            self.options(&mut cmd);
+            cmd.args(args);
+        }
+        cmd.output().unwrap()
+    }
+    fn forward(&self, port: u16) -> (Forward, String) {
+        let mut child = Forward(
+            self.kube()
+                .args([
+                    "port-forward",
+                    "--address=127.0.0.1",
+                    "service/core",
+                    &format!(":{port}"),
+                ])
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let mut line = String::new();
+        let mut reader = BufReader::new(child.0.stdout.take().unwrap());
+        reader.read_line(&mut line).unwrap();
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut reader, &mut std::io::sink());
+        });
+        let addr = line
+            .strip_prefix("Forwarding from ")
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap();
+        assert!(addr.starts_with("127.0.0.1:"));
+        (child, format!("http://{addr}"))
+    }
+    fn account(&self, home: &str, server: &str, args: &[&str], input: Option<Value>) -> Output {
+        let mut child = self
+            .cmd(env!("CARGO_BIN_EXE_goverun"), home)
+            .args(args)
+            .args(["--server", server])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        if let Some(data) = input {
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(data.to_string().as_bytes())
+                .unwrap();
+        }
+        child.wait_with_output().unwrap()
+    }
+    fn sql(&self, query: &str) -> String {
+        let mut child = self.kube().args(["exec", "-i", "deploy/postgres", "--", "sh", "-ec",
+            r#"export PGPASSWORD="$POSTGRES_PASSWORD"; exec psql -XqAt -v ON_ERROR_STOP=1 -h /tmp -U rootcx -d rootcx"#])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(query.as_bytes())
+            .unwrap();
+        ok(child.wait_with_output().unwrap())
+    }
+    fn check_portal(&self, link: &str, revoke: impl FnOnce()) {
+        let url = url::Url::parse(link).unwrap();
+        let host = "portal.apps.example.test";
+        assert_eq!(url.host_str(), Some(host));
+        let (_proxy, web) = self.forward(9101);
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .build()
+            .unwrap();
+        // Keep the advertised Host and Origin, but only connect to our port-forward.
+        let exchange = || {
+            client
+                .post(format!("{web}{}", url.path()))
+                .header("Host", host)
+                .header("Origin", format!("https://{host}"))
+                .body(url.fragment().unwrap().to_owned())
+                .send()
+                .unwrap()
+        };
+        let response = exchange();
+        assert_eq!(response.status(), 204);
+        let cookie = response.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        assert!(!exchange().status().is_success());
+        let visit = || {
+            client
+                .get(format!("{web}/"))
+                .header("Host", host)
+                .header("Origin", format!("https://{host}"))
+                .header("Cookie", cookie)
+                .send()
+                .unwrap()
+        };
+        let response = visit();
+        assert_eq!(response.status(), 200);
+        assert!(response.text().unwrap().trim() == "Hello, dev@example.test!");
+        revoke();
+        assert_eq!(visit().status(), 403);
+    }
+    fn image(&self, name: &str) -> String {
+        fs::read_to_string(self.root.join(format!("{name}.image"))).unwrap()
+    }
+    fn write(&self, file: &str, data: Value) {
+        fs::write(self.root.join(file), data.to_string()).unwrap();
+    }
+    fn report(&self) -> Value {
+        serde_json::from_str(&ok(self.operator(&["inventory"]))).unwrap()
+    }
+}
+
+#[test]
+#[ignore = "uses the private disposable kind cluster from tests/distribution/kind.sh"]
+fn native_deploy_sync_revoke() {
+    let t = Cluster::new();
+    t.write("tenant.json",json!({
+        "coreImage":t.image("core"), "connectorImage":t.image("connector"), "postgresImage":t.image("postgres"),
+        "coreStorage":"1Gi","postgresStorage":"1Gi","delivery":true,"nativeAuthSecret":"goverun-enrollment",
+        "webIngress":{"domain":"apps.example.test","className":"test","tlsSecret":"wildcard",
+            "namespaceLabels":{"kubernetes.io/metadata.name":"ingress-system"},"podLabels":{"app":"ingress"}}
+    }));
+    eprintln!("Provisioning isolated tenant and two workload identities.");
+    ok(t.operator(&[
+        "bootstrap",
+        "--pki",
+        "pki",
+        "--direct",
+        "--app",
+        "expenses",
+        "--app",
+        "portal",
+        "--enroll",
+        "--install",
+        "--values",
+        "tenant.json",
+    ]));
+    let (_api, server) = t.forward(9100);
+    let mut data = enrollment("admin@example.test");
+    data["organization"] = "Operator integration".into();
+    data["token"] = fs::read_to_string(t.root.join("pki/installation-key"))
+        .unwrap()
+        .trim()
+        .into();
+    authenticate_enrollment(&mut data);
+    let receipt: Value = serde_json::from_str(&ok(t.account(
+        "admin",
+        &server,
+        &["setup", "--stdin"],
+        Some(data),
+    )))
+    .unwrap();
+    let token = receipt["session"].as_str().unwrap();
+    assert!(std::path::Path::new(token).starts_with(t.root.join("admin")));
+    let admin = |args: &[&str]| ok(t.account("admin", &server, args, None));
+    let developer = |args: &[&str]| t.account("developer", &server, args, None);
+    let email = "dev@example.test";
+    let invite: Value =
+        serde_json::from_str(&admin(&["users", "invite", email, "--json"])).unwrap();
+    let mut data = enrollment(email);
+    data["token"] = invite["invitation"].clone();
+    authenticate_enrollment(&mut data);
+    ok(t.account("developer", &server, &["activate", "--stdin"], Some(data)));
+    let image = t.image("portal");
+    fs::create_dir(t.root.join("portal")).unwrap();
+    t.write("portal/workload.json", json!({"image":image}));
+    let submit = |image: &str, request: &str| {
+        developer(&[
+            "deploy",
+            "--app",
+            "portal",
+            "--image",
+            image,
+            "--request-id",
+            request,
+        ])
+    };
+    let sync = |id: &str| {
+        t.operator(&[
+            "sync",
+            "portal",
+            "--token-file",
+            token,
+            "--deployment",
+            id,
+            "--replicas",
+            "2",
+        ])
+    };
+    let status = |id: &str| developer(&["status", id, "--app", "portal"]);
+    eprintln!("Checking scoped delivery, approval, role withdrawal and request IDs.");
+    let denied = submit(&image, &Uuid::new_v4().to_string());
+    assert!(!denied.status.success() && String::from_utf8_lossy(&denied.stderr).contains("403"));
+    admin(&[
+        "roles",
+        "create",
+        "ops-delivery",
+        "admin:workloads.deploy:portal",
+        "app:portal:invoke",
+    ]);
+    let grant = || admin(&["roles", "assign", "ops-delivery", email]);
+    let revoke = || admin(&["roles", "revoke", "ops-delivery", email]);
+    grant();
+    let out_of_scope = developer(&["deploy", "--app", "tasks", "--image", &image]);
+    assert!(
+        !out_of_scope.status.success()
+            && String::from_utf8_lossy(&out_of_scope.stderr).contains("403")
+    );
+    for wrong in [true, false] {
+        let bad = format!("sha256:{}", "0".repeat(64));
+        let pending = ok(submit(
+            if wrong { &bad } else { &image },
+            &Uuid::new_v4().to_string(),
+        ));
+        let id = pending.strip_suffix(" pending").unwrap();
+        if !wrong {
+            revoke();
+        }
+        let rejected = sync(id);
+        assert!(
+            !rejected.status.success()
+                && String::from_utf8_lossy(&rejected.stdout).contains("denied"),
+            "{}",
+            String::from_utf8_lossy(&rejected.stderr)
+        );
+        if !wrong {
+            grant();
+        }
+        assert_eq!(
+            String::from_utf8(status(id).stdout).unwrap().trim(),
+            format!("{id} denied")
+        );
+    }
+    let request = Uuid::new_v4().to_string();
+    let pending = ok(submit(&image, &request));
+    let id = pending.strip_suffix(" pending").unwrap();
+    assert_eq!(ok(submit(&image, &request)), pending);
+    let conflict = submit(&image, &Uuid::new_v4().to_string());
+    assert!(
+        !conflict.status.success() && String::from_utf8_lossy(&conflict.stderr).contains("409")
+    );
+    eprintln!("Synchronizing two approved replicas with the embedded workload chart.");
+    assert_eq!(ok(sync(id)), format!("{id} applying\n{id} deployed"));
+    assert!(!sync(id).status.success());
+    assert_eq!(ok(status(id)), format!("{id} deployed"));
+    assert_eq!(ok(submit(&image, &request)), format!("{id} deployed"));
+    let report = t.report();
+    assert_eq!(
+        report["running"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["deployment"] == "rx-portal"
+                && c["container"] == "app"
+                && c["ready"] == true)
+            .count(),
+        2
+    );
+    eprintln!("Checking audit, web sign-in, one-time use and live role revocation.");
+    let deployment = Uuid::parse_str(id).unwrap();
+    assert_eq!(t.sql(&format!(
+        "SELECT count(*) FROM rootcx_system.oci_deployments d JOIN pooled.http_audit a ON a.trace=d.id
+         WHERE d.id='{deployment}' AND d.actor=a.actor AND a.status=202;"
+    )), "1");
+    assert_eq!(
+        t.sql("SELECT count(*) FROM pg_roles WHERE rolname='pool_portal' AND rolcanlogin;"),
+        "0"
+    );
+    t.check_portal(&ok(developer(&["login", "portal"])), || {
+        revoke();
+    });
+    fs::create_dir(t.root.join("expenses")).unwrap();
+    fs::write(
+        t.root.join("expenses/manifest.json"),
+        include_str!("../../../../examples/onprem-governance/apps/expenses/manifest.json"),
+    )
+    .unwrap();
+    t.write("expenses/workload.json",json!({
+        "image":t.image("expenses"),"command":["python3","-B","/sample/pooled.py"],
+        "collections":[{"entity":"notes","select":["id","note_no","tenant","body"],"update":["body"]}],
+        "callbacks":[{"method":"review","entity":"notes","field":"body"}]
+    }));
+    t.write(
+        "routes.json",
+        json!({"POST services":{"permissions":["tool:describe_app"],"tools":["describe_app"]}}),
+    );
+    eprintln!("Installing the SQL application and its explicit direct policy.");
+    ok(t.operator(&[
+        "deploy",
+        "expenses",
+        "--token-file",
+        token,
+        "--direct-policy",
+        "routes.json",
+    ]));
+    let report = t.report();
+    for name in ["expenses", "portal"] {
+        assert!(
+            report["apps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["appId"] == name
+                    && a["active"] == true
+                    && a["workloadRegistered"] == true)
+        );
+    }
+    eprintln!("Revoking both workloads and checking the resulting inventory.");
+    for app in ["expenses", "portal"] {
+        ok(t.operator(&["revoke", app]));
+    }
+    let report = t.report();
+    assert!(
+        !report["apps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["workloadRegistered"] == true)
+    );
+    assert!(
+        !report["deployments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["name"].as_str().unwrap().starts_with("rx-"))
+    );
+}
