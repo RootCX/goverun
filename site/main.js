@@ -330,7 +330,7 @@ $('copy').hidden = false
   new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; start() }, {threshold: .4}).observe(map)
 }
 
-// Shared by the 2 demonstrations below: a pointer, a current caption and a loop that runs only on screen.
+// Shared by the demonstrations below: a loop that runs only on screen, a pointer, a current caption and a dot.
 const demonstration = (stage, steps) => {
   let run = 0, visible = false
   const play = async () => {
@@ -349,15 +349,37 @@ const demonstration = (stage, steps) => {
     else run++
   }, {threshold: .4}).observe(stage)
 }
+const centerOf = (stage, element) => {
+  const outer = stage.getBoundingClientRect(), r = element.getBoundingClientRect()
+  return [r.left - outer.left + r.width / 2, r.top - outer.top + r.height / 2]
+}
 const pointAt = (stage, target) => {
   const pointer = stage.querySelector('.pointer')
-  const outer = stage.getBoundingClientRect(), r = target.getBoundingClientRect()
-  pointer.style.transform = `translate(${r.left - outer.left + r.width / 2}px,${r.top - outer.top + r.height / 2}px)`
+  const [x, y] = centerOf(stage, target)
+  pointer.style.transform = `translate(${x}px,${y}px)`
   pointer.removeAttribute('hidden')
 }
 const markCaption = (stage, current) => {
   const captions = stage.parentElement.querySelectorAll('.gestures li')
   captions.forEach((caption, i) => caption.classList.toggle('current', i === current))
+}
+const setActive = (stage, ...items) => {
+  for (const item of stage.querySelectorAll('.active')) item.classList.remove('active')
+  for (const item of items) item.classList.add('active')
+}
+const iconOf = item => item.querySelector('.px')
+// Sends a dot from the edge of one element to the facing edge of another.
+const sendDot = (stage, from, to, duration, ...classes) => {
+  const a = from.getBoundingClientRect(), b = to.getBoundingClientRect()
+  const [ax, ay] = centerOf(stage, from), [bx, by] = centerOf(stage, to)
+  const across = a.top < b.bottom && b.top < a.bottom
+  const start = across ? [ax + Math.sign(bx - ax) * a.width / 2, ay] : [ax, ay + Math.sign(by - ay) * a.height / 2]
+  const end = across ? [bx - Math.sign(bx - ax) * b.width / 2, start[1]] : [ax, by - Math.sign(by - ay) * b.height / 2]
+  const dot = document.createElement('i')
+  dot.classList.add('dot', ...classes)
+  stage.append(dot)
+  const frames = [start, end].map(([x, y]) => ({transform: `translate(${x}px,${y}px)`}))
+  dot.animate(frames, {duration, fill: 'forwards'}).finished.then(() => dot.remove())
 }
 
 // The access board, in 3 scenes: one access changes, Jason leaves, then Amy takes the free line.
@@ -425,4 +447,153 @@ const markCaption = (stage, current) => {
     [() => { markCaption(vault, 2); pointAt(vault, account) }, 550],
     [() => open(true), 2600],
   ])
+}
+
+// From isolation to live, in 3 scenes: teams fill the rooms, IT approves 2 apps and refuses 1, then the list names who did what.
+{
+  const release = document.querySelector('.release')
+  const rooms = [...release.querySelectorAll('.room')]
+  const gate = release.querySelector('.gate')
+  const live = release.querySelector('.live')
+  const arrivals = [...live.querySelectorAll('.new')]
+  const crossing = 850
+
+  const reset = () => {
+    for (const room of rooms) room.className = 'room empty'
+    for (const row of arrivals) row.classList.add('waiting')
+    live.classList.add('quiet')
+  }
+  // The app leaves its room, passes through Goverun, then takes its line in the list.
+  const ship = (room, row) => {
+    const app = room.querySelector('.app'), traveller = app.cloneNode(true)
+    const stops = [app, gate, row.querySelector('.app')].map(stop => centerOf(release, stop))
+    const half = app.offsetWidth / 2
+    traveller.classList.add('traveller')
+    release.append(traveller)
+    room.className = 'room empty'
+    const frames = stops.map(([x, y]) => ({transform: `translate(${x - half}px,${y - half}px)`}))
+    traveller.animate(frames, {duration: crossing, easing: 'linear', fill: 'forwards'}).finished.then(() => {
+      traveller.remove()
+      row.classList.remove('waiting')
+    })
+  }
+  const approve = (room, row) => [
+    [() => pointAt(release, room), 450],
+    [() => room.classList.add('approved'), 300],
+    [() => ship(room, row), crossing + 100],
+  ]
+
+  if (!still) demonstration(release, [
+    [() => { reset(); markCaption(release, 0); release.querySelector('.pointer').setAttribute('hidden', '') }, 350],
+    ...rooms.map(room => [() => room.classList.remove('empty'), 200]),
+    [() => {}, 900],
+
+    [() => markCaption(release, 1), 0],
+    ...approve(rooms[0], arrivals[0]),
+    ...approve(rooms[2], arrivals[1]),
+    [() => pointAt(release, rooms[4]), 450],
+    [() => rooms[4].classList.add('refused'), 1100],
+
+    [() => { markCaption(release, 2); live.classList.remove('quiet') }, 2800],
+  ])
+}
+
+// The audit log, in 3 scenes: an entry shows what changed, then who did it and by what right, then a refusal shows the same proof.
+{
+  const journal = document.querySelector('.journal')
+  const entries = [...journal.querySelectorAll('.entries li')]
+  const [change, refusal] = journal.querySelectorAll('.proof')
+  const [changed, refused] = [entries[2], entries[5]]
+
+  const pick = entry => {
+    for (const other of entries) other.classList.toggle('picked', other === entry)
+  }
+  const hide = proof => { for (const part of proof.children) part.classList.remove('lit') }
+  const reset = () => {
+    for (const entry of entries) entry.classList.add('waiting')
+    pick(null)
+    hide(change)
+    hide(refusal)
+    journal.querySelector('.pointer').setAttribute('hidden', '')
+  }
+  const choose = entry => [
+    [() => pointAt(journal, entry.querySelector('b')), 450],
+    [() => pick(entry), 250],
+  ]
+  const show = (parts, last) => parts.map((part, i) => [() => part.classList.add('lit'), i === parts.length - 1 ? last : 400])
+
+  if (still) {
+    hide(refusal)
+    pick(changed)
+  } else demonstration(journal, [
+    [() => { reset(); markCaption(journal, 0) }, 250],
+    ...entries.map(entry => [() => entry.classList.remove('waiting'), 130]),
+    [() => {}, 300],
+    ...choose(changed),
+    ...show([change.children[0]], 1700),
+    [() => markCaption(journal, 1), 0],
+    ...show([...change.children].slice(1), 2000),
+    [() => { markCaption(journal, 2); pick(null); hide(change) }, 0],
+    ...choose(refused),
+    ...show([...refusal.children], 2000),
+  ])
+}
+
+// High availability: server 1 stops, server 2 takes over, then a write reaches the 2 databases left.
+if (!still) {
+  const servers = document.querySelector('.servers')
+  const [first, second, third] = servers.querySelectorAll('.nodes>li')
+  const status = first.querySelector('p span')
+  const [goverun, app, database] = second.querySelectorAll('ul li')
+  const copy = third.querySelector('ul li')
+
+  demonstration(servers, [
+    [() => { first.className = ''; status.textContent = 'In service'; setActive(servers); pointAt(servers, first.querySelector('p')) }, 900],
+    [() => { first.className = 'down'; status.textContent = 'Stopped' }, 700],
+    [() => setActive(servers, goverun, app), 1500],
+    [() => { setActive(servers); sendDot(servers, iconOf(app), iconOf(database), 350) }, 350],
+    [() => { setActive(servers, database); sendDot(servers, iconOf(database), iconOf(copy), 700) }, 700],
+    [() => setActive(servers, database, copy), 2200],
+  ])
+}
+
+// Isolation: a dot stops between 2 apps, then every app reaches Goverun.
+if (!still) {
+  const cells = document.querySelector('.cells')
+  const apps = cells.querySelectorAll('span')
+  const crosses = cells.querySelectorAll('.tick')
+  const goverun = cells.querySelector('b')
+  const block = (app, cross) => [
+    [() => sendDot(cells, app, cross, 400, 'refused'), 400],
+    [() => cross.classList.remove('waiting'), 700],
+  ]
+
+  demonstration(cells, [
+    [() => { for (const cross of crosses) cross.classList.add('waiting') }, 600],
+    ...block(apps[0], crosses[0]),
+    ...block(apps[2], crosses[1]),
+    ...[1, 2].map(() => [() => { for (const app of apps) sendDot(cells, app, goverun, 600) }, 800]),
+    [() => {}, 1000],
+  ])
+}
+
+// Recovery: the backup is made, the old cluster is lost, then the backup becomes a new cluster.
+if (!still) {
+  const steps = document.querySelector('.steps')
+  const [old, backup, fresh] = steps.children
+
+  demonstration(steps, [
+    [() => { setActive(steps); for (const step of steps.children) step.className = 'waiting'; old.className = 'waiting active' }, 700],
+    [() => sendDot(steps, iconOf(old), iconOf(backup), 600), 600],
+    [() => { backup.className = 'active' }, 700],
+    [() => { old.className = 'lost' }, 900],
+    [() => sendDot(steps, iconOf(backup), iconOf(fresh), 600), 600],
+    [() => { fresh.className = 'active' }, 2200],
+  ])
+}
+
+// The enterprise facts light up one group at a time.
+if (!still) {
+  const list = document.querySelector('.all')
+  demonstration(list, [...list.children].map(group => [() => setActive(list, group), 1600]))
 }
