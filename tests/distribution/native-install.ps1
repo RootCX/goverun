@@ -15,6 +15,14 @@ $label = switch ($architecture) {
 }
 $script:corrupt = $false
 function Invoke-GoverunOfflineDownload {
+    if ($args[-1] -eq 'https://github.com/RootCX/goverun/releases/latest/download/install.ps1') {
+        if ($script:interrupted) {
+            $global:LASTEXITCODE = 18
+            return 'throw "Executed an incomplete installer."'
+        }
+        $global:LASTEXITCODE = 0
+        return $script:offlineInstaller
+    }
     $source = $args[-3]
     $destination = $args[-1]
     if ($source -ne "https://github.com/RootCX/goverun/releases/download/v$script:expectedCandidate/goverun-windows-$label.exe" -or $args[-2] -ne '-o') {
@@ -36,7 +44,8 @@ function Invoke-GoverunInstaller([string]$Candidate) {
     if ($text.Contains('curl.exe') -or !$text.Contains('& Invoke-GoverunOfflineDownload ')) {
         throw 'Unexpected installer transport.'
     }
-    & ([scriptblock]::Create($text))
+    $script:offlineInstaller = $text
+    $script = Invoke-GoverunOfflineDownload -q -fsSL --proto '=https' --proto-redir '=https' https://github.com/RootCX/goverun/releases/latest/download/install.ps1 | Out-String; if ($LASTEXITCODE -ne 0) { throw 'Download failed' }; & ([scriptblock]::Create($script))
 }
 
 function Assert-GoverunUnsafeProfileRefused {
@@ -58,6 +67,14 @@ try {
             throw "Unexpected external tool on the test PATH ($tool)."
         }
     }
+    $script:interrupted = $true
+    try {
+        Invoke-GoverunInstaller $release
+        throw 'Accepted an incomplete download.'
+    } catch {
+        if ($_.Exception.Message -ne 'Download failed') { throw }
+    }
+    $script:interrupted = $false
     Invoke-GoverunInstaller $release
     $installedPath = Join-Path $env:GOVERUN_INSTALL_DIR 'goverun.exe'
     if ((& goverun.exe --version) -ne $release) { throw 'Installed version mismatch.' }

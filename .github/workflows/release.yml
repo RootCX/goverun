@@ -287,7 +287,7 @@ jobs:
           Install Goverun VERSION on macOS and Linux with a single command.
 
           ```sh
-          curl -q -fsSL --proto '=https' --proto-redir '=https' https://github.com/RootCX/goverun/releases/download/vVERSION/install.sh | sh
+          goverun_install=$(curl -q -fsSL --proto '=https' --proto-redir '=https' https://github.com/RootCX/goverun/releases/download/vVERSION/install.sh) && sh -c "$goverun_install"
           ```
 
           On Windows, run this command in PowerShell.
@@ -296,10 +296,10 @@ jobs:
           $script = curl.exe -q -fsSL --proto '=https' --proto-redir '=https' https://github.com/RootCX/goverun/releases/download/vVERSION/install.ps1 | Out-String; if ($LASTEXITCODE -ne 0) { throw 'Download failed' }; & ([scriptblock]::Create($script))
           ```
 
-          Both installers select the native executable and check its version and SHA-256. Run the same command to reinstall. You can also download the binary for your OS and CPU directly. Run `goverun` to start. Local deployments require Docker with Linux containers and Compose 2.33.1 or later.
+          Both installers select the native executable and check its version and SHA-256. Run the same command to reinstall. You can also download the binary for your OS and CPU directly. Run `goverun up` to start. Local deployments require Docker with Linux containers and Compose 2.33.1 or later.
 
-          - **Explore governance** with [Expenses](https://github.com/RootCX/goverun/tree/vVERSION/examples/expenses). Give a second account read access, try to submit a receipt, change the permissions and check the audit log.
-          - **Deploy an existing app** to a temporary environment. Verify sign-in and database access before you deploy locally.
+          - **Try a demo app** with [Expenses](https://github.com/RootCX/goverun/tree/vVERSION/examples/expenses). Give a second account read access, try to submit a receipt, change the permissions and check the audit log.
+          - **Deploy my app** checks your Dockerfile and asks for confirmation before deploying locally.
 
           See the [local setup guide](https://github.com/RootCX/goverun/tree/vVERSION#try-goverun-locally) for supported platforms and Docker settings.
 

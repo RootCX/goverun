@@ -27,7 +27,7 @@ Both profiles use PgBouncer, pg_cron and pgmq.
 
 Install one Helm release per namespace. The `goverun` chart runs Core and PostgreSQL and configures HTTPS routing and network policies. The same chart can run the build controller and create a dedicated build namespace. The operator manages app releases separately, so a team can deploy an app without upgrading the server.
 
-You’ll need Helm, kubectl, Node.js 22+, Python 3.11+, OpenSSL and an ingress controller. Your cluster needs a default storage class for ReadWriteOnce volumes and a network plugin that [enforces NetworkPolicies](https://kubernetes.io/docs/concepts/services-networking/network-policies/).
+Install the [native Goverun CLI](../../cli/README.md#install-or-upgrade), Helm, kubectl and OpenSSL 3. You’ll also need an ingress controller. Your cluster needs a default storage class for ReadWriteOnce volumes and a network plugin that [enforces NetworkPolicies](https://kubernetes.io/docs/concepts/services-networking/network-policies/).
 
 ### Choose an isolation profile
 
@@ -58,7 +58,7 @@ The default `components: all` runs the enabled services together. For a separate
 
 ### Guided installation
 
-Run `npx goverun` and choose **Install Goverun for your team**. Select Kubernetes or OpenShift, a trusted context and a dedicated namespace. For K3s, choose **Kubernetes** and check the same cluster requirements below. **Set up a new organization** installs the bundled chart with passkeys, one Core, one PostgreSQL instance and isolated Git builds. These defaults apply to the guide. Direct Helm installs require [explicit build settings](#enable-source-builds).
+Run `goverun up` and choose **Kubernetes** or **OpenShift**. Select a trusted context and a dedicated namespace. For K3s, choose **Kubernetes** and check the same cluster requirements below. **Set up a new organization** installs the bundled chart with passkeys, one Core, one PostgreSQL instance and isolated Git builds. These defaults apply to the guide. Direct Helm installs require [explicit build settings](#enable-source-builds).
 
 Before starting, prepare the following.
 
@@ -76,7 +76,7 @@ Create an administrator passkey and choose to prepare an app. The guide provisio
 Run these commands in one Bash session. Replace `onprem` with your Kubernetes context and `tenant-a` with a dedicated namespace. Choose [replication](#replicate-core-and-postgresql) or [OpenID Connect](#connect-your-identity-provider) before bootstrap if you need them.
 
 ```bash
-npm install -g goverun@0.5.0
+goverun --version
 conf="$HOME/.kube/config"
 ctx=onprem
 ns=tenant-a
@@ -1067,7 +1067,7 @@ One scheduler acquires messages. Jobs can run again after a failure. Use idempot
 
 Set `profile=base` or `profile=replicated`. Use the same context and namespace variables as the installation commands.
 
-Use OpenSSL 3 with CMS AES-GCM. Keep the decryption key outside the cluster. Save the SHA-256 receipt, immutable images, exact Helm packages, operator configuration and infrastructure certificates separately. Back up ingress configuration and external services with the platform.
+For a released binary, `goverun resources DIRECTORY` exports the matching Helm packages and `images.json` to a new directory. Set `VERSION=$(goverun --version)` for the matching archive filenames. Use OpenSSL 3 with CMS AES-GCM. Keep the decryption key outside the cluster. Save the SHA-256 receipt, immutable images, exact Helm packages, operator configuration and infrastructure certificates separately. Back up ingress configuration and external services with the platform.
 
 ```bash
 ops=(goverun operator recover --kubeconfig "$conf" --context "$ctx" --namespace "$ns")
@@ -1143,6 +1143,10 @@ Export both logs as encrypted JSONL to storage with independent retention contro
 </details>
 
 ## Test on kind
+
+For the native CLI, follow the [kind test instructions](../../crates/goverun-cli/README.md#tenant-applications). Run `bash tests/distribution/kind.sh` for a base tenant or set `TEST_KIND_MANAGED=1` for CloudNativePG and replicated Core. Both exercises include deployment, revocation and encrypted backup and restoration.
+
+### Additional platform tests
 
 Run either suite from the repository root with a local Docker socket, kind, Helm, kubectl compatible with Kubernetes 1.36, Rust, Python 3.11+, Node.js, npm, curl, `psql` and OpenSSL 3. Use a fresh output path for each run.
 

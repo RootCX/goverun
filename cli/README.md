@@ -1,49 +1,51 @@
 # Goverun CLI
 
-Run the interactive guide with Node.js 22.20 or later.
+## Install or upgrade
+
+The native CLI targets x86-64 and ARM64. These commands require the [latest release](https://github.com/RootCX/goverun/releases/latest) to include both native installers. Until the first native release, [run the CLI from this checkout](../crates/goverun-cli/README.md#working-from-source).
+
+**macOS and Linux**
 
 ```sh
-npx goverun
+goverun_install=$(curl -q -fsSL --proto '=https' --proto-redir '=https' https://github.com/RootCX/goverun/releases/latest/download/install.sh) && sh -c "$goverun_install"
 ```
 
-- **Try Goverun locally** starts [a local organization](#create-your-organization) with Docker Compose 2.33.1+.
-- **Connect to your organization** signs you in or accepts an invitation. Run it from a [Git checkout](#deploy-a-company-app) with a Dockerfile to link the project and confirm a deployment.
-- **Install Goverun for your team** installs the bundled Helm chart on an [existing Kubernetes or OpenShift cluster](../deploy/onprem/README.md#guided-installation). The guide enables isolated Git builds, checks the build worker and HTTPS endpoint, then helps you invite your first developer. You can also use your own Helm values file.
+**Windows PowerShell**
 
-Press Esc to leave a menu. In scripts, running the CLI without arguments prints help. For the commands below, install the CLI version that matches your server with `npm install -g goverun` or prefix each command with `npx`.
+```powershell
+$script = curl.exe -q -fsSL --proto '=https' --proto-redir '=https' https://github.com/RootCX/goverun/releases/latest/download/install.ps1 | Out-String; if ($LASTEXITCODE -ne 0) { throw 'Download failed' }; & ([scriptblock]::Create($script))
+```
+
+The installer downloads the matching executable and checks the SHA-256 digest and version before replacing an existing binary. Run the same command to upgrade. To pin a version, use the commands on its release page. Only run an installer from a source you trust. To review it first, download the script and check its contents before running it.
+
+- On macOS and Linux the default destination is `$HOME/.local/bin`. If needed, add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile and open a new terminal.
+- On Windows, run the command in PowerShell 5.1 or later with `curl.exe` available. The destination is `%LOCALAPPDATA%\Goverun\bin`. The installer updates the user and current process paths. Set `GOVERUN_NO_MODIFY_PATH=1` to skip the persistent path change.
+- Set `GOVERUN_INSTALL_DIR` to an absolute directory to choose a different location. On Windows, use a local drive.
+
+If you used the previous CLI, keep your private profile (`~/.goverun` or `GOVERUN_HOME`), project name (`GOVERUN_PROJECT`, default `goverun-local`) and local ports. The installer only replaces the executable. Check which copy your shell finds with `command -v goverun` on Unix or `Get-Command goverun` in PowerShell. Run `goverun --version` and confirm your existing organization and apps with `goverun whoami` and `goverun ps` once the server is running. If you have been using a source checkout, keep using its [source launcher](../crates/goverun-cli/README.md#working-from-source) for that Compose installation.
+
+Run `goverun up` and choose where to run Goverun.
+
+- **Docker Compose** starts [a local organization](#create-your-organization) on this computer. Start Docker with Compose 2.33.1+ and keep ports `9100` and `9101` free.
+- **Kubernetes** or **OpenShift** opens the [Helm installer](../deploy/onprem/README.md#guided-installation) for an existing cluster. Select your context and namespace, review the settings and confirm before installation. You can also supply your own Helm values.
+
+Press Esc to leave a menu. In scripts, `goverun up` starts the local installation without a platform menu. If your team already runs Goverun, see [Deploy a company app](#deploy-a-company-app).
 
 ## Create your organization
 
-On Windows, use Docker Desktop in Linux container mode and keep your Goverun profile on a private NTFS drive. The CLI uses Windows PowerShell to verify file permissions before reading local credentials.
+On Windows, use Docker Desktop in Linux container mode and keep your Goverun profile on a private NTFS drive. The CLI uses Windows access controls to check profile permissions before reading local credentials.
 
-```sh
-goverun up
-goverun whoami
-```
-
-On first start, enter your organization name and administrator email. In the browser, choose **Create passkey** and confirm with Touch ID, your device PIN or a security key. Return to the terminal to check your account. The CLI saves a private session for that server.
+On first start, enter your organization name and administrator email. In the browser, choose **Create passkey** and confirm with Touch ID, your device PIN or a security key. Return to the terminal to choose an app. The CLI saves a private session for that server.
 
 Keep the local profile and database volume together. The profile contains the encryption keys needed after a restart. Start with a new profile and Compose project if you previously used test identities. Docker access is administrative access. Use [Kubernetes](https://github.com/RootCX/goverun/tree/main/deploy/onprem) for a shared installation.
 
 ## Choose a local setup path
 
-The first interactive `goverun up` opens the guide. You can skip it or return with `goverun guide`. If you started with `npx goverun up`, use `npx goverun guide`.
+Run `goverun up` and choose **Docker Compose** to start or resume your local setup.
 
-**Explore governance** copies [Expenses](../examples/expenses) to `./expenses` and deploys it locally after confirmation. The guide uses your administrator account and an optional second account with its own sign-in method. Use an address you control. The account stays in your local organization after the guide ends.
-
-Open the second link in a private window. Try to add an expense with read access, grant write access, then try again. Revoke access and refresh the page. Inspect the results with these commands.
-
-```sh
-goverun describe expenses
-goverun access expenses
-goverun audit expenses --changes
-goverun audit expenses --denied
-goverun users audit
-```
-
-**Deploy an existing app** accepts a local project path. The trial builds and runs your Dockerfile, checks anonymous and signed-in access, then removes the temporary project. For apps with `governance.json`, choose a read-only route that queries PostgreSQL. Only run code you trust locally. The guide asks before deploying to your local server, even when the checkout has a company link.
-
-If you need to adapt your app first, press Enter at the directory prompt for [skill setup](#use-your-own-app). Choose **Finish setup** to leave without deploying anything.
+- **Try a demo app** runs the bundled [expense tracker](../examples/expenses) without writing to your current folder. Add a receipt. To test permissions, use a second email address you control and open the second account in a private window. The guide walks you through a denied write, a successful write, revocation and the audit log. Both accounts stay in your local organization.
+- **Deploy my app** asks for a [project folder](#use-your-own-app). Confirm the app name and local destination before Docker builds your code. The app opens with your local account even if your project also has a company link.
+- **Finish setup** leaves Goverun running without deploying an app.
 
 ## Stop or reset a local installation
 
@@ -123,11 +125,14 @@ For a forgotten password, run `goverun recover` with your recovery code and auth
 
 ## Use your own app
 
-Install the CLI globally and add the [Goverun skill](https://github.com/RootCX/goverun/tree/main/skills/goverun) bundled with the CLI. When prompted, choose your [coding agent](https://github.com/vercel-labs/skills/blob/main/docs/agents.md).
+Choose **Docker Compose** and **Deploy my app** in `goverun up`. Select a trusted folder with a [Dockerfile](../examples/hello-rust/Dockerfile). The server must listen on `0.0.0.0:8080` inside the container. For apps with `governance.json`, the guide checks a read-only page that queries PostgreSQL in a temporary environment first.
+
+### Optional setup with a coding agent
+
+Install the bundled [Goverun skill](../skills/goverun/SKILL.md) into a new `~/.agents/skills/goverun` directory. For an agent with a different skills folder, pass a new destination directory to the command.
 
 ```sh
-npm install -g goverun
-npx skills add "$(npm root -g)/goverun" -g
+goverun skill install
 ```
 
 Open your app’s directory in a new agent session and send this prompt.
@@ -136,12 +141,19 @@ Open your app’s directory in a new agent session and send this prompt.
 Use the Goverun skill to connect my existing app.
 ```
 
-Review the changes and run `goverun up`, then `goverun deploy --local` for a local deployment. Start Docker with Compose 2.33.1+ and keep ports `9100` and `9101` free. The skill checks a fresh deployment in a temporary Docker project and removes it after the test.
+Review the changes and choose **Deploy my app** in the local setup menu. Start Docker with Compose 2.33.1+ and keep ports `9100` and `9101` free. The skill checks a fresh deployment in a temporary Docker project and removes it after the test.
 
 `goverun check` tests startup. Run `goverun check --trial` from the app root to check the saved development link, deploy a temporary copy and verify access before and after sign-in. For ORM apps choose a read-only route that queries PostgreSQL, for example `--probe /account`. The trial checks committed SQL bindings and, for automatic profiles, that two requests use the same profile. Keep Docker and your development database running. The trial covers the first local deployment without sample rows. Manual identity links, upgrades and company approvals require separate checks.
 
-- `goverun init tasks` creates a Next.js task list. Run `goverun login tasks` to open it.
+### Choose an application template
+
+- `goverun init tasks` creates and deploys a Rust task list backed by PostgreSQL. Run `goverun login tasks` to open it.
+- `goverun init hello --template hello` creates and deploys a minimal Rust HTTP server.
+- `goverun create tasks --template static` copies a static HTML page and its Rust API. They share an isolated app origin.
+- `goverun create tasks --template next` copies a Next.js app. The older React archive template is available with `--template vite` for installations accepting frontend archives. Both of these optional applications use Node.js in their own Docker build.
 - `goverun deploy` deploys an existing app. Run it from a directory with a Dockerfile for an HTTP server listening on `0.0.0.0:8080`.
+
+### Inspect a PostgreSQL schema
 
 For PostgreSQL running in a local Compose service named `db`, run `goverun inspect --compose db --link` from the project directory. This uses the default database through its local socket. For a direct connection, set `GOVERUN_DEV_DATABASE_URL` to your migrated development database. The CLI includes a PostgreSQL client.
 
@@ -230,13 +242,13 @@ goverun deploy
 
 Choose **Your organization**. Enter the server URL, sign in or accept an invitation and confirm your app ID. If you just activated your account, wait for the administrator to grant access before sending code. You can also sign in and link explicitly with `goverun login --server URL` and `goverun link --server URL --app ID`.
 
-The CLI sends the committed files in this directory to your server and waits for the build, approval and rollout. You need Git. You don’t need Docker, CI or cluster credentials. For ORM apps, keep the migrated development database available for schema inspection. An independent reviewer must approve the plan.
+In an interactive terminal, `goverun deploy` checks deployment permissions and shows the destination, commit and files. Only confirm when you’re ready to send them. The CLI waits for the build, approval and rollout. You need Git. You don’t need Docker, CI or cluster credentials. For ORM apps, keep the migrated development database available for schema inspection. An independent reviewer must approve the plan.
 
 For operators, `goverun source-hash <directory>` prints the hash of a clean, independently reviewed checkout. Use it with [deployment approval](https://github.com/RootCX/goverun/blob/main/deploy/onprem/README.md#approve-the-image). Each approval names a single deployment ID.
 
 Keep secrets out of Git. The CLI uploads tracked files before the builder applies `.dockerignore`. It refuses dirty checkouts, symlinks, submodules, common credential paths and contexts over 4,096 files or 16 MiB encoded.
 
-If your session expires, the next interactive deployment asks you to sign in again. Track a deployment with the `goverun status` command printed by the CLI.
+After an interruption, run `goverun deploy` again from the same linked directory and profile. The interactive CLI checks the saved request before considering new code, even if your checkout has changed. Use the printed `goverun status` command once a deployment ID is available. If only a request reference is known, share the displayed message with the contact in your invitation. Confirm closure only after they check the request. Opening the published app requires separate access. Use `goverun login APP --server URL` to open it again without rebuilding.
 
 The link stays on this machine and applies only to deployment. Check the target with `goverun link`. Run `goverun deploy --local` for your local installation or `goverun unlink` before switching targets. If your platform team allows [external images](https://github.com/RootCX/goverun/blob/main/deploy/onprem/README.md#automate-deployments), add `--repository registry.example.com/team/portal` to `goverun link` to resolve a CI image with Docker Buildx.
 

@@ -43,6 +43,11 @@ done
 cat > "$root/tools/curl" <<'EOF'
 #!/bin/sh
 set -eu
+if [ "$#" = 7 ] && [ "$7" = "https://github.com/RootCX/goverun/releases/latest/download/install.sh" ]; then
+    if [ "${INTERRUPTED:-}" ]; then printf '%s\n' ': > "$ASSETS/incomplete"'; exit 18; fi
+    cat "$ASSETS/install.sh"
+    exit 0
+fi
 while [ "$#" -gt 3 ]; do shift; done
 test "$1" = "https://github.com/RootCX/goverun/releases/download/v$EXPECTED_VERSION/$EXPECTED_ASSET"
 test "$2" = -o
@@ -51,7 +56,15 @@ if [ -n "${CORRUPT:-}" ]; then printf 'altered' >> "$3"; fi
 EOF
 chmod +x "$root/tools/curl"
 scripts/render-installers.sh "$version" "$ASSETS"
-sh < "$ASSETS/install.sh"
+install_latest() {
+    goverun_install=$(curl -q -fsSL --proto '=https' --proto-redir '=https' https://github.com/RootCX/goverun/releases/latest/download/install.sh) && sh -c "$goverun_install"
+}
+export INTERRUPTED=1
+if install_latest; then exit 1; fi
+test ! -e "$ASSETS/incomplete"
+test ! -e "$GOVERUN_INSTALL_DIR/goverun"
+unset INTERRUPTED
+install_latest
 test "$(goverun --version)" = "$version"
 sh < "$ASSETS/install.sh"
 if CORRUPT=1 sh < "$ASSETS/install.sh" 2>"$root/error"; then exit 1; fi

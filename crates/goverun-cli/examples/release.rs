@@ -272,6 +272,55 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn quickstarts_use_the_rehearsed_commands_and_builtin_examples() {
+        let unix = include_str!("../../../tests/distribution/native-install.sh");
+        let windows = include_str!("../../../tests/distribution/native-install.ps1")
+            .replace("Invoke-GoverunOfflineDownload", "curl.exe");
+        let workflow = include_str!("../../../.github/workflows/release.yml");
+        for doc in [
+            include_str!("../../../README.md"),
+            include_str!("../../../cli/README.md"),
+        ] {
+            for (file, test) in [("install.sh", unix), ("install.ps1", windows.as_str())] {
+                let url =
+                    format!("https://github.com/RootCX/goverun/releases/latest/download/{file}");
+                let line = doc.lines().find(|line| line.contains(&url)).unwrap();
+                assert!(
+                    test.lines().any(|entry| entry.trim() == line),
+                    "The quickstart must match the offline {file} test."
+                );
+                let pinned = line.replace("latest/download", "download/vVERSION");
+                assert!(
+                    workflow.lines().any(|entry| entry.trim() == pinned),
+                    "The release and quickstart installers differ."
+                );
+            }
+            for phrase in [
+                "goverun up",
+                "Docker Compose",
+                "Kubernetes",
+                "OpenShift",
+                "Try a demo app",
+                "Deploy my app",
+                "goverun skill install",
+                "goverun init hello --template hello",
+            ] {
+                assert!(doc.contains(phrase), "Missing {phrase}");
+            }
+            for obsolete in ["npx ", "npm install", "npm root", "npm ci", "node --test"] {
+                assert!(
+                    !doc.contains(obsolete),
+                    "Remove the old requirement for {obsolete}"
+                );
+            }
+        }
+        let hello = include_str!("../../../examples/hello-rust/src/main.rs");
+        let build = include_str!("../../../examples/hello-rust/Dockerfile");
+        assert!(hello.contains("x-goverun-email"));
+        assert!(build.contains("cargo build --locked") && build.contains("USER 65532:65532"));
+    }
+
     fn fixtures(dir: &Path) -> Result<()> {
         for (os, arch) in PLATFORMS {
             let name = asset(os, arch);
