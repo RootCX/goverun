@@ -3,6 +3,9 @@ mod common;
 #[path = "common/delivery.rs"]
 mod delivery;
 #[cfg(unix)]
+#[path = "common/setup.rs"]
+mod setup;
+#[cfg(unix)]
 #[allow(dead_code)]
 #[path = "common/terminal.rs"]
 mod terminal;

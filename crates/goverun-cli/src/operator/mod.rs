@@ -1,6 +1,10 @@
 mod bootstrap;
 mod cluster;
+mod network;
 mod pki;
+mod setup;
+mod values;
+pub use setup::install;
 
 use anyhow::{Result, bail};
 

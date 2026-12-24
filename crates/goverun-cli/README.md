@@ -102,6 +102,14 @@ python3 -B tests/mcp/submissions.py
 python3 -B tests/mcp/verify.py
 ```
 
+## Interactive setup
+
+Run `goverun` in a terminal to start Docker Compose, install on an existing Kubernetes or OpenShift cluster, or connect to an organization. `goverun up` offers the three installation paths. Existing scripts can keep using `up --stdin`.
+
+For a cluster, have kubectl, Helm and OpenSSL available. Select a trusted kubeconfig and context. Use the guided profile for a new organization with passkeys, gVisor or Kata, and independent source approval. A Helm values file supports a custom network, SSO or replication. The installer asks before inspecting cluster resources, preparing credentials and installing the reviewed chart. Keep the tenant PKI directory private and outside the app repository.
+
+The Unix terminal tests use a private kubectl fixture and check both profiles. With `GOVERUN_RELEASE_IMAGES` set to a test manifest, run `cargo test --locked -p goverun-cli --test remote setup:: -- --include-ignored` for real OpenSSL certificates and Helm client previews. No cluster is required.
+
 ## Tenant credentials
 
 Use `goverun operator bootstrap --help` for the noninteractive command. Supply a single trusted kubeconfig, a context, a dedicated namespace and a private PKI directory. Keep an encrypted backup of that directory for renewals. A namespace UID binds each directory to one tenant. The command keeps existing authorities and enrollment keys and refuses simultaneous renewals. It invokes kubectl and OpenSSL for tenant setup and Helm for managed PostgreSQL.
@@ -110,7 +118,7 @@ Run `sh tests/distribution/cluster.sh "$PWD/target/debug/goverun"` with Helm, Op
 
 ## Remaining migration work
 
-- Connect local and cluster onboarding in the welcome menu. Extend coverage for mappings, synthetic samples and static archives.
+- Extend coverage for mappings, synthetic samples and static archives.
 - Replace cluster operator and restoration scripts. Keep third-party application runtimes separate from Goverun.
 - Finish replacing the legacy distribution tests, run the complete browser and platform matrix, and compare the results with the shipping CLI.
 - Integrate image publication and native downloads in the release workflow, verify release artifacts and installers, and update the public documentation when the distribution is available.

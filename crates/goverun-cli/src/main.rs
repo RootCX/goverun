@@ -49,6 +49,9 @@ fn help(command: &str) {
 
 fn run(args: &[String]) -> Result<()> {
     let Some((cmd, args)) = args.split_first() else {
+        if prompts::interactive() {
+            return local::welcome(&args::Args::default(), true);
+        }
         print!("Goverun {VERSION}\n\n{}", include_str!("usage.txt"));
         return Ok(());
     };

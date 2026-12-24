@@ -35,6 +35,10 @@ struct Tenant {
 }
 
 fn enrollment(email: &str) -> Value {
+    json!({"email":email,"password":Uuid::new_v4().to_string()})
+}
+
+fn authenticate_enrollment(data: &mut Value) {
     let mut seed = [0u8; 20];
     getrandom::fill(&mut seed).unwrap();
     let step = SystemTime::now()
@@ -48,7 +52,8 @@ fn enrollment(email: &str) -> Value {
     let offset = (bytes[19] & 15) as usize;
     let digits = (u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap()) & 0x7fffffff)
         % 1_000_000;
-    json!({"email":email,"seed":hex::encode(seed),"code":format!("{digits:06}"),"password":Uuid::new_v4().to_string()})
+    data["seed"] = hex::encode(seed).into();
+    data["code"] = format!("{digits:06}").into();
 }
 
 impl Tenant {
@@ -161,7 +166,32 @@ ENTRYPOINT ["nginx","-g","daemon off;"]
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        if let Some(data) = data {
+        if let Some(mut data) = data {
+            if args == ["up", "--stdin"] {
+                // Image downloads, database initialization and health checks
+                // can take longer than the authenticator's validity window.
+                let client = reqwest::blocking::Client::builder()
+                    .no_proxy()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(std::time::Duration::from_secs(1))
+                    .build()
+                    .unwrap();
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+                while std::time::Instant::now() < deadline {
+                    if child.try_wait().unwrap().is_some() {
+                        return child.wait_with_output().unwrap();
+                    }
+                    if client
+                        .get(format!("http://127.0.0.1:{}/ready", self.port))
+                        .send()
+                        .is_ok_and(|r| r.status().is_success())
+                    {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+                authenticate_enrollment(&mut data);
+            }
             child
                 .stdin
                 .take()

@@ -104,9 +104,11 @@ fn passkey_backup_and_policy_changes_require_administrator_verification() {
     let staff = device(&chrome);
     let url = format!("http://localhost:{}/api/v1/auth/native/passkey#", t.port);
     terminal(&t, &["up", "--no-browser"])
+        .answer("3  OpenShift", "1")
         .answer("Organization name: ", "Local test\n")
         .answer("Administrator email: ", "admin@example.test\n")
         .line(&url, enroll(&owner))
+        .answer("Finish setup", "3")
         .run()
         .success();
     terminal(&t, &["passkey", "add", "--no-browser"])
@@ -183,9 +185,11 @@ fn passkey_onboarding_with_two_private_browsers_and_live_revocation() {
     let revoked = Arc::clone(&member);
     let owner = Arc::clone(&admin);
     let out = terminal(&t, &["up", "--no-browser"])
+        .answer("3  OpenShift", "1")
         .answer("Organization name: ", "Local test\n")
         .answer("Administrator email: ", "admin@example.test\n")
         .line(&passkey, enroll(&admin))
+        .answer("Finish setup", "3")
         .run();
     out.success();
     assert!(t.success(&["whoami"], None).contains("admin@example.test"));

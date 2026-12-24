@@ -82,8 +82,17 @@ pub(super) fn token() -> Result<String> {
 
 pub(super) struct Pki {
     root: PathBuf,
-    _lock: File,
+    lock: File,
 }
+
+impl Drop for Pki {
+    fn drop(&mut self) {
+        // A concurrent fork may briefly retain a duplicate descriptor before
+        // exec. Release explicitly so reopening is safe as soon as we return.
+        let _ = self.lock.unlock();
+    }
+}
+
 impl Pki {
     pub fn open(root: &Path, uid: &str) -> Result<Self> {
         ensure!(!uid.is_empty(), "Missing Kubernetes namespace UID.");
@@ -108,7 +117,7 @@ impl Pki {
         ensure!(marker_uid == uid, "PKI belongs to a different namespace.");
         Ok(Self {
             root: dunce::canonicalize(root)?,
-            _lock: lock,
+            lock,
         })
     }
 
@@ -273,9 +282,11 @@ mod tests {
         let root = temp.path().join("tenant");
         let pki = Pki::open(&root, "first")?;
         let key = pki.enrollment()?;
-        assert!(Pki::open(&root, "first").is_err());
+        let conflict = Pki::open(&root, "first").err().unwrap();
+        assert!(conflict.to_string().contains("Another operation"));
         drop(pki);
-        assert!(Pki::open(&root, "second").is_err());
+        let mismatch = Pki::open(&root, "second").err().unwrap();
+        assert!(mismatch.to_string().contains("different namespace"));
         assert_eq!(Pki::open(&root, "first")?.enrollment()?, key);
         Ok(())
     }

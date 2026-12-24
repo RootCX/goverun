@@ -151,6 +151,14 @@ pub fn lifecycle(cmd: &str, raw: &[String]) -> Result<()> {
         "Choose --totp, --no-browser or --stdin."
     );
     let local = Local::current()?;
+    if cmd == "up"
+        && !local.fixture
+        && !args.has("stdin")
+        && crate::prompts::interactive()
+        && env::var_os("GOVERUN_TOKEN").is_none_or(|v| v.is_empty())
+    {
+        return welcome(&args, false);
+    }
     if cmd == "down" && !local.has_installation()? {
         println!("No local installation to remove. Run goverun up to start.");
         return Ok(());
@@ -161,5 +169,49 @@ pub fn lifecycle(cmd: &str, raw: &[String]) -> Result<()> {
         "stop" => install.stop(),
         "down" => install.down(args.has("volumes"), args.has("yes")),
         _ => unreachable!(),
+    }
+}
+
+pub fn welcome(args: &Args, allow_join: bool) -> Result<()> {
+    let choices = [
+        (
+            "Docker Compose",
+            "Try a sample app or deploy your own on this computer.",
+        ),
+        (
+            "Kubernetes",
+            "Set up Goverun for your team on an existing cluster with Helm.",
+        ),
+        (
+            "OpenShift",
+            "Use Helm with OpenShift networking and security settings.",
+        ),
+        (
+            "Connect to your organization",
+            "Sign in or accept an invitation.",
+        ),
+    ];
+    let Some(choice) = crate::prompts::choose(
+        "Where do you want to run Goverun?",
+        &choices[..if allow_join { 4 } else { 3 }],
+    )?
+    else {
+        return Ok(());
+    };
+    ensure!(
+        env::var_os("GOVERUN_TOKEN").is_none_or(|v| v.is_empty()),
+        "Use an interactive session without GOVERUN_TOKEN."
+    );
+    match choice {
+        0 => {
+            ensure!(
+                env::var_os("GOVERUN_SERVER").is_none(),
+                "Unset GOVERUN_SERVER for local use."
+            );
+            Local::current()?.open()?.up(args, true)?;
+            guide::menu(args)
+        }
+        3 => crate::deploy::company(),
+        _ => crate::operator::install(choice == 2),
     }
 }

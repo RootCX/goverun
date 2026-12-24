@@ -73,12 +73,15 @@ impl Tenant {
         })
     }
     pub fn kube(&self) -> Result<Command> {
+        self.kube_in(&self.namespace)
+    }
+    pub fn kube_in(&self, namespace: &str) -> Result<Command> {
         let mut cmd = tool("kubectl")?;
         cmd.arg("--kubeconfig").arg(&self.config).args([
             "--context",
             &self.context,
             "-n",
-            &self.namespace,
+            namespace,
         ]);
         Ok(cmd)
     }

@@ -1,4 +1,5 @@
 mod interactive;
+pub(crate) use interactive::company;
 mod tracking;
 
 use crate::{
