@@ -2,6 +2,26 @@ use super::*;
 use axum::http::HeaderMap;
 
 #[test]
+fn proxied_forms_keep_their_own_origin_and_private_pages_hide_referrers() {
+    for (proxied, original, expected) in [
+        (true, None, "same-origin"),
+        (true, Some("no-referrer"), "no-referrer"),
+        (true, Some("unsafe-url"), "no-referrer"),
+        (false, None, "no-referrer"),
+        (false, Some("same-origin"), "no-referrer"),
+    ] {
+        let mut headers = HeaderMap::new();
+        if let Some(policy) = original {
+            headers.insert("referrer-policy", HeaderValue::from_static(policy));
+        }
+        headers::response(&mut headers, Uuid::nil(), proxied);
+        assert_eq!(headers["referrer-policy"], expected);
+        assert_eq!(headers.get_all("referrer-policy").iter().count(), 1);
+        assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
+    }
+}
+
+#[test]
 fn route_is_a_single_registered_label_under_the_configured_domain() {
     let c = Config {
         domain: "apps.test".into(),
