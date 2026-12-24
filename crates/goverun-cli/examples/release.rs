@@ -2,7 +2,7 @@
 //! Run stage on the target OS. Assemble only matching, tested artifacts.
 #[path = "../src/bundle.rs"]
 mod bundle;
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "release/curl.rs"]
 mod curl;
 use anyhow::{Context, Result, bail, ensure};

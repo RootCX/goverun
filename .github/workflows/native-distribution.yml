@@ -81,6 +81,12 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell
         run: ./tests/distribution/native-install.ps1 -Binary "target/$env:TARGET/release/goverun.exe"
+      - name: Verify the documented curl.exe command over loopback HTTPS in both PowerShell editions
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:GOVERUN_TEST_BINARY = "$PWD/target/$env:TARGET/release/goverun.exe"
+          cargo test --locked --release --target $env:TARGET -p goverun-cli --example release curl:: -- --ignored
       - name: Install and upgrade in PowerShell Core
         if: runner.os == 'Windows'
         shell: pwsh
@@ -128,6 +134,8 @@ jobs:
           target/debug/examples/release verify dist
           (cd dist && sha256sum -c SHA256SUMS)
           chmod +x dist/goverun-linux-x86_64
+          GOVERUN_TEST_DOWNLOADS="$PWD/dist" GOVERUN_TEST_BINARY="$PWD/dist/goverun-linux-x86_64" \
+            cargo test --locked -p goverun-cli --example release curl:: -- --ignored
           sh tests/distribution/charts.sh "$PWD/dist/goverun-linux-x86_64" "$GOVERUN_RELEASE_IMAGES"
           sh tests/distribution/cluster.sh "$PWD/dist/goverun-linux-x86_64"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

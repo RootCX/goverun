@@ -96,6 +96,12 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell
         run: ./tests/distribution/native-install.ps1 -Binary "target/$env:TARGET/debug/goverun.exe"
+      - name: Verify the documented curl.exe command over loopback HTTPS in both PowerShell editions
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:GOVERUN_TEST_BINARY = "$PWD/target/$env:TARGET/debug/goverun.exe"
+          cargo test --locked --target $env:TARGET -p goverun-cli --example release curl:: -- --ignored
       - name: Install and upgrade in PowerShell Core
         if: runner.os == 'Windows'
         shell: pwsh

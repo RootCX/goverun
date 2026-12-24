@@ -23,21 +23,25 @@ The source launcher keeps Compose state in the checkout's `.goverun` directory a
 
 The tests use temporary profiles, local HTTP listeners, isolated Git repositories and a simulated Docker client. They do not need a developer session. Keep `GOVERUN_HOME` outside the project directory. When exercising Docker fixtures, set it to a new temporary directory and use a project name beginning with `gvrtest`. A profile containing organization settings is rejected for fixture views.
 
-The [native workflow](../../.github/workflows/native-cli.yml) runs the tests on macOS, Linux and Windows for ARM64 and x86-64. The installer tests use local bytes in place of the network response. They check a first installation, an upgrade, and preservation of the prior executable on checksum and version errors. They do not publish anything.
+The [native workflow](../../.github/workflows/native-cli.yml) runs the tests on macOS, Linux and Windows for ARM64 and x86-64. The offline installer tests use local bytes in place of the network response. They check a first installation, an upgrade, and preservation of the prior executable on checksum and version errors. They do not publish anything.
 
 ```sh
 sh tests/distribution/native-install.sh target/debug/goverun
 ```
 
-To check the documented one-liner with real curl on Unix, provide OpenSSL and a candidate binary. The [HTTPS test](examples/release/curl.rs) serves the installer and binary on loopback. A temporary certificate is trusted only by the client process. The test checks redirects, an interrupted download, installation, upgrade and rejection of altered bytes.
+To check the documented one-liner with real curl, provide OpenSSL and a candidate binary. The [HTTPS test](examples/release/curl.rs) serves the installer and binary on loopback. A temporary certificate is trusted only by the client process. The test checks redirects, an interrupted download, installation, upgrade and rejection of altered bytes.
 
 ```sh
 GOVERUN_TEST_BINARY="$PWD/target/debug/goverun" cargo test --locked -p goverun-cli --example release curl:: -- --ignored
 ```
 
-On Windows run the equivalent test in a disposable PowerShell process. It also checks refusal of shared files and directory junctions in a temporary profile.
+On Windows the HTTPS test starts both Windows PowerShell and PowerShell Core. Each invocation of the system `curl.exe` uses the temporary CA with `--cacert`. The offline test also checks refusal of shared files and directory junctions in a temporary profile.
+
+To test a full set of assembled downloads, set `GOVERUN_TEST_DOWNLOADS` to the absolute path of the distribution directory and `GOVERUN_RELEASE_IMAGES` to the same image manifest used to build it. Select the corresponding binary in that directory. The test verifies the set and serves the assembled installer with the loopback origin and temporary trust settings.
 
 ```powershell
+$env:GOVERUN_TEST_BINARY = "$PWD/target/debug/goverun.exe"
+cargo test --locked -p goverun-cli --example release curl:: -- --ignored
 powershell.exe -NoProfile -File tests/distribution/native-install.ps1 -Binary target/debug/goverun.exe
 ```
 
