@@ -32,7 +32,7 @@ pub fn command(raw: &[String]) -> Result<()> {
     let binary = dunce::canonicalize(env::current_exe()?)?;
     let root = dunce::canonicalize(".")?;
     ensure!(
-        !binary.starts_with(&root),
+        !crate::platform::within(&root, &binary),
         "Use an installed Goverun CLI outside the app directory."
     );
     verify(&binary, &root, raw)

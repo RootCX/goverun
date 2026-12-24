@@ -33,7 +33,8 @@ fn outside(project: &Path, home: &Path) -> Result<()> {
         existing = existing.parent().context("Missing profile path.")?
     }
     ensure!(
-        !home.starts_with(project) && !dunce::canonicalize(existing)?.starts_with(project),
+        !crate::platform::within(project, home)
+            && !crate::platform::within(project, &dunce::canonicalize(existing)?),
         "Keep Goverun state outside the build context."
     );
     Ok(())

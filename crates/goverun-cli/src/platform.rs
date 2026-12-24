@@ -57,6 +57,35 @@ pub fn atomic_write(path: &Path, data: impl AsRef<[u8]>) -> Result<()> {
     Ok(())
 }
 
+// Compare full components. The same Windows directory can have differently
+// cased spellings in a profile, a Git checkout and a Docker label.
+pub fn within(root: &Path, path: &Path) -> bool {
+    #[cfg(not(windows))]
+    {
+        path.starts_with(root)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
+        let mut path = path.components();
+        root.components().all(|base| {
+            let Some(candidate) = path.next() else {
+                return false;
+            };
+            let a: Vec<_> = base.as_os_str().encode_wide().collect();
+            let b: Vec<_> = candidate.as_os_str().encode_wide().collect();
+            // SAFETY: Both slices remain live for the call. Win32 path
+            // components are shorter than i32::MAX UTF-16 code units.
+            let order = unsafe {
+                CompareStringOrdinal(a.as_ptr(), a.len() as i32, b.as_ptr(), b.len() as i32, 1)
+            };
+            // If Windows cannot compare the components, assume overlap.
+            order == CSTR_EQUAL || order == 0
+        })
+    }
+}
+
 pub fn executable(name: &str) -> Result<PathBuf> {
     #[cfg(not(windows))]
     return Ok(name.into());
@@ -68,7 +97,7 @@ pub fn executable(name: &str) -> Result<PathBuf> {
                 continue;
             }
             let path = dir.join(format!("{name}.exe"));
-            if path.is_file() && !dunce::canonicalize(&path)?.starts_with(&cwd) {
+            if path.is_file() && !within(&cwd, &dunce::canonicalize(&path)?) {
                 return Ok(path);
             }
         }
@@ -176,4 +205,20 @@ pub fn random<const N: usize>() -> Result<[u8; N]> {
     let mut bytes = [0; N];
     getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("Cannot obtain secure randomness."))?;
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn containment_compares_entire_path_components() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().join("Léa shop");
+        assert!(within(&base, &base));
+        assert!(within(&base, &base.join("private")));
+        assert!(!within(&base, &temp.path().join("Léa shop2")));
+        assert!(!within(&base, temp.path()));
+        #[cfg(windows)]
+        assert!(within(&temp.path().join("LÉA SHOP"), &base.join("private")));
+    }
 }

@@ -26,12 +26,15 @@ fn location(dir: &Path, app: &str, create: bool) -> Result<PathBuf> {
     let root = dunce::canonicalize(dir)?;
     let parent = profile()?.join("sources");
     let msg = "Keep GOVERUN_HOME outside the application directory.";
-    ensure!(!parent.starts_with(&root), "{msg}");
+    ensure!(!crate::platform::within(&root, &parent), "{msg}");
     if create {
         private_dir(&parent)?;
     }
     if parent.try_exists()? {
-        ensure!(!dunce::canonicalize(&parent)?.starts_with(&root), "{msg}");
+        ensure!(
+            !crate::platform::within(&root, &dunce::canonicalize(&parent)?),
+            "{msg}"
+        );
     }
     let id = sha256(serde_json::to_vec(&(root, app))?);
     Ok(parent.join(id))

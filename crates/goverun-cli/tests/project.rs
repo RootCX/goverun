@@ -369,3 +369,32 @@ fn approval_hash_covers_only_committed_blobs_in_git_order() {
     p.commit();
     rejected(p.cli(&["source-hash"]), "private key");
 }
+
+#[cfg(windows)]
+#[test]
+fn remote_docker_cannot_initialize_a_windows_profile() {
+    let p = Project::new();
+    let home = p.0.path().join("test profile");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_goverun"));
+    for (key, _) in std::env::vars_os() {
+        let name = key.to_string_lossy().to_ascii_uppercase();
+        if ["GOVERUN_", "DOCKER_", "COMPOSE_"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+        {
+            command.env_remove(key);
+        }
+    }
+    fs::write(p.dir().join("docker.exe"), "local placeholder").unwrap();
+    let out = command
+        .current_dir(p.dir())
+        .env("GOVERUN_HOME", &home)
+        .env("DOCKER_HOST", "npipe:////remote/pipe/docker_engine")
+        .env("PATH", p.dir())
+        .arg("up")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("local Docker socket"));
+    assert!(!home.join(".goverun/accounts.json").exists());
+}

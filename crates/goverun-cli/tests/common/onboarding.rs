@@ -153,21 +153,156 @@ fn passkey_backup_and_policy_changes_require_administrator_verification() {
         .run()
         .failed("Passkey verification failed");
     t.success(&["users", "enable", email], None);
-    for policy in ["passkey-only", "passkey-preferred"] {
-        terminal(&t, &["auth", "policy", policy, "--no-browser"])
-            .line(&url, enroll(&owner))
-            .run()
-            .success();
-        assert_eq!(t.success(&["auth", "policy"], None).trim(), policy);
-    }
+    drop(backup);
+    drop(staff);
+    strict_policy(&t, &owner, &url, email, &chrome);
     let log: Vec<Value> =
         serde_json::from_str(&t.success(&["users", "audit", "--json"], None)).unwrap();
+    assert!(log.iter().any(|e| e["action"] == "login"
+        && e["method"] == "passkey"
+        && e["actor"] == "totp@example.test"));
+    assert!(
+        log.iter()
+            .any(|e| e["action"] == "passkey" && e["allowed"] == false)
+    );
     assert!(
         log.iter()
             .filter(|e| e["action"] == "mfa-policy" && e["actor"] == "admin@example.test")
             .count()
-            >= 2
+            >= 4
     );
+    let reset = |answer| {
+        terminal(&t, &["down", "-v"])
+            .answer(&format!("Reset {} [y/N]", t.project), answer)
+            .run()
+    };
+    let result = reset("\n");
+    result.success();
+    assert!(result.text.contains("Cancelled. Nothing changed."));
+    assert!(t.success(&["whoami"], None).contains("admin@example.test"));
+    t.success(&["down"], None);
+    t.success(&["up"], None);
+    assert!(t.success(&["whoami"], None).contains("admin@example.test"));
+    reset("y\n").success();
+    assert!(
+        t.success(&["down", "-v", "--yes"], None)
+            .contains("No local installation")
+    );
+}
+
+fn strict_policy(t: &Tenant, owner: &Device, url: &str, staff: &str, chrome: &std::ffi::OsStr) {
+    use super::registration::{authenticate_enrollment, code, enrollment};
+    let other = "totp@example.test";
+    let profile = t.root.path().join("totp employee");
+    let employee = || {
+        let mut cmd = t.cli();
+        cmd.env("GOVERUN_HOME", &profile);
+        cmd
+    };
+    let invite: Value =
+        serde_json::from_str(&t.success(&["users", "invite", other, "--json"], None)).unwrap();
+    let mut credentials = enrollment(other);
+    credentials["token"] = invite["invitation"].clone();
+    authenticate_enrollment(&mut credentials);
+    let response = t.run_with(
+        employee(),
+        &["activate", "--stdin"],
+        Some(credentials.clone()),
+    );
+    assert!(response.status.success());
+    let receipt: Value = serde_json::from_slice(&response.stdout).unwrap();
+    assert!(receipt["recovery"].is_string());
+    let policy = |value: &str| {
+        terminal(t, &["auth", "policy", value, "--no-browser"])
+            .line(url, enroll(owner))
+            .run()
+            .success();
+        assert_eq!(t.success(&["auth", "policy"], None).trim(), value);
+    };
+    terminal(t, &["auth", "policy", "passkey-only", "--no-browser"])
+        .line(url, passkey_step(owner, "Could not complete the request"))
+        .run()
+        .failed("still need a passkey");
+    assert_eq!(
+        t.success(&["auth", "policy"], None).trim(),
+        "passkey-preferred"
+    );
+    t.success(&["users", "disable", other], None);
+    policy("passkey-only");
+    let denied = t.run(&["users", "enable", other], None);
+    assert_eq!(denied.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("409"));
+    for args in [
+        ["roles", "assign", "admin", other],
+        ["roles", "revoke", "admin", "admin@example.test"],
+    ] {
+        assert_eq!(t.run(&args, None).status.code(), Some(1));
+    }
+    policy("passkey-preferred");
+    t.success(&["users", "enable", other], None);
+    t.success(&["roles", "assign", "admin", staff], None);
+    t.success(&["roles", "revoke", "admin", staff], None);
+    let upgrade = device(chrome);
+    let password = credentials["password"].as_str().unwrap();
+    let seed = hex::decode(credentials["seed"].as_str().unwrap()).unwrap();
+    let fresh = code(&seed, 1);
+    let interactive = |args: &[&str]| {
+        let mut cmd = employee();
+        cmd.args(args).arg("--no-browser");
+        Terminal::new(cmd)
+    };
+    let transcript = interactive(&["passkey", "add", "--totp"])
+        .answer("Email: ", &format!("{other}\n"))
+        .answer("Password [hidden]: ", &format!("{password}\n"))
+        .answer("Authenticator code [hidden]: ", &format!("{fresh}\n"))
+        .line(url, enroll(&upgrade))
+        .run();
+    transcript.success();
+    assert!(!transcript.text.contains(password));
+    let identity = || t.run_with(employee(), &["whoami", "--json"], None);
+    let login = || {
+        interactive(&["login"])
+            .line(url, enroll(&upgrade))
+            .run()
+            .success();
+        let reply = identity();
+        assert!(reply.status.success());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&reply.stdout).unwrap()["email"],
+            other
+        );
+    };
+    login();
+    policy("passkey-only");
+    assert_eq!(identity().status.code(), Some(1));
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(8))
+        .build()
+        .unwrap();
+    let recover = json!({"email":other,"currentPassword":password,"recovery":receipt["recovery"],
+        "password":password,"seed":credentials["seed"],"code":credentials["code"]});
+    for (route, body) in [
+        (
+            "login",
+            json!({"email":other,"password":password,"code":code(&seed,0)}),
+        ),
+        ("recover", recover),
+        ("activate", credentials.clone()),
+    ] {
+        let response = client
+            .post(format!(
+                "http://127.0.0.1:{}/api/v1/auth/native/{route}",
+                t.port
+            ))
+            .json(&body)
+            .send()
+            .unwrap();
+        assert_eq!(response.status(), 403, "{route}");
+    }
+    login();
+    policy("passkey-preferred");
 }
 
 #[test]

@@ -8,7 +8,10 @@ pub fn load(project: &Path, file: &Path, contract: &Value) -> Result<Value> {
     ensure!(
         stat.is_file()
             && stat.len() <= 65_536
-            && !dunce::canonicalize(file)?.starts_with(dunce::canonicalize(project)?),
+            && !crate::platform::within(
+                &dunce::canonicalize(project)?,
+                &dunce::canonicalize(file)?
+            ),
         "Provide a regular synthetic JSON file outside the project, up to 64 KiB."
     );
     let samples = serde_json::from_slice(&fs::read(file)?).context("Invalid local sample JSON.")?;

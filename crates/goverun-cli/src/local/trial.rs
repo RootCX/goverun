@@ -247,7 +247,7 @@ pub(super) fn run(base: Local, app: App, path: &str) -> Result<()> {
     let (port, web) = ports(&docker, &base)?;
     let temp = dunce::canonicalize(env::temp_dir())?;
     ensure!(
-        !temp.starts_with(&app.dir),
+        !crate::platform::within(&app.dir, &temp),
         "Keep the temporary directory outside the build context."
     );
     let dir = tempfile::Builder::new()

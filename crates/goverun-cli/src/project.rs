@@ -112,7 +112,9 @@ fn location(dir: &Path, create: bool) -> Result<PathBuf> {
     }
     match fs::symlink_metadata(&parent) {
         Ok(meta) => ensure!(
-            meta.is_dir() && private(&meta) && !dunce::canonicalize(&parent)?.starts_with(&root),
+            meta.is_dir()
+                && private(&meta)
+                && !crate::platform::within(&root, &dunce::canonicalize(&parent)?),
             "Keep the projects directory private and outside the app."
         ),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
