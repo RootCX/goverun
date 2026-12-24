@@ -1,0 +1,12 @@
+  goverun up         Set up Docker Compose, Kubernetes or OpenShift
+  goverun down       Remove local containers. Add -v to reset all local data.
+  goverun login      Sign in to your account
+  goverun users      Manage employees and invitations
+  goverun deploy     Deploy this app
+  goverun ps         List running apps
+  goverun describe   See how this app is governed
+  goverun access     See who can use it
+  goverun audit      Review recent activity
+  goverun logs -f    Follow the app logs
+
+Run goverun --help for all commands.

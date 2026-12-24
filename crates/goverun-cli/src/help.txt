@@ -1,0 +1,76 @@
+Apps and governance
+  goverun ps [-a]                       List apps, status and URLs
+  goverun describe [APP]                Show services, data scopes and row security
+  goverun access [APP] [--user USER]    See who can use an app and what they can do
+  goverun audit [APP]                   See recent activity. Filter by --changes, --denied or --user
+  goverun logs [APP] [-f]               Read or follow application logs
+
+  Omit [APP] inside the app directory. Use --json with ps, describe, access or audit.
+  Use --server URL or set GOVERUN_SERVER to inspect a company server.
+  Run goverun audit --help for examples and filters.
+
+Build and deploy
+  goverun up                            Set up Docker Compose, Kubernetes or OpenShift
+  goverun guide [--no-browser]          Open the local app menu
+  goverun example expenses              Copy and deploy the Expenses app locally
+  goverun init [name]                   Create and deploy a Next.js task list
+  goverun create [name]                 Create the same task list without deploying it
+  goverun inspect [directory] [--app ID] [--schema NAME] [--compose SERVICE]
+                                        Draft or check governance.json. Use --catalog to see metadata without writing.
+                                        --link remembers a local Compose service or loopback URL including its password.
+  goverun check [directory]             Check policy and isolated container startup without deployment
+  goverun check --trial [--app ID] [--probe PATH]  Test a fresh local deployment, sign-in, HTTP and committed ORM bindings
+  goverun deploy [directory]            Choose a destination or deploy to the linked app
+  goverun deploy --local                Use the local installation for this deployment
+  goverun stop                          Pause local services
+  goverun down                          Remove local containers and networks. Keep data.
+  goverun down -v                       Reset the local installation after confirmation
+  goverun down --volumes --yes          Reset without prompting (also -v -y)
+
+Accounts and permissions
+  goverun up [--totp | --no-browser]    Use an authenticator app or open sign-in links manually
+  goverun setup --server URL [--totp]   Initialize a native tenant with its installation key
+  goverun users                         List accounts and pending invitations
+  goverun users audit                   Inspect the last 100 account events
+  goverun users invite|cancel EMAIL      Issue or cancel a private activation code
+  goverun users disable|enable EMAIL     Suspend or restore an account
+  goverun activate [--totp]             Accept an invitation and set up MFA
+  goverun login [--totp | --no-browser] Sign in with a passkey or company SSO
+  goverun passkey add [--totp]          Add a backup passkey or upgrade a TOTP account
+  goverun auth policy [POLICY]          Show or set passkey-preferred or passkey-only
+  goverun login APP                     Get a private link to the app as the signed-in user
+  goverun whoami                        Show your signed-in account
+  goverun logout                        Sign out of the CLI or revoke all native sessions
+  goverun recover [--lost-authenticator] Reset credentials with your recovery code and remaining factor
+  goverun access APP ROLE EMAIL          Set viewer, editor, editor-delete or none
+  goverun roles                         List roles and permissions
+  goverun roles create ROLE PERM...     Create a custom role
+  goverun roles assign|revoke ROLE EMAIL
+  goverun connections [--json]          List your personal MCP authorizations
+  goverun connections revoke ID         Disconnect one of your own authorizations
+  goverun connections --admin [--user UUID | --client ID | --policy KEY] [--after UUID]
+  goverun connections revoke --admin (ID | --user UUID | --client ID | --policy KEY | --all) [--confirm SHA256]
+  goverun connections trace TRACE       Inspect a request with audit access
+  goverun approvals review < proposal.json
+  goverun approvals approve|reject --confirm SHA256 < proposal.json
+  goverun link-user|unlink-user --app APP EMAIL CUSTOMER_ID
+  Use --server URL or GOVERUN_SERVER for a remote account.
+
+Company server
+  goverun source-hash [directory]      Hash a trusted checkout for independent source approval
+  goverun link --server URL [--app ID] [--repository REGISTRY/REPO]
+  goverun link                          Show this directory's deployment target
+  goverun unlink                        Remove only this directory's deployment link
+  goverun login --server URL [--provider ID]   Sign in with your company account
+  goverun login APP --server URL        Print a private sign-in link using that account
+  goverun audit --server URL --app APP [--trace UUID] [--after ID]
+                                        Read a page of governance events for this app
+  goverun deploy [directory] --server URL --app ID --image REPO@sha256:DIGEST [--adoption FILE]
+  goverun import ID FILE --server URL --app APP  Import an approved batch once
+  goverun review ID --server URL --app APP
+  goverun approve|reject ID --plan SHA256 --server URL --app APP
+  goverun link-user|unlink-user --app APP --server URL --plan SHA256 USER_UUID CUSTOMER_ID
+  goverun action NAME --app APP --server URL --record ID --request-id UUID
+  goverun status ID --server URL --app APP
+  For automation, use GOVERUN_TOKEN or --token-file. Add --wait to follow a deployment.
+  goverun operator --help               Manage a tenant as a platform operator

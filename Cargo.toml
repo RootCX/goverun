@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/goverun-cli",
     "core",
     "runtime/client",
     "crates/platform",
