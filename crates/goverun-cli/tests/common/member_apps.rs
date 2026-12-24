@@ -5,7 +5,6 @@ use serde_json::Value;
 use std::{
     fs,
     io::Write,
-    path::Path,
     process::{Command, Stdio},
     time::Duration,
 };
@@ -103,14 +102,7 @@ impl Team {
 
     pub(super) fn probe(&self) -> Web {
         let t = &self.t;
-        // A third-party SQLAlchemy application. This fixture runs only in its
-        // own application container and never in the CLI or its test driver.
-        let dir = t.root.path().join("probe");
-        fs::create_dir(&dir).unwrap();
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/web/fixture");
-        for name in ["manifest.json", "server.py", "Dockerfile"] {
-            fs::copy(source.join(name), dir.join(name)).unwrap();
-        }
+        t.sqlalchemy();
         t.success(&["deploy", "probe"], None);
         let state = t.home().join(".goverun/probe");
         let file = state.join("password");

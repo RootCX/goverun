@@ -5,6 +5,9 @@ use reqwest::{Method, blocking::Client};
 use serde_json::{Value, json};
 use std::{collections::HashMap, fs, thread};
 
+#[path = "member_load.rs"]
+mod load;
+
 struct Directory<'a> {
     team: &'a Team,
     client: Client,
@@ -17,7 +20,47 @@ struct Employee {
     web: Option<Web>,
 }
 
-impl Directory<'_> {
+impl<'a> Directory<'a> {
+    fn new(team: &'a Team) -> Self {
+        Self {
+            team,
+            client: client(),
+            admin: fs::read_to_string(&team.session).unwrap(),
+        }
+    }
+
+    fn provision<T: Send>(&self, create: impl Fn(usize) -> T + Sync) -> Vec<T> {
+        // Keep an Argon2 slot free for interactive users.
+        thread::scope(|s| {
+            let create = &create;
+            let workers: Vec<_> = (0..3)
+                .map(|start| {
+                    s.spawn(move || (start..200).step_by(3).map(create).collect::<Vec<_>>())
+                })
+                .collect();
+            workers
+                .into_iter()
+                .flat_map(|w| w.join().unwrap())
+                .collect()
+        })
+    }
+
+    fn identities(&self) -> HashMap<String, String> {
+        let directory = self.request("accounts", None, Some(&self.admin), 200);
+        directory["users"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|u| u["mfa"] == true)
+            .map(|u| {
+                (
+                    u["email"].as_str().unwrap().to_owned(),
+                    u["id"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    }
+
     fn request(
         &self,
         path: &str,
@@ -42,19 +85,23 @@ impl Directory<'_> {
         }
     }
 
-    fn register(&self, index: usize) -> Employee {
-        let email = format!("employee{index}@example.test");
-        let role = ["editor", "viewer", "editor", "none"][index % 4];
+    fn activate(&self, email: &str) -> String {
         let invite = self.request(
             "accounts/invite",
             Some(json!({"email":email})),
             Some(&self.admin),
             200,
         );
-        let mut data = new_identity(&email);
+        let mut data = new_identity(email);
         data["token"] = invite["invitation"].clone();
         let reply = self.request("auth/native/activate", Some(data), None, 200);
-        let token = reply["accessToken"].as_str().unwrap();
+        reply["accessToken"].as_str().unwrap().to_owned()
+    }
+    fn register(&self, index: usize) -> Employee {
+        let email = format!("employee{index}@example.test");
+        let role = ["editor", "viewer", "editor", "none"][index % 4];
+        let credential = self.activate(&email);
+        let token = credential.as_str();
         let web = if role == "none" {
             self.request("apps/probe/web-session", Some(json!({})), Some(token), 403);
             None
@@ -79,37 +126,9 @@ impl Directory<'_> {
 }
 
 pub(super) fn check(team: &Team) {
-    let dir = Directory {
-        team,
-        client: client(),
-        admin: fs::read_to_string(&team.session).unwrap(),
-    };
-    // Keep an Argon2 slot free for interactive users.
-    let people = thread::scope(|s| {
-        let dir = &dir;
-        let workers: Vec<_> = (0..3)
-            .map(|start| {
-                s.spawn(move || {
-                    (start..200)
-                        .step_by(3)
-                        .map(|i| dir.register(i))
-                        .collect::<Vec<_>>()
-                })
-            })
-            .collect();
-        workers
-            .into_iter()
-            .flat_map(|w| w.join().unwrap())
-            .collect::<Vec<_>>()
-    });
-    let directory = dir.request("accounts", None, Some(&dir.admin), 200);
-    let ids: HashMap<_, _> = directory["users"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|u| u["mfa"] == true)
-        .map(|u| (u["email"].as_str().unwrap(), u["id"].as_str().unwrap()))
-        .collect();
+    let dir = Directory::new(team);
+    let people = dir.provision(|i| dir.register(i));
+    let ids = dir.identities();
     assert_eq!(people.len(), 200);
     assert!(people.iter().all(|p| ids.contains_key(p.email.as_str())));
     assert_eq!(people.iter().filter(|p| p.web.is_some()).count(), 150);
@@ -117,7 +136,7 @@ pub(super) fn check(team: &Team) {
         thread::scope(|s| {
             for person in &people {
                 let Some(web) = &person.web else { continue };
-                let id = ids[person.email.as_str()];
+                let id = &ids[person.email.as_str()];
                 let method = method.clone();
                 s.spawn(move || {
                     let response = web.visit(method.clone(), "/tasks");

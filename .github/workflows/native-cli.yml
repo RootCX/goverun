@@ -22,6 +22,7 @@ on:
       - 'Dockerfile'
       - 'docker/**'
       - 'tests/web/fixture/**'
+      - 'tests/web/isolation.py'
       - 'scripts/install.*.in'
       - 'scripts/render-installers.sh'
       - 'tests/distribution/native-*'

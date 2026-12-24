@@ -8,6 +8,8 @@ mod members;
 #[cfg(unix)]
 #[path = "common/onboarding.rs"]
 mod onboarding;
+#[path = "common/package.rs"]
+mod package;
 #[path = "common/enrollment.rs"]
 mod registration;
 #[path = "common/tasks.rs"]
@@ -119,6 +121,18 @@ ENTRYPOINT ["nginx","-g","daemon off;"]
         dir
     }
 
+    fn sqlalchemy(&self) {
+        // A third-party SQLAlchemy application. This fixture runs only in its
+        // own application container and never in the CLI or its test driver.
+        let dir = self.root.path().join("probe");
+        fs::create_dir(&dir).unwrap();
+        let source =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/web/fixture");
+        for name in ["manifest.json", "server.py", "Dockerfile"] {
+            fs::copy(source.join(name), dir.join(name)).unwrap();
+        }
+    }
+
     fn home(&self) -> PathBuf {
         self.root.path().join("private home")
     }
@@ -218,7 +232,7 @@ impl Drop for Tenant {
             return;
         }
         let result = self.cli().args(["down", "-v", "--yes"]).output();
-        for id in ["probe", "expenses", "portal"] {
+        for id in ["probe", "expenses", "portal", "tasks"] {
             let image = format!("{}-app-{id}:local", self.project);
             let _ = Command::new("docker")
                 .args(["image", "rm", "--no-prune", &image])

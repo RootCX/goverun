@@ -9,6 +9,10 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use uuid::Uuid;
 
+#[cfg(unix)]
+#[path = "transport.rs"]
+pub(super) mod transport;
+
 pub(super) struct Web {
     host: String,
     client: Client,
@@ -24,14 +28,17 @@ impl Web {
             .header(HOST, host)
             .header(ORIGIN, format!("http://{host}"))
     }
-    fn login(t: &Tenant, user: &str) -> Self {
-        let client = Client::builder()
+    fn client() -> Client {
+        Client::builder()
             .no_proxy()
             .redirect(redirect::Policy::none())
             .retry(retry::never())
             .timeout(Duration::from_secs(10))
             .build()
-            .unwrap();
+            .unwrap()
+    }
+    fn login(t: &Tenant, user: &str) -> Self {
+        let client = Self::client();
         let link = t.success(&["login", "probe", user], None);
         let web = Self::exchange(t, client, "probe", &link, true);
         let html = web.page();
@@ -89,7 +96,7 @@ impl Web {
         assert_eq!(page.status(), 200);
         page.text().unwrap()
     }
-    fn post(&self, body: Value) -> Response {
+    pub(super) fn post(&self, body: Value) -> Response {
         self.request(Method::POST, "/tasks")
             .header(COOKIE, &self.cookie)
             .json(&body)
@@ -125,6 +132,27 @@ fn browser_check(t: &Tenant, chrome: &std::ffi::OsStr) {
     b.run("document.documentElement.dataset.beforeReload = '1'");
     b.call("Page.reload", json!({}));
     b.wait("!document.documentElement.dataset.beforeReload && document.querySelector('li span')?.textContent === 'Review UI' && document.querySelector('[aria-checked=true]')?.checked");
+    t.success(&["access", "probe", "editor", "sasha"], None);
+    let link = t.success(&["login", "probe", "sasha"], None);
+    let url = link
+        .lines()
+        .find(|line| line.starts_with(&format!("http://probe.localhost:{}/.goverun/login#", t.web)))
+        .unwrap();
+    let mut second = Browser::launch(chrome);
+    second.call("Page.navigate", json!({"url":url}));
+    second.wait("document.querySelector('small')?.textContent === 'sasha@probe.test' && !document.querySelector('li')");
+    add(&mut second, "Review export");
+    second.wait("document.querySelector('li span')?.textContent === 'Review export' && document.querySelectorAll('li').length===1");
+    b.run("document.documentElement.dataset.beforeReload = '1'");
+    b.call("Page.reload", json!({}));
+    b.wait("!document.documentElement.dataset.beforeReload && document.querySelector('li span')?.textContent === 'Review UI' && document.querySelectorAll('li').length===1");
+    t.success(&["access", "probe", "none", "sasha"], None);
+    second.call("Page.reload", json!({}));
+    second.wait("performance.getEntriesByType('navigation')[0]?.responseStatus===403");
+    assert!(
+        t.success(&["audit", "probe", "--user", "sasha", "--denied"], None)
+            .contains("Denied by Goverun")
+    );
     t.success(&["access", "probe", "none", "alex"], None);
 }
 
