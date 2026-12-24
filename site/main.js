@@ -169,9 +169,9 @@ addEventListener('resize', layout)
 $('copy').addEventListener('click', async () => {
   try {
     await navigator.clipboard.writeText($('command').textContent)
-    $('copy').textContent = 'Copied'
+    $('copy').classList.add('copied')
     $('copied').textContent = 'Command copied'
-    setTimeout(() => { $('copy').textContent = 'Copy'; $('copied').textContent = '' }, 2000)
+    setTimeout(() => { $('copy').classList.remove('copied'); $('copied').textContent = '' }, 2000)
   } catch {
     // No clipboard access: select the command so the visitor can copy it.
     getSelection().selectAllChildren($('command'))
@@ -592,8 +592,22 @@ if (!still) {
   ])
 }
 
-// The enterprise facts light up one group at a time.
+// Each standard in turn lights the facts that help with it.
 if (!still) {
   const list = document.querySelector('.all')
-  demonstration(list, [...list.children].map(group => [() => setActive(list, group), 1600]))
+  const standards = document.querySelector('.standards')
+  const facts = [...list.querySelectorAll('[data-helps]')]
+
+  demonstration(list, [...standards.children].map(standard => [() => {
+    setActive(standards, standard)
+    setActive(list, ...facts.filter(fact => fact.dataset.helps.split(',').includes(standard.textContent)))
+  }, 1900]))
+}
+
+// The standards scroll in a loop. 5 copies cover a 4K screen.
+if (!still) {
+  const list = $('band').firstElementChild
+  for (let i = 0; i < 4; i++) list.after(list.cloneNode(true))
+  for (const copy of [...$('band').children].slice(1)) copy.setAttribute('aria-hidden', 'true')
+  $('band').classList.add('moving')
 }
