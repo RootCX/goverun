@@ -36,6 +36,11 @@ grep -Fq "$core" "$state/tenant.yaml"
 helm template app "$workload" --set appId=portal,gatewayIP=192.0.2.1 \
     --set-string image="$core" > "$state/app.yaml"
 grep -Fq "$connector" "$state/app.yaml"
+grep -Fq 'for port in 8080 15432 8443' "$state/app.yaml"
+helm template app "$workload" --set appId=portal,gatewayIP=192.0.2.1,sqlAccess=false \
+    --set-string image="$core" > "$state/http.yaml"
+grep -Fq 'for port in 8080 8443' "$state/http.yaml"
+if grep -Fq python3 "$state/app.yaml" "$state/http.yaml"; then exit 1; fi
 helm template db "$database" --set-string 'apiCidrs[0]=192.0.2.1/32' \
     --set-string image="registry.invalid/db:16.13@sha256:$(printf '%064d' 1)" > "$state/database.yaml"
 test -s "$state/database.yaml"

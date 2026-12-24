@@ -144,7 +144,11 @@ spec:
           resources: {{ toJson .Values.resources.connector }}
           securityContext: {{ include "rx.security" . }}
           readinessProbe:
-            exec: {command: [python3, -c, "import socket; [socket.create_connection(('127.0.0.1',p),1).close() for p in (8080,{{ if .Values.sqlAccess }}15432,{{ end }}8443)]"]}
+            exec:
+              command:
+                - /bin/bash
+                - -ec
+                - 'for port in 8080 {{ if .Values.sqlAccess }}15432 {{ end }}8443; do : <"/dev/tcp/127.0.0.1/$port"; done'
             timeoutSeconds: 3
           volumeMounts:
             - {name: config, mountPath: /config, readOnly: true}
