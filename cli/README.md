@@ -14,7 +14,7 @@ Press Esc to leave a menu. In scripts, running the CLI without arguments prints 
 
 ## Create your organization
 
-Native Windows support is in preview. Use Windows 11 with Docker Desktop in Linux container mode. Keep your profile on a private NTFS drive. The CLI uses Windows PowerShell to verify file permissions before reading local credentials.
+On Windows, use Docker Desktop in Linux container mode and keep your Goverun profile on a private NTFS drive. The CLI uses Windows PowerShell to verify file permissions before reading local credentials.
 
 ```sh
 goverun up
