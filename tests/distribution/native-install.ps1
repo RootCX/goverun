@@ -28,7 +28,10 @@ function Invoke-GoverunOfflineDownload {
 function Invoke-GoverunInstaller([string]$Candidate) {
     $script:expectedCandidate = $Candidate
     $text = $template.Replace('@VERSION@', $Candidate)
-    $text = $text.Replace('@WINDOWS_X86_64@', $digest).Replace('@WINDOWS_AARCH64@', $digest)
+    $selected = '@WINDOWS_' + $label.ToUpperInvariant() + '@'
+    $text = $text.Replace($selected, $digest)
+    # A swapped checksum must fail even when the asset URL is correct.
+    $text = $text.Replace('@WINDOWS_X86_64@', ('0' * 64)).Replace('@WINDOWS_AARCH64@', ('0' * 64))
     $text = $text.Replace('& curl.exe ', '& Invoke-GoverunOfflineDownload ')
     if ($text.Contains('curl.exe') -or !$text.Contains('& Invoke-GoverunOfflineDownload ')) {
         throw 'Unexpected installer transport.'
