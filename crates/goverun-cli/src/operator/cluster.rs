@@ -106,6 +106,58 @@ impl Tenant {
     pub fn read(&self, args: &[&str]) -> Result<String> {
         self.request(args, None, 45)
     }
+    /// Use the tenant's own PostgreSQL client. Both profiles accept SQL via
+    /// stdin only. CloudNativePG must resolve to the current primary.
+    pub fn sql(&self, sql: &str, seconds: u64) -> Result<String> {
+        let svc: Value = serde_json::from_str(&self.request(
+            &["get", "svc", "postgres", "-o", "json"],
+            None,
+            seconds,
+        )?)?;
+        let selector = svc["spec"]["selector"]
+            .as_object()
+            .context("Missing PostgreSQL selector.")?;
+        if selector.get("cnpg.io/cluster").and_then(Value::as_str) == Some("pg") {
+            let primary = self.request(
+                &[
+                    "get",
+                    "clusters.postgresql.cnpg.io",
+                    "pg",
+                    "-o",
+                    "jsonpath={.status.currentPrimary}",
+                ],
+                None,
+                seconds,
+            )?;
+            ensure!(
+                regex::Regex::new(r"^pg-[1-9][0-9]*$")?.is_match(&primary),
+                "Waiting for the database primary."
+            );
+            return self.request(
+                &[
+                    "exec",
+                    "-i",
+                    &primary,
+                    "-c",
+                    "postgres",
+                    "--",
+                    "psql",
+                    "-XqAt",
+                    "-v",
+                    "ON_ERROR_STOP=1",
+                    "-U",
+                    "postgres",
+                    "-d",
+                    "rootcx",
+                ],
+                Some(format!("SET ROLE rootcx;\n{sql}").into_bytes()),
+                seconds,
+            );
+        }
+        self.request(&["exec","-i","deploy/postgres","--","sh","-ec",
+            r#"export PGPASSWORD="$POSTGRES_PASSWORD"; exec psql -XqAt -v ON_ERROR_STOP=1 -h /tmp -U rootcx -d rootcx"#],
+            Some(sql.as_bytes().to_vec()),seconds)
+    }
     pub fn json(&self, args: &[&str]) -> Result<Value> {
         serde_json::from_str(&self.read(args)?).context("Invalid JSON response from Kubernetes.")
     }

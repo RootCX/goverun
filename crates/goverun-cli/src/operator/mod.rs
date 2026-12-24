@@ -1,12 +1,14 @@
 mod bootstrap;
 mod cluster;
+mod inventory;
 mod network;
 mod pki;
 mod setup;
 mod values;
 pub use setup::install;
 
-use anyhow::{Result, bail};
+use crate::args::Args;
+use anyhow::{Context, Result, bail, ensure};
 
 const USAGE: &str =
     "Usage: goverun operator --kubeconfig FILE --context NAME --namespace NAME COMMAND
@@ -42,5 +44,32 @@ pub fn command(raw: &[String]) -> Result<()> {
         println!("{USAGE}");
         return Ok(());
     }
-    bail!(Usage(USAGE.to_owned()))
+    let (t, action, rest) = target(raw).map_err(|e| Usage(format!("{e}\n{USAGE}")))?;
+    match action {
+        "inventory" if rest.is_empty() => inventory::command(&t),
+        _ => bail!(Usage(USAGE.to_owned())),
+    }
+}
+
+// Cluster selection belongs before the action. Parameter values can also be
+// valid command names, so split only at the first positional argument.
+fn target(raw: &[String]) -> Result<(cluster::Tenant, &str, &[String])> {
+    let mut i = 0;
+    while let Some(arg) = raw.get(i).filter(|a| a.starts_with("--")) {
+        let key = arg.split_once('=').map_or(arg.as_str(), |(k, _)| k);
+        ensure!(
+            matches!(key, "--kubeconfig" | "--context" | "--namespace"),
+            "Unknown cluster option."
+        );
+        i += if arg.contains('=') { 1 } else { 2 };
+    }
+    let action = raw.get(i).context("Choose an operator command.")?;
+    let args = Args::unique(&raw[..i], &["context", "kubeconfig", "namespace"], &[])?;
+    let required = |key: &str| args.get(key).with_context(|| format!("Missing --{key}."));
+    let t = cluster::Tenant::new(
+        required("kubeconfig")?.into(),
+        required("context")?.into(),
+        required("namespace")?.into(),
+    )?;
+    Ok((t, action, &raw[i + 1..]))
 }

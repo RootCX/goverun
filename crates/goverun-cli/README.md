@@ -116,9 +116,13 @@ Use `goverun operator bootstrap --help` for the noninteractive command. Supply a
 
 Run `sh tests/distribution/cluster.sh "$PWD/target/debug/goverun"` with Helm, OpenSSL and jq. Kubernetes and Helm writes go to a temporary fixture. OpenSSL checks the generated certificates and Helm reads the packaged charts locally.
 
+## Tenant inventory
+
+Run `goverun operator --kubeconfig FILE --context NAME --namespace NAME inventory` as the tenant operator. The JSON report separates active registrations, pending changes, agents, desired images and running containers. It matches Pods to Deployments by owner UID through ReplicaSets. A terminating or orphaned container can still appear in the report. The query runs in a read-only transaction against the tenant PostgreSQL service or its CloudNativePG primary. Failed queries or missing list permissions produce no partial report.
+
 ## Remaining migration work
 
 - Extend coverage for mappings, synthetic samples and static archives.
-- Replace cluster operator and restoration scripts. Keep third-party application runtimes separate from Goverun.
+- Port operator deployment, synchronization, revocation and restoration. Keep third-party application runtimes separate from Goverun.
 - Finish replacing the legacy distribution tests, run the complete browser and platform matrix, and compare the results with the shipping CLI.
 - Integrate image publication and native downloads in the release workflow, verify release artifacts and installers, and update the public documentation when the distribution is available.

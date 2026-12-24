@@ -3,6 +3,9 @@ mod common;
 #[path = "common/delivery.rs"]
 mod delivery;
 #[cfg(unix)]
+#[path = "common/inventory.rs"]
+mod inventory;
+#[cfg(unix)]
 #[path = "common/setup.rs"]
 mod setup;
 #[cfg(unix)]

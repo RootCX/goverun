@@ -556,33 +556,52 @@ fn real_schema_link_binding_and_scoped_redeployment() {
         has_column_privilege('pool_probe','probe.tasks','title','UPDATE'),
         has_table_privilege('pool_probe','probe.tasks','DELETE'),
         has_column_privilege('pool_probe','probe.tasks','done','SELECT');";
-    let result = Command::new("docker")
-        .current_dir(&db.dir)
-        .args(["compose", "-p", &t.project, "-f"])
-        .arg(base)
-        .args([
-            "exec",
-            "-T",
-            "-e",
-            "PGPASSWORD=local",
-            "postgres",
-            "psql",
-            "-XqAtw",
-            "-h",
-            "postgres",
-            "-U",
-            "goverun",
-            "-d",
-            "goverun",
-            "-c",
-            privileges,
-        ])
-        .output()
-        .unwrap();
+    let query = |sql: &str| {
+        Command::new("docker")
+            .current_dir(&db.dir)
+            .args(["compose", "-p", &t.project, "-f"])
+            .arg(&base)
+            .args([
+                "exec",
+                "-T",
+                "-e",
+                "PGPASSWORD=local",
+                "postgres",
+                "psql",
+                "-XqAtw",
+                "-h",
+                "postgres",
+                "-U",
+                "goverun",
+                "-d",
+                "goverun",
+                "-c",
+                sql,
+            ])
+            .output()
+            .unwrap()
+    };
+    let result = query(privileges);
     assert!(
         result.status.success(),
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&result.stdout).trim(), "f|f|f|t");
+    let result = query(include_str!("../src/operator/inventory.sql"));
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let registration: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let app = registration["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|app| app["appId"] == "probe")
+        .expect("registered probe");
+    assert_eq!(app["active"], true);
+    assert_eq!(app["workloadRegistered"], true);
+    assert!(registration["pending"].is_array() && registration["agents"].is_array());
 }
