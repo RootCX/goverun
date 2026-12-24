@@ -7,7 +7,7 @@ mod rollout;
 
 use super::{
     Usage,
-    cluster::{Tenant, helm_connection, label, output},
+    cluster::{Tenant, helm_connection, output},
 };
 use crate::{api::hash, args::Args, platform::random, resources};
 use anyhow::{Context, Result, bail, ensure};
@@ -193,20 +193,7 @@ impl<'a> Deployment<'a> {
             .context("Missing Core Service IP.")?
             .parse::<IpAddr>()
             .context("Invalid Core Service IP.")?;
-        let tenant = svc["metadata"]["annotations"]["meta.helm.sh/release-name"]
-            .as_str()
-            .filter(|s| s.split('.').all(label))
-            .context("Check the tenant release name.")?;
-        let v: Value = serde_json::from_str(
-            &output(
-                t.helm()?
-                    .args(["get", "values", tenant, "--all", "-o", "json"]),
-                None,
-                45,
-            )
-            .context("Cannot read the tenant Helm values.")?,
-        )
-        .context("Invalid Helm values.")?;
+        let v = t.helm_values(&t.release(&svc)?)?;
         ensure!(
             opts.request.is_none() || flag(&v["delivery"])?,
             "Enable delivery in the tenant chart first."

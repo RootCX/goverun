@@ -329,3 +329,7 @@ fn reviews_require_the_exact_plan_and_status_checks_the_id() {
 #[cfg(unix)]
 #[path = "common/workload.rs"]
 mod workload;
+
+#[cfg(unix)]
+#[path = "common/recovery.rs"]
+mod recovery;

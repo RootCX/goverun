@@ -97,6 +97,42 @@ impl Tenant {
         Ok(cmd)
     }
 
+    pub fn release(&self, service: &Value) -> Result<String> {
+        let name = service["metadata"]["annotations"]["meta.helm.sh/release-name"]
+            .as_str()
+            .filter(|s| s.split('.').all(label))
+            .context("Check the tenant release name.")?;
+        Ok(name.to_owned())
+    }
+    pub fn helm_values(&self, release: &str) -> Result<Value> {
+        ensure!(release.split('.').all(label), "Invalid release name.");
+        let s = output(
+            self.helm()?
+                .args(["get", "values", release, "--all", "-o", "json"]),
+            None,
+            45,
+        )
+        .context("Cannot read the tenant Helm values.")?;
+        serde_json::from_str(&s).context("Invalid Helm values.")
+    }
+    pub fn primary(&self, seconds: u64) -> Result<String> {
+        let primary = self.request(
+            &[
+                "get",
+                "clusters.postgresql.cnpg.io",
+                "pg",
+                "-o",
+                "jsonpath={.status.currentPrimary}",
+            ],
+            None,
+            seconds,
+        )?;
+        ensure!(
+            regex::Regex::new(r"^pg-[1-9][0-9]*$")?.is_match(&primary),
+            "Waiting for the database primary."
+        );
+        Ok(primary)
+    }
     pub fn request(&self, args: &[&str], body: Option<Vec<u8>>, seconds: u64) -> Result<String> {
         let op = args.first().copied().unwrap_or("command");
         output(self.kube()?.args(args), body, seconds).with_context(|| {
@@ -118,21 +154,7 @@ impl Tenant {
             .as_object()
             .context("Missing PostgreSQL selector.")?;
         if selector.get("cnpg.io/cluster").and_then(Value::as_str) == Some("pg") {
-            let primary = self.request(
-                &[
-                    "get",
-                    "clusters.postgresql.cnpg.io",
-                    "pg",
-                    "-o",
-                    "jsonpath={.status.currentPrimary}",
-                ],
-                None,
-                seconds,
-            )?;
-            ensure!(
-                regex::Regex::new(r"^pg-[1-9][0-9]*$")?.is_match(&primary),
-                "Waiting for the database primary."
-            );
+            let primary = self.primary(seconds)?;
             return self.request(
                 &[
                     "exec",

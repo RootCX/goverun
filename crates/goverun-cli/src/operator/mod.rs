@@ -3,6 +3,7 @@ mod cluster;
 mod inventory;
 mod network;
 mod pki;
+mod recovery;
 mod setup;
 mod values;
 mod workload;
@@ -19,7 +20,7 @@ const USAGE: &str =
   deploy       Install an approved application package
   sync         Apply a reviewed deployment
   revoke       Revoke a deployed application
-  recover      Restore a tenant from a backup";
+  recover      Backups, restoration, audit export and metrics. Run goverun operator recover --help.";
 
 #[derive(Debug)]
 pub struct Usage(pub String);
@@ -40,6 +41,15 @@ pub fn command(raw: &[String]) -> Result<()> {
             return Ok(());
         }
         return bootstrap::command(args);
+    }
+    if let Some((first, args)) = raw.split_first()
+        && first == "recover"
+    {
+        if help {
+            println!("{}", recovery::USAGE);
+            return Ok(());
+        }
+        return recovery::command(args);
     }
     if help
         && raw

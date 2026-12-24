@@ -140,9 +140,18 @@ bash tests/distribution/kind.sh
 
 Use `TEST_CORE_IMAGE`, `TEST_CONNECTOR_IMAGE` and `TEST_EXPENSES_IMAGE` for alternate local tags. The script pulls the pinned PostgreSQL and Kubernetes node images if needed. The Python interpreter in the Expenses image belongs to that example application.
 
+## Tenant monitoring and audit
+
+Run `goverun operator recover --kubeconfig FILE --context NAME --namespace NAME` followed by an export command. Both commands print a single JSON receipt.
+
+- `metrics --textfile health.prom` atomically updates the Prometheus textfile with the desired and ready replicas, plus a timestamp. On CloudNativePG, a failed SQL probe reports `rootcx_tenant_sql_probe_success 0` for the tenant and omits the unavailable counts.
+- `audit --output audit.cms --certificate recipient.pem` streams the audit, HTTP requests, governance evidence, deployments and revisions through OpenSSL 3 CMS encryption. Use a new destination. Keep the receipt with the encrypted file size and SHA-256 digest separately. The application contract is omitted from deployment rows.
+
+The kind test checks the metrics file, decrypts the export with a disposable key and checks the deployment against the recorded trace. The [managed database tests](tests/common/recovery.rs) simulate a lost database probe, an interrupted query and an encryption failure.
+
 ## Remaining migration work
 
 - Extend coverage for mappings, synthetic samples and static archives.
-- Port operator backup, restoration, metrics and encrypted audit export.
+- Port operator backup and restoration.
 - Finish replacing the legacy distribution tests, run the complete browser and platform matrix, and compare the results with the shipping CLI.
 - Integrate image publication and native downloads in the release workflow, verify release artifacts and installers, and update the public documentation when the distribution is available.

@@ -91,7 +91,7 @@ impl Cluster {
     fn operator(&self, args: &[&str]) -> Output {
         let mut cmd = self.cmd(env!("CARGO_BIN_EXE_goverun"), "platform");
         cmd.arg("operator");
-        if args[0] == "bootstrap" {
+        if matches!(args[0], "bootstrap" | "recover") {
             cmd.arg(args[0]);
             self.options(&mut cmd);
             cmd.args(&args[1..]);
@@ -212,6 +212,94 @@ impl Cluster {
     }
     fn write(&self, file: &str, data: Value) {
         fs::write(self.root.join(file), data.to_string()).unwrap();
+    }
+    fn exports(&self, deployment: Uuid) {
+        use sha2::{Digest, Sha256};
+        let receipt: Value = serde_json::from_str(&ok(self.operator(&[
+            "recover",
+            "metrics",
+            "--textfile",
+            "health.prom",
+        ])))
+        .unwrap();
+        assert_eq!(receipt["samples"], 9);
+        let metrics = fs::read_to_string(self.root.join("health.prom")).unwrap();
+        for (deployment, ready) in [
+            ("core", 1),
+            ("postgres", 1),
+            ("rx-portal", 2),
+            ("rx-expenses", 1),
+        ] {
+            assert!(metrics.contains(&format!("rootcx_tenant_ready_replicas{{tenant=\"gv-test\",component=\"{deployment}\"}} {ready}\n")));
+        }
+        ok(self
+            .cmd("openssl", "platform")
+            .args([
+                "req",
+                "-new",
+                "-x509",
+                "-newkey",
+                "rsa:3072",
+                "-nodes",
+                "-days",
+                "1",
+                "-subj",
+                "/CN=Disposable kind tenant",
+                "-keyout",
+                "backup.key",
+                "-out",
+                "backup.crt",
+            ])
+            .output()
+            .unwrap());
+        let export = || {
+            self.operator(&[
+                "recover",
+                "audit",
+                "--certificate",
+                "backup.crt",
+                "--output",
+                "audit.cms",
+            ])
+        };
+        let receipt: Value = serde_json::from_str(&ok(export())).unwrap();
+        assert!(!export().status.success());
+        let encrypted = fs::read(self.root.join("audit.cms")).unwrap();
+        assert_eq!(receipt["encrypted_bytes"], encrypted.len());
+        assert_eq!(receipt["sha256"], hex::encode(Sha256::digest(&encrypted)));
+        let rows = ok(self
+            .cmd("openssl", "platform")
+            .args([
+                "cms",
+                "-decrypt",
+                "-binary",
+                "-inform",
+                "DER",
+                "-recip",
+                "backup.crt",
+                "-inkey",
+                "backup.key",
+                "-in",
+                "audit.cms",
+            ])
+            .output()
+            .unwrap());
+        let items: Vec<Value> = rows
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert!(
+            items
+                .iter()
+                .any(|row| row["trace"] == deployment.to_string() && row["status"] == 202)
+        );
+        assert!(
+            items
+                .iter()
+                .any(|row| row["deployment"]["id"] == deployment.to_string()
+                    && row["deployment"]["state"] == "deployed"
+                    && row["deployment"].get("contract").is_none())
+        );
     }
     fn report(&self) -> Value {
         serde_json::from_str(&ok(self.operator(&["inventory"]))).unwrap()
@@ -413,6 +501,8 @@ fn native_deploy_sync_revoke() {
                     && a["workloadRegistered"] == true)
         );
     }
+    eprintln!("Verifying tenant metrics and a CMS audit export with an ephemeral recipient.");
+    t.exports(deployment);
     eprintln!("Revoking both workloads and checking the resulting inventory.");
     for app in ["expenses", "portal"] {
         ok(t.operator(&["revoke", app]));
