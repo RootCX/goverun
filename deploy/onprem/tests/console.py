@@ -153,4 +153,4 @@ def verify(state, cli):
 
 
 if __name__ == "__main__":
-    verify(Path(sys.argv[1]), sys.argv[2:] or ["node", str(ROOT / "cli/bin.mjs")])
+    verify(Path(sys.argv[1]), sys.argv[2:] or [os.environ.get("GOVERUN_TEST_CLI", str(ROOT / "target/debug/goverun"))])

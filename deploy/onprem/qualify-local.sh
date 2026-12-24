@@ -32,6 +32,12 @@ if [[ -z "${ROOTCX_TEST_CLI:-}" ]]; then
   cargo build --locked -p rootcx-cli --bin rootcx
   export ROOTCX_TEST_CLI="${CARGO_TARGET_DIR:-$root/target}/debug/rootcx"
 fi
+if [[ -z "${GOVERUN_TEST_CLI:-}" ]]; then
+  cargo build --locked -p goverun-cli --bin goverun
+  GOVERUN_TEST_CLI="$(cargo metadata --locked --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/debug/goverun"
+  export GOVERUN_TEST_CLI
+fi
+"$GOVERUN_TEST_CLI" --version
 images=()
 staged=()
 build() {

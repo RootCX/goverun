@@ -153,7 +153,7 @@ def verify(state, tenant):
     def sync(rid):
         p.operate("sync",package,"--deployment",rid,"--chart",p.app_chart,"--token-file",p.refresh_token())
     with development(state) as (dev,sql), endpoint(p) as server, tempfile.TemporaryDirectory() as work:
-        cli=["node",os.environ.get("GOVERUN_TEST_CLI",str(ROOT/"cli/bin.mjs"))]
+        cli=[os.environ.get("GOVERUN_TEST_CLI",str(ROOT/"target/debug/goverun"))]
         env={"PATH":os.environ["PATH"],"HOME":work,"KUBECONFIG":os.devnull,"GOVERUN_DEV_DATABASE_URL":dev}
         subprocess.run(cli+["inspect",work,"--app",app],env=env,check=True)
         policy=Path(work)/"governance.json"

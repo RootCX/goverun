@@ -1148,7 +1148,7 @@ For the native CLI, follow the [kind test instructions](../../crates/goverun-cli
 
 ### Additional platform tests
 
-Run either suite from the repository root with a local Docker socket, kind, Helm, kubectl compatible with Kubernetes 1.36, Rust, Python 3.11+, Node.js, npm, curl, `psql` and OpenSSL 3. Use a fresh output path for each run.
+These separate platform suites include a Prisma workload in its own container. Run them from the repository root with a local Docker socket, kind, Helm, kubectl compatible with Kubernetes 1.36, Rust, Python 3.11+, curl, `psql` and OpenSSL 3. They build the native CLI or use the executable at `GOVERUN_TEST_CLI` if you set an absolute path. Only the full enterprise suite also uses Node.js and npm on the host for its Playwright test of the Next.js application. Use a fresh output path for each run.
 
 ```bash
 out=$(mktemp -d)
