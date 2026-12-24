@@ -26,9 +26,9 @@ npx goverun
 
 ### Try Goverun locally
 
-Start Docker Desktop or Docker Engine with Compose 2.33.1+ and keep ports `9100` and `9101` free. Name your organization, enter your email and create a passkey in your browser.
+Goverun runs locally on macOS, Linux, and [Windows](./cli/README.md#create-your-organization). On Windows, use Docker Desktop in Linux container mode.
 
-On Windows 11, native CLI support is in [preview](./cli/README.md#create-your-organization). Use Docker Desktop in Linux container mode.
+Start Docker Desktop or Docker Engine with Compose 2.33.1+ and keep ports `9100` and `9101` free. Name your organization, enter your email and create a passkey in your browser.
 
 Choose **Explore governance** to deploy [Expenses](./examples/expenses), a Python app built with SQLAlchemy. Add a receipt. Open a second account in a private window and try to submit another receipt with read-only access. Grant write access, retry and check the audit log. The app keeps running throughout.
 

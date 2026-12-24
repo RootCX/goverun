@@ -282,7 +282,7 @@ jobs:
           - **Explore governance** with [Expenses](https://github.com/RootCX/goverun/tree/vVERSION/examples/expenses). Give a second account read access, try to submit a receipt, change the permissions and check the audit log.
           - **Deploy an existing app** to a temporary environment. Verify sign-in and database access before you deploy locally.
 
-          Native Windows support is in [preview](https://github.com/RootCX/goverun/blob/vVERSION/cli/README.md#create-your-organization). Use Docker Desktop with Linux containers on Windows 11.
+          See the [local setup guide](https://github.com/RootCX/goverun/tree/vVERSION#try-goverun-locally) for supported platforms and Docker settings.
 
           ### Deploy with your team
 
