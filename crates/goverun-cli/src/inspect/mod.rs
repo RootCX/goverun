@@ -3,6 +3,8 @@ mod policy;
 pub mod postgres;
 pub mod samples;
 pub mod source;
+#[cfg(test)]
+mod tests;
 
 use crate::{
     args::Args,

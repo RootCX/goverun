@@ -95,11 +95,13 @@ for data in '{}' '{"customers":[{"id":1}]}' \
 done
 printf '%s\n' '{"customers":[{"id":1,"name":"Synthetic"}]}' > "$sample"
 if "$binary" inspect --sample "$sample" > "$state/out" 2>&1; then exit 1; fi
+if "$binary" deploy --sample "$sample" > "$state/out" 2>&1; then exit 1; fi
+grep -q 'Unknown or invalid option' "$state/out"
 cp "$sample" in-app
 if "$binary" inspect --link --sample in-app > "$state/out" 2>&1; then exit 1; fi
 grep -q 'outside' "$state/out"
 "$binary" inspect --link --sample "$sample" > "$state/out" 2>&1
-if grep -q 'Synthetic' "$state/out"; then exit 1; fi
+if grep -qE 'Synthetic|postgresql://' "$state/out"; then exit 1; fi
 grep -q '"samples":{"customers":\[{"id":1,"name":"Synthetic"}\]}' "$GOVERUN_HOME"/sources/*
 cmp "$state/original" governance.json
 sed 's/"owner":"id"/"owner":"id","protectedRead":true/' "$state/original" > governance.json

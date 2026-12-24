@@ -41,7 +41,7 @@ powershell.exe -NoProfile -File tests/distribution/native-install.ps1 -Binary ta
 | --- | --- |
 | Project links and Git | [Project tests](tests/project.rs) cover origin and name validation, private links, committed file hashing and a dirty tree. |
 | Company deployment | [Remote tests](tests/remote.rs) cover noninteractive Git and image deployment, plan confirmation, imports, actions, identities, audit pagination and private sign-in links. [Interactive tests](tests/common/delivery.rs) run the binary in a Unix terminal against a simulated Core. They cover invitations, destination changes, digest selection, concurrent commands, interrupted submissions, ambiguous replies and read-only recovery after the checkout changes. |
-| PostgreSQL | [Catalog test](../../tests/distribution/catalog.sh) exercises an isolated server, inspection, a saved source, policy drafting and samples. It requires local PostgreSQL tools. |
+| PostgreSQL | [Catalog tests](tests/catalog.rs) exercise old development links, Compose service selection and private errors. [Policy tests](src/inspect/tests.rs) check automatic profiles, restricted imports and synthetic rows. The [live test](../../tests/distribution/catalog.sh) requires PostgreSQL tools and runs a disposable server. |
 | Imported schemas | [Database tests](tests/common/orm) use disposable PostgreSQL databases, an independent TLS authority and SQLAlchemy, GORM and Hibernate applications. They verify schema review, updates, refusal of destructive changes, customer mappings, protected actions and audit receipts. |
 | Accounts | [Account tests](tests/accounts.rs) exercise existing sessions, script input, permissions, a simulated OIDC provider, passkey callbacks and cancellation. [Interactive Compose tests](tests/common/onboarding.rs) use virtual authenticators with real Core and separate Chromium profiles. These do not replace checks on hardware. |
 | Approvals | [Account tests](tests/accounts.rs) preserve decimal and bigint tokens, check the review hash and reject changed selections. The MCP integration suites cover independent decisions and tenant revocations. |
@@ -225,6 +225,5 @@ Set `TEST_KIND_MANAGED=1` when running `bash tests/distribution/kind.sh` to test
 
 ## Remaining migration work
 
-- Complete the comparison of synthetic samples against the previous test suite.
 - Finish replacing the legacy distribution tests, run the complete browser and platform matrix, and compare the results with the shipping CLI.
 - Run the release workflow on the project runners and verify the published installers on all supported systems.
