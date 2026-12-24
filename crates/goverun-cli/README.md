@@ -165,7 +165,9 @@ Use `goverun operator recover` with the **destination** kubeconfig, context and 
 
 Use private encrypted temporary storage with enough free space for decrypted and uncompressed files. The CLI authenticates the archives and checks both target volumes before writing. A single-replica restore brings Core back up with the archived JWT signing key. Keep ingress closed through the lifetime of prior bearer tokens or rotate that key before cutover. A replicated restore leaves both Core and scheduling suspended for review. Review the tenant, its grants and queued work before reopening access.
 
-The kind test checks restoration from a damaged and a valid archive, Service addresses, audit traces and session revocation. CloudNativePG tests use simulated resources and check database readiness, tenant role rotation and the maintenance state.
+The kind test checks restoration from a damaged and a valid archive, Service addresses, audit traces and session revocation. Simulated CloudNativePG tests also exercise incomplete exports, an active scheduler, an occupied database and failure during decryption.
+
+Set `TEST_KIND_MANAGED=1` when running `bash tests/distribution/kind.sh` to test the replicated profile. This uses a third worker, installs the pinned CloudNativePG controller in the temporary cluster and runs three PostgreSQL instances for each of the two test namespaces. Allow sufficient memory for both tenants. In addition to the base prerequisites, have curl, jq and shasum available. Use `TEST_KIND_CNPG_MANIFEST` for a local copy of the exact operator manifest. The test checks its digest in either case.
 
 ## Remaining migration work
 

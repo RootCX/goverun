@@ -12,6 +12,10 @@ use std::{
 };
 use uuid::Uuid;
 
+fn managed() -> bool {
+    env::var("TEST_KIND_MANAGED").as_deref() == Ok("1")
+}
+
 struct Forward(Child);
 impl Drop for Forward {
     fn drop(&mut self) {
@@ -151,10 +155,70 @@ impl Cluster {
         }
         child.wait_with_output().unwrap()
     }
+    fn bootstrap(&self, args: &[&str]) {
+        let mut args = args.to_vec();
+        if managed() {
+            args.push("--replicated");
+        }
+        ok(self.operator(&args));
+    }
+    fn wait_db(&self) {
+        ok(self
+            .kube()
+            .args([
+                "wait",
+                "--for=condition=Ready",
+                "cluster.postgresql.cnpg.io/pg",
+                "--timeout=300s",
+            ])
+            .output()
+            .unwrap());
+    }
     fn sql(&self, query: &str) -> String {
-        let mut child = self.kube().args(["exec", "-i", "deploy/postgres", "--", "sh", "-ec",
-            r#"export PGPASSWORD="$POSTGRES_PASSWORD"; exec psql -XqAt -v ON_ERROR_STOP=1 -h /tmp -U rootcx -d rootcx"#])
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let mut cmd = self.kube();
+        if managed() {
+            let primary = ok(self
+                .kube()
+                .args([
+                    "get",
+                    "clusters.postgresql.cnpg.io",
+                    "pg",
+                    "-o",
+                    "jsonpath={.status.currentPrimary}",
+                ])
+                .output()
+                .unwrap());
+            assert!(
+                primary
+                    .strip_prefix("pg-")
+                    .is_some_and(|s| s.parse::<u32>().is_ok())
+            );
+            cmd.args([
+                "exec",
+                "-i",
+                &primary,
+                "-c",
+                "postgres",
+                "--",
+                "psql",
+                "-XqAt",
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-U",
+                "postgres",
+                "-d",
+                "rootcx",
+            ]);
+        } else {
+            cmd.args(["exec", "-i", "deploy/postgres", "--", "sh", "-ec",
+            r#"export PGPASSWORD="$POSTGRES_PASSWORD"; exec psql -XqAt -v ON_ERROR_STOP=1 -h /tmp -U rootcx -d rootcx"#]);
+        }
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
         child
             .stdin
             .take()
@@ -224,11 +288,11 @@ impl Cluster {
             "health.prom",
         ])))
         .unwrap();
-        assert_eq!(receipt["samples"], 9);
+        assert_eq!(receipt["samples"], if managed() { 14 } else { 9 });
         let metrics = fs::read_to_string(self.root.join("health.prom")).unwrap();
         for (deployment, ready) in [
-            ("core", 1),
-            ("postgres", 1),
+            ("core", if managed() { 2 } else { 1 }),
+            ("postgres", if managed() { 3 } else { 1 }),
             ("rx-portal", 2),
             ("rx-expenses", 1),
         ] {
@@ -303,7 +367,7 @@ impl Cluster {
                     && row["deployment"].get("contract").is_none())
         );
     }
-    fn backup(&self) {
+    fn backup(&self) -> Value {
         use sha2::{Digest, Sha256};
         let run = || {
             self.operator(&[
@@ -334,6 +398,18 @@ impl Cluster {
             .output()
             .unwrap()))
         .unwrap();
+        if managed() {
+            assert_eq!(meta["format"], 3);
+            assert_eq!(meta["apps"].as_object().unwrap().len(), 2);
+            assert_eq!(meta["pool_roles"]["pool_expenses"], true);
+            assert!(meta["pool_roles"].get("pool_portal").is_none());
+            let manifest = fs::read(self.root.join("snapshot/manifest.cms")).unwrap();
+            assert_eq!(
+                receipt["manifest_sha256"],
+                hex::encode(Sha256::digest(manifest))
+            );
+            return receipt;
+        }
         assert_eq!(meta["format"], 1);
         assert_eq!(meta["apps"].as_object().unwrap().len(), 2);
         assert_eq!(meta["checkpoint_unix"], receipt["checkpoint_unix"]);
@@ -346,14 +422,15 @@ impl Cluster {
             assert_eq!(meta["sha256"][component], hex::encode(h.finalize()));
         }
         assert_eq!(receipt["encrypted_archive_bytes"], size);
+        receipt
     }
-    fn restore(&self, deployment: Uuid) {
+    fn restore(&self, deployment: Uuid, receipt: &Value) {
         let target = Self {
             root: self.root.clone(),
             context: self.context.clone(),
             namespace: "gv-restore",
         };
-        ok(target.operator(&[
+        target.bootstrap(&[
             "bootstrap",
             "--pki",
             "secondary",
@@ -363,7 +440,7 @@ impl Cluster {
             "expenses",
             "--app",
             "portal",
-        ]));
+        ]);
         ok(target
             .cmd(env!("CARGO_BIN_EXE_goverun"), "platform")
             .args(["resources", "bundle"])
@@ -390,12 +467,16 @@ impl Cluster {
                 "-f",
                 "tenant.json",
                 "--set",
-                "maintenance=true,directApi=true,webIngress.domain=restored.example.test",
+                if managed(){"maintenance=true,directApi=true,webIngress.domain=restored.example.test,database.recovery=true"}
+                else{"maintenance=true,directApi=true,webIngress.domain=restored.example.test"},
             ])
             .output()
             .unwrap());
+        if managed() {
+            target.wait_db();
+        }
         let restore = |source: &str| {
-            target.operator(&[
+            let mut args = vec![
                 "recover",
                 "restore",
                 source,
@@ -407,15 +488,35 @@ impl Cluster {
                 tenant,
                 "--workload-chart",
                 workload,
-            ])
+            ];
+            if managed() {
+                args.extend([
+                    "--manifest-sha256",
+                    receipt["manifest_sha256"].as_str().unwrap(),
+                ]);
+            }
+            target.operator(&args)
         };
         // Tampering with the *last* envelope must not populate the first PVC.
         let damaged = self.root.join("damaged");
         fs::create_dir(&damaged).unwrap();
-        for file in ["manifest.cms", "postgres.cms"] {
+        let files: &[&str] = if managed() {
+            &["manifest.cms"]
+        } else {
+            &["manifest.cms", "postgres.cms"]
+        };
+        for file in files {
             fs::hard_link(self.root.join("snapshot").join(file), damaged.join(file)).unwrap();
         }
-        fs::write(damaged.join("core.cms"), "damaged").unwrap();
+        fs::write(
+            damaged.join(if managed() {
+                "database.cms"
+            } else {
+                "core.cms"
+            }),
+            "damaged",
+        )
+        .unwrap();
         let bad = restore("damaged");
         assert!(
             !bad.status.success()
@@ -460,6 +561,26 @@ impl Cluster {
                 .unwrap());
             assert_eq!(target.sql(&format!("SELECT host(address) FROM pooled.workloads w JOIN rootcx_system.app_installations i ON i.id=w.installation WHERE i.app_id='{app}' AND i.active;")),addr);
         }
+        if managed() {
+            assert_eq!(result["maintenance"], true);
+            assert_eq!(result["cron"], false);
+            assert_eq!(target.sql("SHOW cron.launch_active_jobs;"), "off");
+            assert_eq!(
+                target.sql(
+                    "SELECT count(*) FROM pg_roles WHERE rolname='pool_expenses' AND rolcanlogin;"
+                ),
+                "1"
+            );
+            assert_eq!(
+                ok(target
+                    .kube()
+                    .args(["get", "deploy", "core", "-o", "jsonpath={.spec.replicas}"])
+                    .output()
+                    .unwrap()),
+                "0"
+            );
+            return;
+        }
         let repeat = restore("snapshot");
         assert!(
             !repeat.status.success()
@@ -475,14 +596,29 @@ impl Cluster {
 #[ignore = "uses the private disposable kind cluster from tests/distribution/kind.sh"]
 fn native_deploy_sync_revoke() {
     let t = Cluster::new();
-    t.write("tenant.json",json!({
+    let mut values = json!({
         "coreImage":t.image("core"), "connectorImage":t.image("connector"), "postgresImage":t.image("postgres"),
         "coreStorage":"1Gi","postgresStorage":"1Gi","delivery":true,"nativeAuthSecret":"goverun-enrollment",
         "webIngress":{"domain":"apps.example.test","className":"test","tlsSecret":"wildcard",
             "namespaceLabels":{"kubernetes.io/metadata.name":"ingress-system"},"podLabels":{"app":"ingress"}}
-    }));
+    });
+    if managed() {
+        let api: Vec<_> = fs::read_to_string(t.root.join("addresses"))
+            .unwrap()
+            .split_whitespace()
+            .map(|s| {
+                let ip = s.parse::<std::net::IpAddr>().unwrap();
+                format!("{ip}/{}", if ip.is_ipv4() { 32 } else { 128 })
+            })
+            .collect();
+        assert!(api.len() >= 2);
+        values["cloudNativePG"] = true.into();
+        values["replicatedCore"] = true.into();
+        values["database"] = json!({"enabled":true,"storage":"1Gi","image":t.image("postgres").replace('@',":16.14@"),"apiCidrs":api});
+    }
+    t.write("tenant.json", values);
     eprintln!("Provisioning isolated tenant and two workload identities.");
-    ok(t.operator(&[
+    t.bootstrap(&[
         "bootstrap",
         "--pki",
         "pki",
@@ -495,7 +631,10 @@ fn native_deploy_sync_revoke() {
         "--install",
         "--values",
         "tenant.json",
-    ]));
+    ]);
+    if managed() {
+        t.wait_db();
+    }
     let (_api, server) = t.forward(9100);
     let mut data = enrollment("admin@example.test");
     data["organization"] = "Operator integration".into();
@@ -669,10 +808,10 @@ fn native_deploy_sync_revoke() {
     eprintln!("Verifying tenant metrics and a CMS audit export with an ephemeral recipient.");
     t.exports(deployment);
     drop(_api);
-    eprintln!("Checking a cold backup, its encrypted manifest and automatic restart.");
-    t.backup();
+    eprintln!("Checking the encrypted backup and manifest.");
+    let receipt = t.backup();
     eprintln!("Restoring into a second namespace and comparing accounts, routes and audit.");
-    t.restore(deployment);
+    t.restore(deployment, &receipt);
     eprintln!("Revoking both workloads and checking the resulting inventory.");
     for app in ["expenses", "portal"] {
         ok(t.operator(&["revoke", app]));

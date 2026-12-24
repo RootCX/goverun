@@ -38,6 +38,19 @@ tag connector "${TEST_CONNECTOR_IMAGE:-goverun-connector:local}"
 tag expenses "${TEST_EXPENSES_IMAGE:-goverun-expenses:local}"
 docker image inspect "$db_image" >/dev/null 2>&1 || docker pull "$db_image"
 tag postgres "$db_image"
+workers=("$name-worker" "$name-worker2")
+if [[ ${TEST_KIND_MANAGED:-0} == 1 ]]; then
+    workers+=("$name-worker3")
+    cnpg_image=ghcr.io/cloudnative-pg/cloudnative-pg@sha256:cc0594bd9fd8cdd654dfbd91e4cf2c8fc1bfc4e3a09c4a90a2ab4ffc524f1db5
+    docker image inspect "$cnpg_image" >/dev/null 2>&1 || docker pull "$cnpg_image"
+    tag cnpg "$cnpg_image"
+    if [[ -n ${TEST_KIND_CNPG_MANIFEST:-} ]]; then
+        cp "$TEST_KIND_CNPG_MANIFEST" "$state/operator.yaml"
+    else
+        curl --proto '=https' -fsSL https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.29/releases/cnpg-1.29.3.yaml -o "$state/operator.yaml"
+    fi
+    echo "b6c2afe80d6e2103df28be49f6b72de87a27164081c95b8c2c496bab96b700fc  $state/operator.yaml" | shasum -a 256 -c -
+fi
 docker build --provenance=false -q -t "$name-portal:qualification" examples/hello-rust
 images+=("$name-portal:qualification")
 # Two replicas must never land on the same host.
@@ -54,6 +67,7 @@ nodes:
   - role: worker
   - role: worker
 YAML
+if [[ ${TEST_KIND_MANAGED:-0} == 1 ]]; then echo '  - role: worker' >> "$state/kind.yaml"; fi
 kind create cluster --config "$state/kind.yaml" --name "$name" --image "$node_image" --kubeconfig "$KUBECONFIG" --wait 120s
 # Docker Desktop may cache only the local architecture of a multi-platform
 # index. Import exactly the node platform, including the selected digests.
@@ -64,7 +78,7 @@ case $(docker exec "$name-control-plane" uname -m) in
 esac
 docker image save --platform "$platform" -o "$state/images.tar" "${images[@]}"
 # Use real immutable digests without a registry or a network pull from the node.
-for worker in "$name-worker" "$name-worker2"; do
+for worker in "${workers[@]}"; do
     docker exec -i "$worker" ctr -n k8s.io images import --platform "$platform" --digests --no-unpack - < "$state/images.tar"
     ctr=(docker exec "$worker" ctr -n k8s.io images)
     for image in "${images[@]}"; do
@@ -75,6 +89,18 @@ for worker in "$name-worker" "$name-worker2"; do
         "${ctr[@]}" tag --force "$source" "$ref" >/dev/null
         base=${image#"$name-"}
         printf '%s' "$ref" > "$state/${base%:*}.image"
+        if [[ ${base%:*} == cnpg ]]; then
+            "${ctr[@]}" tag --force "$source" ghcr.io/cloudnative-pg/cloudnative-pg:1.29.3 >/dev/null
+        fi
     done
 done
+if [[ ${TEST_KIND_MANAGED:-0} == 1 ]]; then
+    cluster=(kubectl --kubeconfig "$KUBECONFIG" --context "kind-$name")
+    sed 's/imagePullPolicy: Always/imagePullPolicy: IfNotPresent/g' "$state/operator.yaml" |
+        "${cluster[@]}" apply --server-side -f - >/dev/null
+    "${cluster[@]}" -n cnpg-system rollout status deployment/cnpg-controller-manager --timeout=150s
+    "${cluster[@]}" -n default get svc kubernetes -o json | jq -er '.spec.clusterIP' > "$state/addresses"
+    "${cluster[@]}" -n default get endpointslices -l kubernetes.io/service-name=kubernetes -o json |
+        jq -er '.items[].endpoints[].addresses[]' >> "$state/addresses"
+fi
 cargo test --locked -p goverun-cli --test remote kind:: -- --ignored --test-threads=1 --nocapture
