@@ -20,6 +20,8 @@ Build and deploy
                                         --link remembers a local Compose service or loopback URL including its password.
   goverun check [directory]             Check policy and isolated container startup without deployment
   goverun check --trial [--app ID] [--probe PATH]  Test a fresh local deployment, sign-in, HTTP and committed ORM bindings
+  goverun ready [--compose SERVICE | --link] [--app ID] [--probe PATH]
+                                        Verify a fresh local deployment and the default administrator session
   goverun deploy [directory]            Choose a destination or deploy to the linked app
   goverun deploy --local                Use the local installation for this deployment
   goverun stop                          Pause local services

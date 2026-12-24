@@ -40,6 +40,10 @@ powershell.exe -NoProfile -File tests/distribution/native-install.ps1 -Binary ta
 | Local lifecycle | [Profile tests](tests/lifecycle.rs) verify legacy profiles, explicit reset consent, Docker context and volume ownership, failed shutdown and retry. |
 | Local apps | [Compose tests](tests/compose.rs) run real deployments, test revocation and check HTTP and PostgreSQL evidence using temporary projects. |
 
+## Application handoff
+
+The native `goverun ready` command implements the [skill's handoff check](../../skills/goverun/SKILL.md). Run it from the application directory with the binary installed outside that directory. It launches the same native binary in fresh processes. It removes temporary Goverun and Compose settings and only forwards the development URL to an explicit `--link` operation. The check confirms the signed-in administrator separately from the disposable trial. It does not deploy to the developer's running project.
+
 ## Local deployment checks
 
 Use a local Docker Engine with Compose and Linux containers. Build the two development images first. The default names below are local tags. Use unique tags and the corresponding build variables if you already have images using these names.
@@ -71,6 +75,6 @@ python3 -B tests/mcp/verify.py
 ## Remaining migration work
 
 - Finish templates, interactive onboarding and deployment recovery. Extend coverage for mappings, synthetic samples and static archives.
-- Replace cluster operator and restoration scripts and the skill's verification utility. Keep third-party application runtimes separate from Goverun.
+- Replace cluster operator and restoration scripts. Keep third-party application runtimes separate from Goverun.
 - Finish replacing the legacy distribution tests, run the complete browser and platform matrix, and compare the results with the shipping CLI.
 - Package release images and native resources, verify the release artifacts and installers, and update the public documentation when the distribution is available.

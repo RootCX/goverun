@@ -10,6 +10,7 @@ mod local;
 mod platform;
 mod project;
 mod prompts;
+mod ready;
 mod remote;
 mod views;
 #[cfg(windows)]
@@ -56,6 +57,7 @@ fn run(args: &[String]) -> Result<()> {
         "--internal-read-catalog" if args.is_empty() => inspect::postgres::worker()?,
         "up" | "stop" | "down" => local::lifecycle(cmd, args)?,
         "check" => local::check(args)?,
+        "ready" => ready::command(args)?,
         "deploy" => deploy::command(args)?,
         "seed" => local::fixture(cmd, args)?,
         "login" | "link-user" | "unlink-user" if local::fixture_selected(args)? => {

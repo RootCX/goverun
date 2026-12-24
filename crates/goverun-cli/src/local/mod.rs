@@ -18,6 +18,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 pub use settings::{fixtures, project_name};
 use std::{env, fs::File, path::PathBuf, process::Command};
+pub(crate) use trial::validate as validate_probe;
 
 struct Local {
     home: PathBuf,

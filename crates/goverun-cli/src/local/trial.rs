@@ -19,7 +19,7 @@ use std::{
     time::Duration,
 };
 
-pub(super) fn validate(path: &str) -> Result<()> {
+pub(crate) fn validate(path: &str) -> Result<()> {
     ensure!(
         path.starts_with('/')
             && !path.starts_with("//")

@@ -106,3 +106,21 @@ sed 's/"owner":"id"/"owner":"id","protectedRead":true/' "$state/original" > gove
 if "$binary" inspect --link --sample "$sample" > "$state/out" 2>&1; then exit 1; fi
 grep -q 'read-only' "$state/out"
 echo "Sample validation, profile isolation and protected columns passed."
+
+# Verify that the handoff works across separate native processes. Intentionally
+# omit Docker from PATH so the trial stops after re-inspecting the saved link.
+cd "$state/claims"
+cp "$state/draft" governance.json
+printf 'FROM scratch\n' >Dockerfile
+mkdir "$state/default" "$state/empty"
+if HOME="$state/default" GOVERUN_HOME="$state/agent" GOVERUN_PROJECT=agent \
+    COMPOSE_PROJECT_NAME=agent GOVERUN_TOKEN=temporary GOVERUN_SERVER=https://unused.invalid \
+    PATH="$state/empty" "$binary" ready --link --probe /expenses >"$state/transcript" 2>&1
+then exit 1; fi
+grep -q 'Checked the existing governance.json' "$state/transcript"
+test "$(grep -c 'Inspected expenses' "$state/transcript")" -eq 2
+grep -q 'Local deployment has not been verified' "$state/transcript"
+if grep -qE 'Local deployment verified|temporary|postgresql://' "$state/transcript"; then exit 1; fi
+test ! -e "$state/agent"
+test "$(find "$state/default/.goverun/sources" -type f | wc -l)" -eq 1
+echo "Default profile handoff verified without inheriting agent settings."
