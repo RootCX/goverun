@@ -26,6 +26,8 @@ on:
       - 'scripts/render-installers.sh'
       - 'tests/distribution/native-*'
       - 'tests/distribution/catalog.sh'
+      - 'tests/distribution/issuer/**'
+      - 'tests/orm/evidence.sql'
       - '.github/workflows/native-cli.yml'
   push:
     branches: [main]
@@ -96,8 +98,8 @@ jobs:
           persist-credentials: false
       - name: Check standalone Rust applications
         run: |
-          for app in tasks hello-rust; do
-            file="examples/$app/Cargo.toml"
+          for app in examples/tasks examples/hello-rust tests/distribution/issuer; do
+            file="$app/Cargo.toml"
             cargo fmt --manifest-path "$file" --check
             cargo clippy --locked --manifest-path "$file" --all-targets -- -D warnings
             cargo test --locked --manifest-path "$file"
@@ -121,6 +123,10 @@ jobs:
           GOVERUN_TEST_CHROMIUM=$(command -v google-chrome)
           export GOVERUN_TEST_CHROMIUM
           cargo test --locked -p goverun-cli --test compose -- --ignored --test-threads=1
+      - name: Verify native SSO, role assignment and transactional evidence
+        run: |
+          docker build -t goverun-test-identity:local tests/distribution/issuer
+          bash tests/distribution/native-identity.sh
       - name: Deploy and revoke workloads in a disposable Kubernetes cluster
         run: |
           GOBIN="$RUNNER_TEMP" go install sigs.k8s.io/kind@v0.32.0

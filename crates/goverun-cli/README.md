@@ -40,6 +40,15 @@ powershell.exe -NoProfile -File tests/distribution/native-install.ps1 -Binary ta
 | Local lifecycle | [Profile tests](tests/lifecycle.rs) verify legacy profiles, explicit reset consent, Docker context and volume ownership, failed shutdown and retry. |
 | Local apps | [Compose tests](tests/compose.rs) run real deployments, test revocation and check HTTP and PostgreSQL evidence using temporary projects. |
 
+The [SSO test](../../tests/distribution/native-identity.sh) runs an isolated Docker Compose installation with a [Rust identity provider](../../tests/distribution/issuer) and synthetic users. It validates PKCE, a signed identity token, the single-use callback, role assignment, ambiguous email handling, private session files and local logout. The test also runs the database evidence checks. With `goverun-core:local` already built, run the following from the repository root.
+
+```sh
+docker build -t goverun-test-identity:local tests/distribution/issuer
+bash tests/distribution/native-identity.sh
+```
+
+Pass an absolute path to the executable as the first argument of the script to exercise a release build. Set `GOVERUN_BUILD_CORE_IMAGE` to its matching local image. The test runs the executable with an empty PATH and no existing profile.
+
 ## Built-in applications
 
 `goverun create` writes a standalone [Rust task list](../../examples/tasks) in a new `tasks` directory. It needs no external tools, no network and no signed-in session. `goverun init` also deploys it to the local installation. Both accept a directory and an optional `--app ID`. Use `--template hello` for the [minimal Rust app](../../examples/hello-rust) without PostgreSQL.
