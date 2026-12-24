@@ -1,13 +1,8 @@
 //! Ship only the files named here. Generated code, caches, environment files
 //! and local credentials in a developer's checkout must stay out of the CLI.
-use crate::{api::safe, args::Args, local, project::app_id};
+use crate::{api::safe, args::Args, local, project::app_id, resources::directory};
 use anyhow::{Context, Result, bail, ensure};
-use std::{
-    env,
-    fs::{self, File},
-    io::{ErrorKind, Write},
-    path::Path,
-};
+use std::{env, fs::File, io::Write, path::Path};
 
 type Files = &'static [(&'static str, &'static str)];
 macro_rules! files {
@@ -74,27 +69,12 @@ pub fn expenses(dir: &Path) -> Result<()> {
 }
 
 fn create(dir: &Path, id: &str, files: Files) -> Result<()> {
-    let builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    let builder = {
-        use std::os::unix::fs::DirBuilderExt;
-        let mut private = builder;
-        private.mode(0o700);
-        private
-    };
-    if let Err(e) = builder.create(dir) {
-        if e.kind() == ErrorKind::AlreadyExists {
-            bail!(
-                "Directory already exists. Choose a new directory or run goverun deploy from your existing app."
-            )
-        }
-        return Err(e.into());
-    }
+    directory(dir)?;
     let mut folder = Path::new("");
     for &(relative, contents) in files {
         let parent = Path::new(relative).parent().unwrap();
         if !parent.as_os_str().is_empty() && folder != parent {
-            builder.create(dir.join(parent))?;
+            directory(&dir.join(parent))?;
             folder = parent;
         }
         let mut file = File::create_new(dir.join(relative))?;

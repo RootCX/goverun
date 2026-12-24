@@ -23,6 +23,8 @@ Build and deploy
                                         --link remembers a local Compose service or loopback URL including its password.
   goverun check [directory]             Check policy and isolated container startup without deployment
   goverun check --trial [--app ID] [--probe PATH]  Test a fresh local deployment, sign-in, HTTP and committed ORM bindings
+  goverun skill install [DIRECTORY]     Copy the agent skill to a new folder (default ~/.agents/skills/goverun)
+  goverun resources DIRECTORY           Export Helm charts, agent skill and license files
   goverun ready [--compose SERVICE | --link] [--app ID] [--probe PATH]
                                         Verify a fresh local deployment and the default administrator session
   goverun deploy [directory]            Choose a destination or deploy to the linked app

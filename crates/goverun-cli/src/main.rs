@@ -12,6 +12,7 @@ mod project;
 mod prompts;
 mod ready;
 mod remote;
+mod resources;
 mod templates;
 mod views;
 #[cfg(windows)]
@@ -61,6 +62,7 @@ fn run(args: &[String]) -> Result<()> {
         "create" | "init" => templates::command(cmd, args)?,
         "check" => local::check(args)?,
         "ready" => ready::command(args)?,
+        "resources" | "skill" => resources::command(cmd, args)?,
         "deploy" => deploy::command(args)?,
         "seed" => local::fixture(cmd, args)?,
         "login" | "link-user" | "unlink-user" if local::fixture_selected(args)? => {

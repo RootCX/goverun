@@ -209,6 +209,58 @@ fn guide_and_example_require_local_consent_and_leave_existing_files_intact() {
 }
 
 #[test]
+fn resources_and_skill_are_self_contained_and_never_clobber_existing_data() {
+    let p = Project::new();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_goverun"))
+            .current_dir(p.dir())
+            .env("PATH", "")
+            .env("GOVERUN_HOME", p.0.path().join("unused"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let export = ["resources", "Portable files"];
+    stdout(run(&export));
+    let out = p.dir().join("Portable files");
+    for name in ["goverun", "goverun-database", "goverun-workload"] {
+        let data = fs::read(out.join(format!("{name}-{}.tgz", env!("CARGO_PKG_VERSION")))).unwrap();
+        assert_eq!(&data[..2], &[0x1f, 0x8b]);
+    }
+    for file in ["NOTICE", "LICENSE.md"] {
+        assert!(out.join(file).is_file())
+    }
+    let args = ["skill", "install", "Agent skill"];
+    stdout(run(&args));
+    let skill = p.dir().join("Agent skill");
+    for name in [
+        "SKILL.md",
+        "agents/openai.yaml",
+        "references/assistants.md",
+        "references/operations.md",
+        "references/postgresql.md",
+    ] {
+        assert_eq!(
+            fs::read(skill.join(name)).unwrap(),
+            fs::read(out.join("skills/goverun").join(name)).unwrap()
+        );
+    }
+    assert!(
+        fs::read_to_string(skill.join("SKILL.md"))
+            .unwrap()
+            .contains("goverun ready")
+    );
+    assert!(!skill.join("scripts").exists() && !p.0.path().join("unused").exists());
+    fs::write(skill.join("SKILL.md"), "custom").unwrap();
+    rejected(run(&args), "already exists");
+    rejected(run(&export), "already exists");
+    assert_eq!(
+        fs::read_to_string(skill.join("SKILL.md")).unwrap(),
+        "custom"
+    );
+}
+
+#[test]
 fn existing_project_link_is_private_and_bound_to_the_checkout() {
     let p = Project::new();
     let server = "https://team.example.org";

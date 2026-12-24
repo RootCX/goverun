@@ -6,6 +6,10 @@ on:
       - 'Cargo.*'
       - 'crates/goverun-cli/**'
       - 'crates/goverun-local/**'
+      - 'deploy/onprem/chart/**'
+      - 'deploy/onprem/workload/**'
+      - 'skills/goverun/**'
+      - 'tests/distribution/charts.sh'
       - 'examples/tasks/**'
       - 'examples/hello-rust/**'
       - 'examples/expenses/**'
@@ -97,6 +101,13 @@ jobs:
       - run: cargo fmt -p goverun-local --check
       - run: cargo clippy --locked -p goverun-local --all-targets -- -D warnings
       - run: cargo test --locked -p goverun-local
+      - name: Render embedded Helm packages with synthetic image digests
+        run: |
+          export GOVERUN_RELEASE_IMAGES="$RUNNER_TEMP/fixture-images.json"
+          jq -n '["core","sql","builder","connector"] | map({key: ., value: ("registry.invalid/goverun/" + . + "@sha256:" + ("a" * 64))}) | from_entries' > "$GOVERUN_RELEASE_IMAGES"
+          cargo test --locked -p goverun-cli --bin goverun release_pins_are_shared
+          cargo build --locked -p goverun-cli
+          sh tests/distribution/charts.sh target/debug/goverun "$GOVERUN_RELEASE_IMAGES"
       - run: docker build -t goverun-core:local .
       - run: docker build -f docker/Sql.Dockerfile -t goverun-sql:local docker
       - name: Exercise local deployments and the task list in Chrome

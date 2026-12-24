@@ -52,6 +52,22 @@ The task list keeps the original manifest, server rendering and row-level access
 
 Use `goverun guide` from an interactive terminal after local setup. `--no-browser` prints private one-time links for manual opening. The menu can deploy an existing project with confirmation, or run the Expenses sample from a temporary source directory. Use `goverun example expenses` to keep an editable copy instead. An existing Expenses deployment can be opened from the menu without replacing its data. The optional second account's session stays in memory. The terminal keeps the administrator session.
 
+## Bundled resources and image selection
+
+`goverun skill install` copies the skill and its references to a new `~/.agents/skills/goverun` folder. To select a different agent, supply its destination folder. Existing folders are never overwritten. The skill uses the native `goverun ready` check.
+
+`goverun resources DIRECTORY` creates a standalone copy of the skill, licenses and the matching tenant, database and workload Helm packages. Neither export requires Helm. Cargo creates the chart archives from an explicit list of files at build time and rejects new templates until reviewed.
+
+For a distribution build set `GOVERUN_RELEASE_IMAGES` to an absolute path to the release image manifest. The JSON fields `core`, `sql`, `connector` and optional `builder` each contain a full registry reference ending in `@sha256:` and 64 lowercase hexadecimal digits. This input pins the Compose and Helm resources together. Keep the builder for Git deployments. The exported directory also contains `images.json` for this build. A development build leaves release image fields in the charts empty.
+
+```sh
+export GOVERUN_RELEASE_IMAGES="$PWD/images.json"
+cargo build --locked --release -p goverun-cli
+sh tests/distribution/charts.sh target/release/goverun "$GOVERUN_RELEASE_IMAGES"
+```
+
+The check uses Helm and jq locally. It compares all image references, verifies the nested database chart, and renders each package without connecting to a cluster.
+
 ## Application handoff
 
 The native `goverun ready` command implements the [skill's handoff check](../../skills/goverun/SKILL.md). Run it from the application directory with the binary installed outside that directory. It launches the same native binary in fresh processes. It removes temporary Goverun and Compose settings and only forwards the development URL to an explicit `--link` operation. The check confirms the signed-in administrator separately from the disposable trial. It does not deploy to the developer's running project.
@@ -91,4 +107,4 @@ python3 -B tests/mcp/verify.py
 - Connect local and cluster onboarding in the welcome menu. Extend coverage for mappings, synthetic samples and static archives.
 - Replace cluster operator and restoration scripts. Keep third-party application runtimes separate from Goverun.
 - Finish replacing the legacy distribution tests, run the complete browser and platform matrix, and compare the results with the shipping CLI.
-- Package release images and native resources, verify the release artifacts and installers, and update the public documentation when the distribution is available.
+- Integrate image publication and native downloads in the release workflow, verify release artifacts and installers, and update the public documentation when the distribution is available.

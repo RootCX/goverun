@@ -299,6 +299,19 @@ pub fn check(raw: &[String]) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn release_pins_are_shared_by_compose_and_the_exported_manifest() {
+        let pins: Value =
+            serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/images.json"))).unwrap();
+        if pins.is_null() {
+            return;
+        }
+        let config = services("shop", "shop:local", Some("test")).unwrap();
+        let connector = &config["services"]["sql-shop"];
+        assert_eq!(connector["image"], pins["sql"]);
+        assert_eq!(connector["pull_policy"], "missing");
+        assert_eq!(crate::local::compose::core_image(), pins["core"]);
+    }
+    #[test]
     fn only_connector_joins_database_network_and_receives_password() {
         let config = services("my_shop", "shop:local", Some("not-for-web")).unwrap();
         let web = &config["services"]["web-my-shop"];
