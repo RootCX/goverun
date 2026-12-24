@@ -293,9 +293,25 @@ pub fn install(openshift: bool) -> Result<()> {
         fs::read(file.context("Choose a values file.")?)?
     };
     let package = chart("goverun")?;
-    let preview: Value = serde_json::from_str(&helm(&t, package.path(), &bytes, true)?)
-        .context("Invalid Helm preview.")?;
-    let v = &preview["config"];
+    // Helm 3 can contact the API even for install --dry-run=client. Guided
+    // values already have a typed representation, so render them locally.
+    // For user-supplied YAML keep Helm's own parsing and JSON configuration.
+    let preview: Value;
+    let v = if let Some(config) = &guided {
+        let mut cmd = t.helm()?;
+        cmd.args(["template", "goverun"])
+            .arg(package.path())
+            .args(["-f", "-", "--dry-run=client"]);
+        let manifest = output(&mut cmd, Some(bytes.clone()), 45).context(
+            "Helm could not preview this tenant. Check the Helm values and release images.",
+        )?;
+        ensure!(!manifest.is_empty(), "Invalid Helm preview.");
+        config
+    } else {
+        preview = serde_json::from_str(&helm(&t, package.path(), &bytes, true)?)
+            .context("Invalid Helm preview.")?;
+        &preview["config"]
+    };
     let server = values::server(v, openshift)?;
     let native = v["nativeAuthSecret"] == "goverun-enrollment";
     let builds = v["builds"]["enabled"] == true;

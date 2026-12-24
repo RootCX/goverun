@@ -26,7 +26,8 @@ const MANDATE: &str = "12345678-0000-4000-8000-000000000004";
 fn session(f: &Fixture) -> PathBuf {
     f.root
         .path()
-        .join("home/sessions")
+        .join("home")
+        .join("sessions")
         .join(format!("{:x}", Sha256::digest(&f.origin)))
 }
 

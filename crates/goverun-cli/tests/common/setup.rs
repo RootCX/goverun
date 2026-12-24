@@ -57,7 +57,21 @@ set -eu
 if test "$*" = "version --short"; then exit 0; fi
 test "$1" = --kubeconfig
 test "$2" = "$HOME/preview config"
-test "$3 $4 $5 $6 $7 $8" = "--kube-context preview -n preview install goverun"
+test "$3 $4 $5 $6" = "--kube-context preview -n preview"
+if test "$7" = template; then
+    test "$8" = goverun
+    test "$#" = 12
+    test "${10} ${11} ${12}" = "-f - --dry-run=client"
+    /bin/cat > values
+    if test -n "${TEST_HELM-}"; then
+        "$TEST_HELM" "$@" < values > preview 2> helm-error
+        /bin/cat preview
+    else
+        echo 'kind: Deployment'
+    fi
+    exit 0
+fi
+test "$7 $8" = "install goverun"
 if test "${12}" = --wait; then
     test "${10} ${11} ${12} ${13} ${14}" = "-f - --wait --timeout 10m"
     /bin/cat > install-values
@@ -65,14 +79,10 @@ if test "${12}" = --wait; then
 fi
 test "${10} ${11} ${12} ${13} ${14}" = "-f - --dry-run=client -o json"
 /bin/cat > values
-if test -n "${TEST_HELM-}"; then
-    "$TEST_HELM" "$@" < values > preview 2> helm-error
-    /bin/cat preview
-else
-    printf '{"config":'
-    /bin/cat values
-    printf '}\n'
-fi
+test -z "${TEST_HELM-}"
+printf '{"config":'
+/bin/cat values
+printf '}\n'
 "#;
 
 fn script(root: &Path, name: &str, content: &str) {
@@ -333,9 +343,7 @@ fn render_guided_tenants_with_helm() {
             assert!(out.status.success(), "{out:?}");
         }
         exercise_routes(root, cmd, platform, true);
-        let preview: Value =
-            serde_json::from_slice(&fs::read(root.join("preview")).unwrap()).unwrap();
-        let manifest = preview["manifest"].as_str().unwrap();
+        let manifest = fs::read_to_string(root.join("preview")).unwrap();
         let lookup = |name: &str| manifest.split("\n---").find(|s| s.contains(name)).unwrap();
         let mirror = lookup("name: build-ca, namespace: preview-builds");
         let controller = lookup("metadata: {name: goverun-builds}");
