@@ -35,6 +35,13 @@ impl std::error::Error for Failed {}
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const HELP: &str = include_str!("help.txt");
 
+fn full_help() -> String {
+    format!(
+        "Goverun {VERSION}\n\n{}",
+        HELP.replace("\r\n", "\n").trim_end()
+    )
+}
+
 fn help(command: &str) {
     if let Some(guide) = views::help(command) {
         println!("{guide}");
@@ -43,7 +50,7 @@ fn help(command: &str) {
     let prefix = format!("  goverun {command} ");
     let entries: Vec<_> = HELP.lines().filter(|s| s.starts_with(&prefix)).collect();
     if command.is_empty() || entries.is_empty() || matches!(command, "inspect" | "check") {
-        print!("Goverun {VERSION}\n\n{HELP}");
+        println!("{}", full_help());
     } else {
         println!("{}", entries.join("\n"));
     }
@@ -90,7 +97,7 @@ fn run(args: &[String]) -> Result<()> {
         "ps" | "ls" | "describe" | "access" | "audit" | "logs" => views::command(cmd, args)?,
         "action" | "status" | "review" | "approve" | "reject" | "import" | "link-user"
         | "unlink-user" => remote::command(cmd, args)?,
-        _ => bail!("Goverun {VERSION}\n\n{}", HELP.trim_end()),
+        _ => bail!("{}", full_help()),
     }
     Ok(())
 }

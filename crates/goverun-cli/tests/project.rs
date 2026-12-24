@@ -205,7 +205,13 @@ fn guide_and_example_require_local_consent_and_leave_existing_files_intact() {
     let unknown = p.cli(&["demo", "reset", "tasks"]);
     assert_eq!(unknown.status.code(), Some(1));
     assert!(unknown.stdout.is_empty());
-    assert_eq!(unknown.stderr, p.cli(&["--help"]).stdout);
+    let help = p.cli(&["--help"]);
+    assert!(help.status.success() && help.stderr.is_empty());
+    assert!(!help.stdout.contains(&b'\r'));
+    assert_eq!(
+        String::from_utf8(unknown.stderr).unwrap(),
+        String::from_utf8(help.stdout).unwrap()
+    );
     for args in [
         &["example"][..],
         &["example", "../expenses"][..],
