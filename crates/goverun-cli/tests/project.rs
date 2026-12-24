@@ -163,6 +163,52 @@ fn create_rejects_a_symlink_in_place_of_the_destination() {
 }
 
 #[test]
+fn guide_and_example_require_local_consent_and_leave_existing_files_intact() {
+    let p = Project::new();
+    let help = stdout(p.cli(&[]));
+    assert!(help.contains("goverun up") && !help.contains("Where do you want"));
+    let hint = stdout(p.cli(&["guide"]));
+    assert!(hint.contains("goverun example expenses") && !hint.contains("What would you like"));
+    for args in [&["guide"][..], &["example", "expenses"][..]] {
+        for (key, value) in [
+            ("GOVERUN_SERVER", "https://example.test"),
+            ("GOVERUN_TOKEN", "test-only"),
+        ] {
+            let out = Command::new(env!("CARGO_BIN_EXE_goverun"))
+                .current_dir(p.dir())
+                .env(key, value)
+                .args(args)
+                .output()
+                .unwrap();
+            rejected(out, "local administrator");
+        }
+        let mut explicit = args.to_vec();
+        explicit.extend(["--server", "https://example.test"]);
+        rejected(p.cli(&explicit), "local administrator");
+    }
+    for args in [
+        &["guide", "expenses"][..],
+        &["example"][..],
+        &["example", "../expenses"][..],
+        &["example", "expenses", "--app", "other"][..],
+    ] {
+        rejected(p.cli(args), "goverun guide");
+    }
+    rejected(
+        p.cli(&["example", "expenses"]),
+        "Set up your local organization",
+    );
+    assert_eq!(fs::read_dir(p.dir()).unwrap().count(), 0);
+    let dir = p.dir().join("expenses");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("app.py"), "original").unwrap();
+    rejected(p.cli(&["example", "expenses"]), "already exists");
+    rejected(p.cli(&["init", "expenses"]), "already exists");
+    assert_eq!(fs::read_to_string(dir.join("app.py")).unwrap(), "original");
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+}
+
+#[test]
 fn existing_project_link_is_private_and_bound_to_the_checkout() {
     let p = Project::new();
     let server = "https://team.example.org";

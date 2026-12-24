@@ -127,6 +127,46 @@ pub(crate) fn sign_in(
     Ok(())
 }
 
+// The demo's second account may open an app, but must never replace the
+// administrator's persisted CLI session.
+pub(crate) fn activate_member(admin: &Core, email: &str, args: &Args) -> Result<Core> {
+    let users = admin.get("accounts")?;
+    let users = users["users"]
+        .as_array()
+        .context("Could not verify local accounts.")?;
+    ensure!(
+        !users.iter().any(|u| u["email"]
+            .as_str()
+            .is_some_and(|s| s.eq_ignore_ascii_case(email))),
+        "That address already has an account or invitation. Use a new address."
+    );
+    let response = admin.post("accounts/invite", &json!({"email":email}))?;
+    let invitation = response["invitation"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .context("Missing invitation.")?;
+    let api = Core::new(&admin.server, None)?;
+    let member = authenticate(&api, "activate", args, Some(invitation), None, Some(email))?;
+    let invalid = "Could not verify the new account.";
+    ensure!(
+        member["email"]
+            .as_str()
+            .is_some_and(|s| s.eq_ignore_ascii_case(email)),
+        "{invalid}"
+    );
+    let token = member["accessToken"]
+        .as_str()
+        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_graphic()))
+        .context(invalid)?;
+    if let Some(code) = member["recovery"].as_str().filter(|s| !s.is_empty()) {
+        eprintln!(
+            "Save the new account’s recovery code privately.\n{}",
+            safe(code)
+        );
+    }
+    Core::new(&admin.server, Some(token.into()))
+}
+
 fn external_token() -> bool {
     env::var_os("GOVERUN_TOKEN").is_some_and(|s| !s.is_empty())
 }

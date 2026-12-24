@@ -3,8 +3,15 @@
 #[cfg(unix)]
 #[path = "common/browser.rs"]
 mod browser;
+#[cfg(unix)]
+#[path = "common/onboarding.rs"]
+mod onboarding;
 #[path = "common/tasks.rs"]
 mod tasks;
+#[cfg(unix)]
+#[allow(dead_code)]
+#[path = "common/terminal.rs"]
+mod terminal;
 use hmac::{Hmac, Mac};
 use serde_json::{Value, json};
 use sha1::Sha1;
@@ -77,15 +84,21 @@ impl Tenant {
         let core = TcpListener::bind("127.0.0.1:0").unwrap();
         let web = TcpListener::bind("127.0.0.1:0").unwrap();
         let root = tempdir().unwrap();
-        fs::copy(
-            env!("CARGO_BIN_EXE_goverun"),
-            root.path().join(if cfg!(windows) {
-                "goverun.exe"
-            } else {
-                "goverun"
-            }),
-        )
-        .unwrap();
+        // A separate Cargo invocation can replace the binary on disk with
+        // different image pins. Keep one snapshot for the entire test run.
+        static BINARY: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+        let executable = root.path().join(if cfg!(windows) {
+            "goverun.exe"
+        } else {
+            "goverun"
+        });
+        let binary = BINARY.get_or_init(|| fs::read(env!("CARGO_BIN_EXE_goverun")).unwrap());
+        fs::write(&executable, binary).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(executable, fs::Permissions::from_mode(0o700)).unwrap();
+        }
         Self {
             root,
             fixture: false,
@@ -185,10 +198,12 @@ impl Drop for Tenant {
             return;
         }
         let result = self.cli().args(["down", "-v", "--yes"]).output();
-        let image = format!("{}-app-probe:local", self.project);
-        let _ = Command::new("docker")
-            .args(["image", "rm", "--no-prune", &image])
-            .output();
+        for id in ["probe", "expenses"] {
+            let image = format!("{}-app-{id}:local", self.project);
+            let _ = Command::new("docker")
+                .args(["image", "rm", "--no-prune", &image])
+                .output();
+        }
         if !result.is_ok_and(|s| s.status.success()) {
             self.root.disable_cleanup(true);
             eprintln!(

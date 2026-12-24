@@ -34,7 +34,7 @@ powershell.exe -NoProfile -File tests/distribution/native-install.ps1 -Binary ta
 | Project links and Git | [Project tests](tests/project.rs) cover origin and name validation, private links, committed file hashing and a dirty tree. |
 | Company deployment | [Remote tests](tests/remote.rs) cover noninteractive Git and image deployment, plan confirmation, imports, actions, identities, audit pagination and private sign-in links. [Interactive tests](tests/common/delivery.rs) run the binary in a Unix terminal against a simulated Core. They cover invitations, destination changes, digest selection, concurrent commands, interrupted submissions, ambiguous replies and read-only recovery after the checkout changes. |
 | PostgreSQL | [Catalog test](../../tests/distribution/catalog.sh) exercises an isolated server, inspection, a saved source, policy drafting and samples. It requires local PostgreSQL tools. |
-| Accounts | [Account tests](tests/accounts.rs) exercise existing sessions, script input, permissions, a simulated OIDC provider, passkey callbacks and cancellation. The browser and authenticator still need end-to-end testing against Core. |
+| Accounts | [Account tests](tests/accounts.rs) exercise existing sessions, script input, permissions, a simulated OIDC provider, passkey callbacks and cancellation. [Interactive Compose tests](tests/common/onboarding.rs) use virtual authenticators with real Core and separate Chromium profiles. These do not replace checks on hardware. |
 | Approvals | [Account tests](tests/accounts.rs) preserve decimal and bigint tokens, check the review hash and reject changed selections. The MCP integration suites cover independent decisions and tenant revocations. |
 | Application views | [View tests](tests/views.rs) cover filters, permissions, scoped evidence, log overlap, private Docker queries and refusal of invalid responses. |
 | Local lifecycle | [Profile tests](tests/lifecycle.rs) verify legacy profiles, explicit reset consent, Docker context and volume ownership, failed shutdown and retry. |
@@ -48,6 +48,10 @@ The task list keeps the original manifest, server rendering and row-level access
 
 [Task list checks](tests/common/tasks.rs) exercise a real local installation with two accounts, session exchange, SSR, changes of role, revocation and SQL audit. Set `GOVERUN_TEST_CHROMIUM` to a local Chrome or Chromium executable on Unix to include form submission, access denial, completion and page reload in a fresh headless browser profile. The CI Compose job enables this check.
 
+## Local guide
+
+Use `goverun guide` from an interactive terminal after local setup. `--no-browser` prints private one-time links for manual opening. The menu can deploy an existing project with confirmation, or run the Expenses sample from a temporary source directory. Use `goverun example expenses` to keep an editable copy instead. An existing Expenses deployment can be opened from the menu without replacing its data. The optional second account's session stays in memory. The terminal keeps the administrator session.
+
 ## Application handoff
 
 The native `goverun ready` command implements the [skill's handoff check](../../skills/goverun/SKILL.md). Run it from the application directory with the binary installed outside that directory. It launches the same native binary in fresh processes. It removes temporary Goverun and Compose settings and only forwards the development URL to an explicit `--link` operation. The check confirms the signed-in administrator separately from the disposable trial. It does not deploy to the developer's running project.
@@ -59,10 +63,12 @@ Use a local Docker Engine with Compose and Linux containers. Build the two devel
 ```sh
 docker build -t goverun-core:local .
 docker build -f docker/Sql.Dockerfile -t goverun-sql:local docker
+# On Unix set this to a local Chromium or Google Chrome executable.
+export GOVERUN_TEST_CHROMIUM=/path/to/chrome
 cargo test --locked -p goverun-cli --test compose -- --ignored --test-threads=1
 ```
 
-The tests use randomly named projects, separate ports and temporary profiles. They remove their own deployments, databases and application tags. The two base images and Docker build cache remain available. The PostgreSQL test uses the existing Python web application as an example of a third-party workload. Its dependencies live in that application image.
+To run the HTTP and Docker checks without a browser, omit the variable and add `--skip passkey_` to the test arguments. The tests use randomly named projects, separate ports and temporary profiles. They remove their own deployments, databases and application tags. The two base images and Docker build cache remain available. The PostgreSQL test uses the existing Python web application as an example of a third-party workload. Its dependencies live in that application image.
 
 The host embeds the base Compose definition. `GOVERUN_BUILD_CORE_IMAGE` and `GOVERUN_BUILD_SQL_IMAGE` select the images at compile time. Release builds should use immutable digests. The [local operator](../goverun-local/src/main.rs) and container probes run as Rust executables inside the Core image. Core continues to ship its own Bun runtime for integrations. The operator does not run Bun. Production organization profiles use the signed operator path. Temporary trials and explicitly selected test fixtures use separate, disposable accounts.
 
@@ -82,7 +88,7 @@ python3 -B tests/mcp/verify.py
 
 ## Remaining migration work
 
-- Finish interactive onboarding. Extend coverage for mappings, synthetic samples and static archives.
+- Connect local and cluster onboarding in the welcome menu. Extend coverage for mappings, synthetic samples and static archives.
 - Replace cluster operator and restoration scripts. Keep third-party application runtimes separate from Goverun.
 - Finish replacing the legacy distribution tests, run the complete browser and platform matrix, and compare the results with the shipping CLI.
 - Package release images and native resources, verify the release artifacts and installers, and update the public documentation when the distribution is available.

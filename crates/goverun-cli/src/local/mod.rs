@@ -2,6 +2,8 @@ mod app;
 mod check;
 mod compose;
 mod down;
+mod guide;
+pub use guide::command as guide;
 mod operator;
 mod profile;
 mod settings;

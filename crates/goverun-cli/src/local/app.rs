@@ -40,7 +40,7 @@ fn outside(project: &Path, home: &Path) -> Result<()> {
 }
 
 impl App {
-    fn load(args: &Args, local: &Local, checking: bool) -> Result<Self> {
+    pub(super) fn load(args: &Args, local: &Local, checking: bool) -> Result<Self> {
         ensure!(args.positional.len() <= 1, "Provide one directory.");
         let dir = dunce::canonicalize(args.positional.first().map_or(".", String::as_str))?;
         let config = policy(&dir)?;
@@ -151,7 +151,7 @@ fn services(app: &str, image: &str, secret: Option<&str>) -> Result<Value> {
 }
 
 impl Installation {
-    fn administrator(&self) -> Result<Option<String>> {
+    pub(super) fn administrator(&self) -> Result<Option<String>> {
         if self.local.fixture {
             return Ok(None);
         }
@@ -166,12 +166,17 @@ impl Installation {
     }
 
     pub(super) fn deploy(&self, app: &App) -> Result<String> {
+        let token = self.administrator()?;
+        self.start(true, false)?;
+        self.deploy_running(app, token)
+    }
+
+    pub(super) fn deploy_running(&self, app: &App, token: Option<String>) -> Result<String> {
         let local = &self.local;
         let op = Operator {
             installation: self,
-            token: self.administrator()?,
+            token,
         };
-        self.start(true, false)?;
         let id = &app.id;
         local.networks(Some(id))?;
         let mut build = self.command()?;
@@ -262,12 +267,15 @@ pub fn deploy(args: &Args) -> Result<()> {
     let install = local.open()?;
     print!("{}", install.deploy(&app)?);
     if !install.local.fixture {
-        let id = &app.id;
-        println!(
-            "Open this app     goverun login {id}\nInspect access    goverun access {id}\nView activity     goverun audit {id}"
-        )
+        next_steps(&app.id);
     }
     Ok(())
+}
+
+pub(super) fn next_steps(id: &str) {
+    println!(
+        "Open this app     goverun login {id}\nInspect access    goverun access {id}\nView activity     goverun audit {id}"
+    );
 }
 
 pub fn check(raw: &[String]) -> Result<()> {

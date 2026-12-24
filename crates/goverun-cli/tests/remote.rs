@@ -3,6 +3,7 @@ mod common;
 #[path = "common/delivery.rs"]
 mod delivery;
 #[cfg(unix)]
+#[allow(dead_code)]
 #[path = "common/terminal.rs"]
 mod terminal;
 use common::Fixture;

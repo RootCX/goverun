@@ -122,10 +122,15 @@ impl Browser {
             if r["result"]["value"] == true {
                 return;
             }
-            assert!(
-                start.elapsed() < Duration::from_secs(10),
-                "Browser check timed out for {condition}"
-            );
+            if start.elapsed() >= Duration::from_secs(10) {
+                let info=self.call("Runtime.evaluate",json!({
+                    "expression":"({host:location.hostname,status:performance.getEntriesByType('navigation')[0]?.responseStatus,rows:document.querySelectorAll('.row').length,login:location.pathname==='/.goverun/login',expired:document.body?.innerText.includes('expired')})","returnByValue":true
+                }));
+                panic!(
+                    "Browser check timed out for {condition} ({})",
+                    info["result"]["value"]
+                );
+            }
             thread::sleep(Duration::from_millis(60));
         }
     }
@@ -133,7 +138,7 @@ impl Browser {
     pub fn run(&mut self, script: &str) {
         let response = self.call(
             "Runtime.evaluate",
-            json!({"expression":script,"awaitPromise":true}),
+            json!({"expression":script,"awaitPromise":true,"userGesture":true}),
         );
         assert!(
             response["exceptionDetails"].is_null(),

@@ -61,6 +61,18 @@ const NEXT: Files = files!(
     "app/page.tsx"
 );
 
+pub fn expenses(dir: &Path) -> Result<()> {
+    let source = files!(
+        "examples/expenses",
+        "manifest.json",
+        "app.py",
+        "index.html",
+        "Dockerfile",
+        ".dockerignore"
+    );
+    create(dir, "expenses", source)
+}
+
 fn create(dir: &Path, id: &str, files: Files) -> Result<()> {
     let builder = fs::DirBuilder::new();
     #[cfg(unix)]

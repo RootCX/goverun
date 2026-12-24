@@ -12,12 +12,14 @@ use std::{
 pub struct Terminal {
     cmd: Command,
     steps: Vec<(String, Input)>,
+    timeout: Duration,
 }
 
 enum Input {
     Key(String),
     Interrupt,
     Action(Box<dyn FnOnce() + Send>),
+    Line(Box<dyn FnOnce(&str) + Send>),
 }
 
 pub struct Transcript {
@@ -27,13 +29,13 @@ pub struct Transcript {
 
 impl Transcript {
     pub fn success(&self) {
-        assert!(self.status.success(), "{}", self.text)
+        assert!(self.status.success(), "{}", diagnostic(&self.text))
     }
     pub fn failed(&self, reason: &str) {
         assert!(
             !self.status.success() && self.text.contains(reason),
             "{}",
-            self.text
+            diagnostic(&self.text)
         )
     }
 }
@@ -43,7 +45,11 @@ impl Terminal {
         cmd.env_remove("CI")
             .env("TERM", "xterm")
             .env("NO_COLOR", "1");
-        Self { cmd, steps: vec![] }
+        Self {
+            cmd,
+            steps: vec![],
+            timeout: Duration::from_secs(22),
+        }
     }
 
     pub fn answer(mut self, question: &str, answer: &str) -> Self {
@@ -61,6 +67,17 @@ impl Terminal {
         self
     }
 
+    pub fn timeout(mut self, seconds: u64) -> Self {
+        self.timeout = Duration::from_secs(seconds);
+        self
+    }
+
+    pub fn line(mut self, prefix: &str, handler: impl FnOnce(&str) + Send + 'static) -> Self {
+        self.steps
+            .push((prefix.into(), Input::Line(Box::new(handler))));
+        self
+    }
+
     pub fn run(mut self) -> Transcript {
         let (mut master, slave) = pty();
         let mut child = self
@@ -75,15 +92,16 @@ impl Terminal {
         let mut bytes = Vec::new();
         let mut text = String::new();
         let mut matched = 0;
-        let deadline = Instant::now() + Duration::from_secs(22);
+        let deadline = Instant::now() + self.timeout;
         let mut buf = [0; 8192];
         loop {
             if Instant::now() > deadline {
                 let _ = child.kill();
                 let _ = child.wait();
                 panic!(
-                    "Terminal timed out at {:?}. {text}",
-                    steps.peek().map(|(s, _)| s)
+                    "Terminal timed out at {:?}. {}",
+                    steps.peek().map(|(s, _)| s),
+                    diagnostic(&text)
                 );
             }
             let mut fd = libc::pollfd {
@@ -106,17 +124,26 @@ impl Terminal {
                     Err(e) if e.raw_os_error() == Some(libc::EIO) => break,
                     Err(e) => panic!("{e}"),
                 }
-                while let Some((q, _)) = steps.peek() {
+                while let Some((q, kind)) = steps.peek() {
                     let Some(offset) = text[matched..].find(q) else {
                         break;
                     };
-                    matched += offset + q.len();
+                    let start = matched + offset;
+                    if matches!(kind, Input::Line(_)) && !text[start..].contains('\n') {
+                        break;
+                    }
+                    matched = start + q.len();
                     let (_, input) = steps.next().unwrap();
                     // Allow raw / hidden input mode to be set after drawing a prompt.
                     thread::sleep(Duration::from_millis(45));
                     match input {
                         Input::Key(value) => master.write_all(value.as_bytes()).unwrap(),
                         Input::Action(action) => action(),
+                        Input::Line(handler) => {
+                            let end = matched + text[matched..].find('\n').unwrap();
+                            handler(text[start..end].trim_end());
+                            matched = end + 1;
+                        }
                         Input::Interrupt => {
                             // SAFETY: only the child spawned here is signaled. Its
                             // PID is reserved until the matching wait below.
@@ -134,11 +161,19 @@ impl Terminal {
         let status = child.wait().unwrap();
         assert!(
             steps.peek().is_none(),
-            "Expected {:?}. {text}",
-            steps.peek().map(|(s, _)| s)
+            "Expected {:?}. {}",
+            steps.peek().map(|(s, _)| s),
+            diagnostic(&text)
         );
         Transcript { text, status }
     }
+}
+
+fn diagnostic(text: &str) -> String {
+    regex::Regex::new(r"[a-zA-Z0-9_-]{24,}")
+        .unwrap()
+        .replace_all(text, "…")
+        .into_owned()
 }
 
 fn pty() -> (File, File) {
