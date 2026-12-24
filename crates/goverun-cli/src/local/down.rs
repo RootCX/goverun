@@ -155,7 +155,7 @@ impl Installation {
         let apps = local.apps()?;
         let session = session_file(&local.origin())?;
         if volumes {
-            directory(&local.home.join("sessions"))?;
+            directory(&crate::platform::profile()?.join("sessions"))?;
             regular(&session)?;
             // Reject unsafe profile paths before removing any Docker resources.
             for app in &apps {

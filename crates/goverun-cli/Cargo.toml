@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+checkout = []
+
 [[bin]]
 name = "goverun"
 path = "src/main.rs"

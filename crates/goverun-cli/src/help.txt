@@ -17,6 +17,8 @@ Build and deploy
   goverun init --template hello         Create and deploy a small Rust app
   goverun create [name] [--app ID]      Create the task list without deploying it
   goverun create --template hello       Copy the small Rust app
+  goverun create --template static      Copy a static page with a Rust task API
+  goverun create --template vite        Copy the legacy React archive starter (its build uses Node.js)
   goverun create --template next        Copy the optional Next.js app (its container uses Node.js)
   goverun inspect [directory] [--app ID] [--schema NAME] [--compose SERVICE]
                                         Draft or check governance.json. Use --catalog to see metadata without writing.

@@ -1,11 +1,11 @@
 mod page;
 
 use axum::{
-    Json, Router,
+    Json,
     extract::{DefaultBodyLimit, State},
-    http::{HeaderMap, StatusCode, header},
-    response::{Html, IntoResponse, Response},
-    routing::{get, post},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::post,
 };
 use serde::{Deserialize, Serialize};
 use std::{env, sync::Arc, time::Duration};
@@ -136,16 +136,6 @@ impl App {
     }
 }
 
-async fn index(State(app): State<Arc<App>>, headers: HeaderMap) -> Result<Response, Failure> {
-    let email = identity(&headers, "x-goverun-email")?;
-    let rows = app.tasks(&headers, None).await?;
-    Ok((
-        [(header::CACHE_CONTROL, "no-store")],
-        Html(page::render(&app.id, email, &rows)),
-    )
-        .into_response())
-}
-
 async fn save(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
@@ -174,8 +164,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut database: Config = env::var("DATABASE_URL")?.parse()?;
     database.connect_timeout(Duration::from_secs(5));
-    let router = Router::new()
-        .route("/", get(index))
+    let router = page::routes()
         .route("/tasks", post(save))
         .layer(DefaultBodyLimit::max(4096))
         .with_state(Arc::new(App {

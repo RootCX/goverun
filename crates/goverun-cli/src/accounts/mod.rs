@@ -9,7 +9,7 @@ mod mcp;
 use crate::{
     api::{Core, display, safe, selected_server, session_file},
     args::Args,
-    platform::{atomic_write, private_dir, profile, random},
+    platform::{atomic_write, private_dir, random},
     remote,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -182,7 +182,7 @@ fn whoami(api: &Core, args: &Args) -> Result<()> {
         && env::var_os("GOVERUN_SERVER").is_none()
         && !args.has("token-file")
         && !external_token()
-        && profile()?.join(".goverun/accounts.json").is_file();
+        && crate::local::state()?.join("accounts.json").is_file();
     let can_deploy = local
         && api.get("permissions")?["permissions"]
             .as_array()

@@ -38,7 +38,13 @@ pub(super) fn materialize(home: &Path) -> Result<PathBuf> {
         !yaml.contains("build:") && yaml.matches(image).count() == 2,
         "Invalid bundled Compose configuration."
     );
-    let runtime = home.join("runtime");
+    // The source checkout stores app subdirectories directly under home.
+    // Keep an app called "runtime" separate from the bundled configuration.
+    let runtime = home.join(if crate::checkout::root().is_some() {
+        ".runtime"
+    } else {
+        "runtime"
+    });
     directory(&runtime)?;
     let dir = runtime.join(sha256(&yaml));
     directory(&dir)?;
@@ -101,6 +107,26 @@ impl Installation {
         self.local.networks(None)?;
         if !self.local.trial {
             println!("Starting Goverun…");
+        }
+        if let Some(root) = crate::checkout::root() {
+            if core_image() == "goverun-core:local" {
+                let mut build = self.command()?;
+                build.args(["build", "-q", "-t", core_image()]).arg(root);
+                self.logged(&mut build, &self.local.state)?;
+            }
+            if option_env!("GOVERUN_BUILD_SQL_IMAGE").is_none() {
+                let mut sql = self.command()?;
+                sql.current_dir(root).args([
+                    "build",
+                    "-q",
+                    "-t",
+                    "goverun-sql:local",
+                    "-f",
+                    "docker/Sql.Dockerfile",
+                    "docker",
+                ]);
+                self.logged(&mut sql, &self.local.state)?;
+            }
         }
         let mut cmd = self.compose()?;
         cmd.args(["up", "--wait", "--no-build", "--quiet-pull"]);

@@ -150,6 +150,18 @@ fn create_supports_custom_ids_and_optional_application_sources() {
         assert!(dir.join(name).is_file());
     }
     assert!(!dir.join("legacy/node_modules").exists());
+    stdout(p.cli(&["create", "notebook", "--template", "static"]));
+    assert!(dir.join("notebook/src/page.rs").is_file());
+    assert!(!dir.join("notebook/package.json").exists());
+    assert!(
+        fs::read_to_string(dir.join("notebook/src/index.html"))
+            .unwrap()
+            .contains("My tasks · notebook")
+    );
+    stdout(p.cli(&["create", "previous", "--template", "vite"]));
+    assert!(dir.join("previous/.goverun-static").is_file());
+    assert!(dir.join("previous/src/App.tsx").is_file());
+    assert!(!dir.join("previous/node_modules").exists());
 }
 
 #[cfg(unix)]

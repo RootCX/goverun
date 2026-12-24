@@ -71,6 +71,9 @@ impl App {
             "Add a Dockerfile listening on 0.0.0.0:8080."
         );
         outside(&dir, &local.home)?;
+        if crate::checkout::root().is_some() {
+            outside(&dir, &crate::platform::profile()?)?;
+        }
         ensure!(
             !args.has("trial") || env::var_os("GOVERUN_DEV_DATABASE_URL").is_none(),
             "Run the trial without GOVERUN_DEV_DATABASE_URL. It needs the saved development link."
@@ -202,7 +205,8 @@ impl Installation {
             .context("Docker build failed.")?;
             let release = temp.path().join("release.tar");
             ensure!(regular(&release)?, "Missing release.tar.");
-            return op.run(&["deploy", id], fs::read(release)?, None, false);
+            return op.run(&["deploy", id], fs::read(release)?, None, false)
+                .context("Static archive upload failed. Core blocks frontend archives when apps use isolated origins. For a new local project, use goverun create --template static.");
         }
         let state = local.state.join(id);
         directory(&state)?;

@@ -18,7 +18,7 @@ use crate::{
     platform::{private_dir, profile as home},
 };
 use anyhow::{Context, Result, bail, ensure};
-pub use settings::{fixtures, project_name};
+pub use settings::{fixtures, project_name, state};
 use std::{env, fs::File, path::PathBuf, process::Command};
 pub(crate) use trial::validate as validate_probe;
 
@@ -35,8 +35,12 @@ struct Local {
 
 impl Local {
     fn current() -> Result<Self> {
-        let home = home()?;
-        let state = home.join(".goverun");
+        let state = state()?;
+        let home = if crate::checkout::root().is_some() {
+            state.clone()
+        } else {
+            home()?
+        };
         let project = project_name();
         let fixture = fixtures(&project)?;
         ensure!(

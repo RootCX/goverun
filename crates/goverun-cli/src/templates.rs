@@ -11,20 +11,60 @@ macro_rules! files {
     };
 }
 
-const TASKS: Files = files!(
-    "examples/tasks",
-    ".dockerignore",
-    ".gitignore",
-    "Dockerfile",
-    "Cargo.toml",
-    "Cargo.lock",
-    "manifest.json",
-    "src/main.rs",
-    "src/page.rs",
-    "src/index.html",
-    "src/style.css",
-    "src/browser.js"
-);
+// Both task lists use the same locked server, manifest and CSS. Only the
+// page renderer and its browser assets differ.
+macro_rules! task_list {
+    ($page:literal) => {
+        &[
+            (
+                ".dockerignore",
+                include_str!("../../../examples/tasks/.dockerignore"),
+            ),
+            (
+                ".gitignore",
+                include_str!("../../../examples/tasks/.gitignore"),
+            ),
+            (
+                "Dockerfile",
+                include_str!("../../../examples/tasks/Dockerfile"),
+            ),
+            (
+                "Cargo.toml",
+                include_str!("../../../examples/tasks/Cargo.toml"),
+            ),
+            (
+                "Cargo.lock",
+                include_str!("../../../examples/tasks/Cargo.lock"),
+            ),
+            (
+                "manifest.json",
+                include_str!("../../../examples/tasks/manifest.json"),
+            ),
+            (
+                "src/main.rs",
+                include_str!("../../../examples/tasks/src/main.rs"),
+            ),
+            (
+                "src/style.css",
+                include_str!("../../../examples/tasks/src/style.css"),
+            ),
+            (
+                "src/page.rs",
+                include_str!(concat!("../../../examples/", $page, "/page.rs")),
+            ),
+            (
+                "src/index.html",
+                include_str!(concat!("../../../examples/", $page, "/index.html")),
+            ),
+            (
+                "src/browser.js",
+                include_str!(concat!("../../../examples/", $page, "/browser.js")),
+            ),
+        ]
+    };
+}
+const TASKS: Files = task_list!("tasks/src");
+const STATIC: Files = task_list!("static");
 
 const HELLO: Files = files!(
     "examples/hello-rust",
@@ -56,6 +96,21 @@ const NEXT: Files = files!(
     "app/page.tsx"
 );
 
+const VITE: Files = files!(
+    "starter",
+    ".dockerignore",
+    "Dockerfile",
+    "index.html",
+    "manifest.json",
+    "package.json",
+    "package-lock.json",
+    "tsconfig.json",
+    "vite.config.ts",
+    "src/App.tsx",
+    "src/globals.css",
+    "src/main.tsx"
+);
+
 pub fn expenses(dir: &Path) -> Result<()> {
     let source = files!(
         "examples/expenses",
@@ -78,7 +133,7 @@ fn create(dir: &Path, id: &str, files: Files) -> Result<()> {
             folder = parent;
         }
         let mut file = File::create_new(dir.join(relative))?;
-        if relative == "manifest.json" {
+        if relative == "manifest.json" || relative == "index.html" || relative == "src/index.html" {
             file.write_all(contents.replace("__APP_ID__", id).as_bytes())?;
         } else {
             file.write_all(contents.as_bytes())?;
@@ -98,13 +153,13 @@ pub fn command(cmd: &str, raw: &[String]) -> Result<()> {
     let (default, files) = match args.get("template").unwrap_or("tasks") {
         "tasks" => ("tasks", TASKS),
         "hello" => ("hello", HELLO),
+        "static" if cmd == "create" => ("tasks", STATIC),
+        "vite" if cmd == "create" => ("tasks", VITE),
         "next" if cmd == "create" => ("tasks", NEXT),
         "next" => bail!(
             "Use goverun create --template next to copy the optional Next.js application. Its container requires Node.js."
         ),
-        _ => bail!(
-            "Choose tasks or hello. Use goverun create --template next for the optional Next.js app."
-        ),
+        _ => bail!("Choose tasks or hello. Use goverun create for static, vite or next."),
     };
     if args.positional.is_empty() {
         args.positional.push(default.into());
@@ -116,6 +171,9 @@ pub fn command(cmd: &str, raw: &[String]) -> Result<()> {
         .context("Choose a new directory.")?;
     let id = app_id(args.get("app").unwrap_or(name), false)?;
     create(&dir, &id, files)?;
+    if args.get("template") == Some("vite") {
+        File::create_new(dir.join(".goverun-static"))?;
+    }
     if cmd == "init" {
         args.options.insert("app".into(), id);
         local::deploy(&args)?;

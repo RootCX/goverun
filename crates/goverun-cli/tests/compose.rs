@@ -234,6 +234,7 @@ impl Drop for Tenant {
         let result = self.cli().args(["down", "-v", "--yes"]).output();
         for id in [
             "probe",
+            "notebook",
             "expenses",
             "portal",
             "tasks",

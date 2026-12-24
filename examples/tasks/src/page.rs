@@ -1,5 +1,26 @@
-use super::Task;
-use std::fmt::Write;
+use super::{App, Failure, Task, identity};
+use axum::{
+    Router,
+    extract::State,
+    http::{HeaderMap, header},
+    response::{Html, IntoResponse, Response},
+    routing::get,
+};
+use std::{fmt::Write, sync::Arc};
+
+pub(super) fn routes() -> Router<Arc<App>> {
+    Router::new().route("/", get(index))
+}
+
+async fn index(State(app): State<Arc<App>>, headers: HeaderMap) -> Result<Response, Failure> {
+    let email = identity(&headers, "x-goverun-email")?;
+    let rows = app.tasks(&headers, None).await?;
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Html(render(&app.id, email, &rows)),
+    )
+        .into_response())
+}
 
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
@@ -9,7 +30,7 @@ fn escape(text: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-pub fn render(app: &str, email: &str, tasks: &[Task]) -> String {
+fn render(app: &str, email: &str, tasks: &[Task]) -> String {
     let mut items = String::new();
     for task in tasks {
         write!(items, r#"<li><label><input type="checkbox" value="{}" aria-checked="{}"{}><span>{}</span></label></li>"#,

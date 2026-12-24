@@ -1,6 +1,6 @@
 # Native Goverun CLI
 
-This crate builds the native `goverun` executable. The migration is in progress. The published package still has its original entry point. The help text includes commands that are being ported.
+This crate builds the native `goverun` executable. The published package still has its original entry point. Precompiled releases contain the CLI and its resources. Running them requires neither Rust nor Node.js.
 
 ## Developer checks
 
@@ -12,6 +12,14 @@ cargo test --locked -p goverun-cli -p goverun-local
 cargo clippy --locked -p goverun-cli -p goverun-local --all-targets -- -D warnings
 cargo fmt -p goverun-cli -p goverun-local --check
 ```
+
+### Working from source
+
+From the repository root run `./goverun --version` or `./goverun.ps1 --version` on Windows. The source launcher uses Cargo and the `checkout` feature. `./goverun create portal` creates `apps/portal`. The `inspect portal` and `deploy portal` shorthands use that folder if it exists. You can also use `./goverun create portal static` or `./goverun create portal next` to choose a template.
+
+The source launcher keeps Compose state in the checkout's `.goverun` directory and uses the existing `COMPOSE_PROJECT_NAME`, defaulting to `goverun`. Sessions still use the user profile. With the default development image settings, starting Compose builds the local images. The installed binary uses its own profile and image settings, regardless of the current directory.
+
+### Test environments
 
 The tests use temporary profiles, local HTTP listeners, isolated Git repositories and a simulated Docker client. They do not need a developer session. Keep `GOVERUN_HOME` outside the project directory. When exercising Docker fixtures, set it to a new temporary directory and use a project name beginning with `gvrtest`. A profile containing organization settings is rejected for fixture views.
 
@@ -55,6 +63,10 @@ Pass an absolute path to the executable as the first argument of the script to e
 `goverun create` writes a standalone [Rust task list](../../examples/tasks) in a new `tasks` directory. It needs no external tools, no network and no signed-in session. `goverun init` also deploys it to the local installation. Both accept a directory and an optional `--app ID`. Use `--template hello` for the [minimal Rust app](../../examples/hello-rust) without PostgreSQL.
 
 The task list keeps the original manifest, server rendering and row-level access rules. Docker builds the server with Cargo and a locked dependency graph. Its browser script is an ordinary web asset. Neither application container needs a JavaScript runtime. To copy the previous Next.js source explicitly, use `goverun create tasks --template next`. That application's own Dockerfile still installs Node.js dependencies.
+
+Use `goverun create portal --template static` to serve a [static HTML page](../../examples/static) and a Rust JSON API from the same isolated application origin. The browser requests the signed-in user's tasks after the page loads. The [distribution tests](tests/common/package.rs) check a write, redeployment, sign-in renewal and data retention.
+
+For an existing Core installation that accepts frontend archives, `goverun create portal --template vite` copies the legacy [React starter](../../starter) with its `.goverun-static` marker. Its own Docker build uses Node.js. Core installations with isolated application origins reject frontend archives on the Core origin. Use the static template for these installations.
 
 [Task list checks](tests/common/tasks.rs) exercise a real local installation with two accounts, session exchange, SSR, changes of role, revocation and SQL audit. Set `GOVERUN_TEST_CHROMIUM` to a local Chrome or Chromium executable on Unix to include form submission, access denial, completion and page reload in a fresh headless browser profile. The CI Compose job enables this check.
 
@@ -213,6 +225,6 @@ Set `TEST_KIND_MANAGED=1` when running `bash tests/distribution/kind.sh` to test
 
 ## Remaining migration work
 
-- Extend coverage for synthetic samples and static archives.
+- Complete the comparison of synthetic samples against the previous test suite.
 - Finish replacing the legacy distribution tests, run the complete browser and platform matrix, and compare the results with the shipping CLI.
 - Run the release workflow on the project runners and verify the published installers on all supported systems.

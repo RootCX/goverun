@@ -4,6 +4,7 @@ mod args;
 mod artifact;
 mod audit;
 mod bundle;
+mod checkout;
 mod deploy;
 mod docker;
 mod inspect;
@@ -57,6 +58,8 @@ fn run(args: &[String]) -> Result<()> {
         return Ok(());
     };
     match cmd.as_str() {
+        #[cfg(feature = "checkout")]
+        "--source-checkout" if checkout::root().is_none() => checkout::run(args)?,
         "-v" | "--version" => println!("{VERSION}"),
         "operator" => operator::command(args)?,
         "help" if args == ["operator"] => operator::command(&["--help".into()])?,
