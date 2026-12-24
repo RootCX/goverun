@@ -15,13 +15,13 @@ export GOVERUN_HOME="$root/home" GOVERUN_PROJECT="$project" COMPOSE_PROJECT_NAME
 export npm_config_cache="$root/cache" npm_config_audit=false npm_config_fund=false
 unset GOVERUN_DEV_DATABASE_URL COMPOSE_FILE GOVERUN_TOKEN
 REAL_DOCKER=$(command -v docker)
-export REAL_DOCKER TEST_PORTS="$root/ports.yaml"
+TEST_PORTS="$GOVERUN_HOME/.goverun/test_config/app.yaml"
 export PATH="$root/bin/bin:$PATH"
 config="$root/bin/lib/node_modules/goverun/runtime/compose.yaml"
 dev="$project-dev"
 apps=(claims procurement support inventory shop)
 compose_files() {
-  export COMPOSE_FILE="$config:$TEST_PORTS"
+  export COMPOSE_FILE="$config"
   for f in "$GOVERUN_HOME"/.goverun/*/app.yaml; do
     if [[ -f "$f" ]]; then COMPOSE_FILE+=":$f"; fi
   done
@@ -42,6 +42,10 @@ cleanup() {
 trap cleanup EXIT
 cd "$root"
 npm install --global --prefix "$root/bin" --ignore-scripts --offline "$package"
+# All Goverun invocations must work without the host's PostgreSQL tools.
+ln -s "$(command -v node)" "$root/bin/bin/node"
+ln -s "$REAL_DOCKER" "$root/bin/bin/docker"
+goverun() { PATH="$root/bin/bin" "$root/bin/bin/goverun" "$@"; }
 # Change host port bindings only. Preserve the virtual host that cookies use.
 mkdir -m 755 policies
 mkdir fixture
@@ -51,33 +55,22 @@ cp "$here/receiver.py" fixture/
 cp fixture/ca.pem policies/
 chmod 644 policies/ca.pem
 export TEST_ACTIONS="$root/policies"
-cat > ports.yaml <<'YAML'
+mkdir -p "$(dirname "$TEST_PORTS")"
+cat > "$TEST_PORTS" <<YAML
 services:
   core:
-    volumes: ["${TEST_ACTIONS}:/actions:ro"]
+    volumes: ["$TEST_ACTIONS:/actions:ro"]
     environment: {GOVERUN_ACTIONS_FILE: /actions/actions.json, SSL_CERT_FILE: /actions/ca.pem}
     ports: !override ["127.0.0.1::9100","127.0.0.1::9101"]
 YAML
 # Keep test networks small on hosts that already run other Compose projects.
 subnet=$((RANDOM % 240 + 10))
 index=0
-echo 'networks:' >> ports.yaml
+echo 'networks:' >> "$TEST_PORTS"
 for net in default database "${apps[@]/#/net-}"; do
-  printf '  %s:\n    ipam: {config: [{subnet: "10.%d.%d.0/24"}]}\n' "$net" "$subnet" "$index" >> ports.yaml
+  printf '  %s:\n    ipam: {config: [{subnet: "10.%d.%d.0/24"}]}\n' "$net" "$subnet" "$index" >> "$TEST_PORTS"
   index=$((index+1))
 done
-cat > bin/bin/docker <<'SH'
-#!/bin/bash
-set -eu
-if [[ "$1" == compose && "${2:-}" == -f && "$COMPOSE_PROJECT_NAME" == gvrtest* ]]; then
-  shift
-  files=()
-  while [[ "$1" == -f ]]; do files+=(-f "$2"); shift 2; done
-  exec "$REAL_DOCKER" compose "${files[@]}" -f "$TEST_PORTS" "$@"
-fi
-exec "$REAL_DOCKER" "$@"
-SH
-chmod +x bin/bin/docker
 POSTGRES_PASSWORD=$(openssl rand -hex 18)
 export POSTGRES_PASSWORD
 docker run -d --name "$dev" -p 127.0.0.1::5432 -e POSTGRES_PASSWORD postgres:16 >/dev/null
@@ -106,7 +99,20 @@ for app in "${apps[@]}"; do
     if [[ "$app" == shop ]]; then node policy.cjs; else node "$here/policy.cjs"; fi
   )
 done
-unset POSTGRES_PASSWORD
+# The development container has no TLS. Required TLS must fail before
+# inspection, even when the credentials work over the local connection.
+reject_inspection() {
+  if (cd claims && GOVERUN_DEV_DATABASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@$1:$port/postgres$2" \
+    goverun inspect --catalog) >failure 2>&1; then
+    echo 'Expected inspection to reject this connection' >&2
+    exit 1
+  fi
+  grep -q 'Could not inspect' failure
+  if grep -Fq "$POSTGRES_PASSWORD" failure; then exit 1; fi
+}
+reject_inspection 127.0.0.1 '?sslmode=require'
+echo 'Refused plaintext inspection with required TLS'
+export -n POSTGRES_PASSWORD
 development <<'SQL'
 INSERT INTO claims.expenses(owner_id,reference) VALUES (gen_random_uuid(),'development-only');
 SQL
@@ -187,3 +193,28 @@ TEST_HTTP_PORT=$(docker compose port core 9101 | cut -d: -f2)
 export TEST_HTTP_PORT
 node "$here/load.cjs" restored
 goverun audit claims --raw | grep '^Schema' | head -3
+
+# Enable TLS on the disposable source only after testing local non-TLS links.
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=dev' \
+  -addext "subjectAltName=IP:127.0.0.1" -keyout server.key -out server.crt 2>/dev/null
+docker cp server.key "$dev:/tmp/server.key"
+docker cp server.crt "$dev:/tmp/server.crt"
+docker exec "$dev" chown postgres:postgres /tmp/server.key /tmp/server.crt
+docker exec "$dev" chmod 600 /tmp/server.key
+development <<'SQL'
+ALTER SYSTEM SET ssl_key_file = '/tmp/server.key';
+ALTER SYSTEM SET ssl_cert_file = '/tmp/server.crt';
+ALTER SYSTEM SET ssl = on;
+SELECT pg_reload_conf();
+SQL
+for i in {1..20}; do
+  if [[ "$(development -c 'SHOW ssl')" == on ]]; then break; fi
+  sleep 1
+done
+# A private CA must be trusted explicitly and must match the requested host.
+reject_inspection 127.0.0.1 ''
+reject_inspection localhost '?sslmode=verify-full&sslrootcert=../server.crt'
+(cd claims && GOVERUN_DEV_DATABASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@127.0.0.1:$port/postgres?sslmode=verify-full&sslrootcert=../server.crt" \
+  goverun inspect --catalog) >catalog
+grep -q '^expenses ' catalog
+echo 'Verified TLS, rejected unknown CA and wrong hostname'

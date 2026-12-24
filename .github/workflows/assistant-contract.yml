@@ -1,0 +1,46 @@
+name: Assistant contract
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install the same Bun binary as the Core image
+        run: |
+          image=$(awk '$1 == "FROM" && $2 ~ /^oven\/bun:.*@sha256:/ {print $2}' Dockerfile)
+          container=$(docker create "$image")
+          trap 'docker rm "$container"' EXIT
+          docker cp "$container:/usr/local/bin/bun" "$RUNNER_TEMP/bun"
+          "$RUNNER_TEMP/bun" --version
+          echo "BUN_PATH=$RUNNER_TEMP/bun" >> "$GITHUB_ENV"
+          psql --version
+      - name: Prepare the browser
+        run: |
+          npm ci --prefix tests/web --ignore-scripts
+          tests/web/node_modules/.bin/playwright-core install --with-deps chromium
+      - name: Verify the assistant contract
+        run: |
+          cargo build --locked -p rootcx-core --bin rootcx-core
+          python3 -B tests/mcp/verify.py --accounts 200
+          python3 -B tests/mcp/lifetimes.py
+          python3 -B tests/mcp/admin.py
+          python3 -B tests/mcp/records.py
+          python3 -B tests/mcp/submissions.py
+          python3 -B tests/mcp/resources.py
+          python3 -B tests/mcp/benchmark.py
+          node tests/mcp/browser.cjs

@@ -43,7 +43,15 @@ pub(crate) async fn bootstrap(pool: &PgPool) -> Result<(), RuntimeError> {
           IF target IS DISTINCT FROM nullif(current_setting('rootcx.app_id',true),'') THEN
             RETURN NULL;
           END IF;
-          IF session_user <> current_user THEN
+          IF session_user = 'rootcx_app_executor' THEN
+            -- Only Core's delegated MCP read sets this local marker, after
+            -- locking the identity. Ordinary executor calls stay closed.
+            IF current_setting('rootcx.is_delegated',true) IS DISTINCT FROM '1'
+               OR current_setting('rootcx.mcp_mapping',true) IS DISTINCT FROM
+                  target || ':' || current_setting('rootcx.user_id',true) THEN
+              RETURN NULL;
+            END IF;
+          ELSIF session_user <> current_user THEN
             IF session_user <> 'pool_' || target OR pooled.live() IS NOT TRUE THEN
               RETURN NULL;
             END IF;

@@ -1,0 +1,56 @@
+{{- $a := .Values.autoscaling | default (dict "enabled" false) -}}
+{{- $m := .Values.mcpLimits -}}
+{{- if not (kindIs "bool" $a.enabled) }}{{ fail "autoscaling.enabled must be a boolean" }}{{ end }}
+{{- if and .Values.mcpSecret $m }}
+{{- range $key, $value := $m }}
+{{- if or (not (has $key (list "maxInFlight" "concurrency" "queueTimeoutSeconds" "timeoutSeconds"))) (not (regexMatch "^[0-9]+$" (toJson $value))) }}
+{{- fail "invalid mcpLimits setting" }}
+{{- end }}
+{{- end }}
+{{- if or (lt (int $m.concurrency) 1) (gt (int $m.concurrency) 128) (gt (int $m.concurrency) (int $m.maxInFlight)) (gt (int $m.maxInFlight) 1024) }}
+{{- fail "mcpLimits requires concurrency in 1..128 and concurrency <= maxInFlight <= 1024" }}
+{{- end }}
+{{- if or (ge (int $m.queueTimeoutSeconds) (int $m.timeoutSeconds)) (gt (int $m.timeoutSeconds) 300) }}
+{{- fail "mcpLimits requires queueTimeoutSeconds < timeoutSeconds <= 300" }}
+{{- end }}
+{{- end }}
+{{- if $a.enabled }}
+{{- if not (and .Values.replicatedCore .Values.cloudNativePG (ne .Values.components "builder")) }}
+{{- fail "Core autoscaling requires replicatedCore and cloudNativePG" }}
+{{- end }}
+{{- range $value := list $a.minReplicas $a.maxReplicas $a.targetCPUUtilizationPercentage .Values.database.maxConnections }}
+{{- if not (regexMatch "^[1-9][0-9]{0,5}$" (toJson $value)) }}{{ fail "use positive integers for Core scaling and database limits" }}{{ end }}
+{{- end }}
+{{- if or (lt (int $a.minReplicas) 2) (gt (int $a.minReplicas) (int $a.maxReplicas)) }}
+{{- fail "Core autoscaling requires 2 <= minReplicas <= maxReplicas" }}
+{{- end }}
+{{- if or (gt (int $a.targetCPUUtilizationPercentage) 100) (empty .Values.resources.core.requests.cpu) }}
+{{- fail "set a Core CPU request and a target utilization between 1 and 100 percent" }}
+{{- end }}
+{{- $required := include "rx.connectionBudget" . | int }}
+{{- if lt (int .Values.database.maxConnections) $required }}
+{{- fail (printf "set database.maxConnections to at least %d for this autoscaling limit" $required) }}
+{{- end }}
+{{- if not .Values.maintenance }}
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: core}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: core}
+  minReplicas: {{ $a.minReplicas }}
+  maxReplicas: {{ $a.maxReplicas }}
+  metrics:
+    - type: ContainerResource
+      containerResource:
+        name: cpu
+        container: core
+        target:
+          type: Utilization
+          averageUtilization: {{ $a.targetCPUUtilizationPercentage }}
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+        - {type: Pods, value: 1, periodSeconds: 360}
+{{- end }}
+{{- end }}

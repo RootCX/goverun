@@ -155,6 +155,9 @@ async fn handle(
     audit: &mut Option<Audit>,
 ) -> Result<Response, StatusCode> {
     let cfg = &web.cfg;
+    if crate::mcp_agents::reserved(app) {
+        return Err(StatusCode::FORBIDDEN);
+    }
     let ws = headers::validate(&req, &cfg.origin(app))?;
     let record = audit.as_mut().unwrap();
     let trace = record.trace;

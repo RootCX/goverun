@@ -2,9 +2,8 @@
 //! a single-use invitation. No public sign-up or email-based account merging.
 mod administration;
 mod credentials;
-mod passkeys;
+pub(crate) mod passkeys;
 
-pub(crate) use administration::account_by_email;
 use super::SharedRuntime;
 use crate::{
     RuntimeError,
@@ -12,6 +11,7 @@ use crate::{
     auth::{identity::Identity, jwt, secure_tokens as tokens},
     governance::{audit, authority},
 };
+pub(crate) use administration::account_by_email;
 use axum::{
     Json, Router,
     body::Bytes,
@@ -187,14 +187,6 @@ async fn status(State(rt): State<SharedRuntime>) -> Reply {
     ))
 }
 
-// Limit memory spent on Argon2 independently of the size of the SQL pool.
-static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
-fn slot() -> Result<tokio::sync::SemaphorePermit<'static>, ApiError> {
-    SLOTS
-        .try_acquire()
-        .map_err(|_| ApiError::Unavailable("Authentication busy".into()))
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Enrollment {
@@ -214,15 +206,23 @@ async fn activate(State(rt): State<SharedRuntime>, bytes: Bytes) -> Reply {
 }
 
 async fn enroll(rt: SharedRuntime, input: Enrollment, first: bool) -> Reply {
-    let _slot = slot()?;
     let email = address(&input.email)?;
+    let slot = credentials::slot().await?;
     let proof = EnrollmentProof::new(first, email.clone(), &input.token, input.organization)?;
     let id = proof.id;
     let mut tx = rt.pool().begin().await?;
     passkeys::allow_totp(&mut tx).await?;
     proof.create(&mut tx, "totp").await?;
-    let recovery =
-        set_credentials(&rt, &mut tx, id, input.password, &input.seed, &input.code).await?;
+    let recovery = set_credentials(
+        &rt,
+        &mut tx,
+        id,
+        input.password,
+        &input.seed,
+        &input.code,
+        slot,
+    )
+    .await?;
     let response = session(&rt, &mut tx, id, &email, Some(recovery)).await?;
     tx.commit().await?;
     Ok(response)
@@ -347,9 +347,10 @@ async fn set_credentials(
     password: String,
     seed: &str,
     code: &str,
+    slot: credentials::Slot,
 ) -> Result<String, ApiError> {
     let step = credentials::verify(seed, code, -1)?;
-    let phc = credentials::hash(password).await?;
+    let phc = credentials::hash(password, slot).await?;
     let recovery = tokens::generate();
     let (nonce, cipher) = rt.secret_manager().encrypt(&format!("totp:{id}:{seed}"))?;
     sqlx::query("INSERT INTO rootcx_system.native_accounts(user_id,password_hash,nonce,encrypted_seed,last_step,recovery_hash)
@@ -398,7 +399,7 @@ struct Recovery {
     code: String,
 }
 
-async fn login(State(rt): State<SharedRuntime>, bytes: Bytes) -> Reply {
+pub(crate) async fn login(State(rt): State<SharedRuntime>, bytes: Bytes) -> Reply {
     let request: Login = parse(&bytes)?;
     authenticate(rt, request, None).await
 }
@@ -417,8 +418,8 @@ async fn recover(State(rt): State<SharedRuntime>, bytes: Bytes) -> Reply {
 }
 
 async fn authenticate(rt: SharedRuntime, input: Login, reset: Option<Recovery>) -> Reply {
-    let _slot = slot()?;
     let email = address(&input.email)?;
+    let slot = credentials::slot().await?;
     let mut tx = rt.pool().begin().await?;
     passkeys::allow_totp(&mut tx).await?;
     type TotpAccount = (Uuid, String, Vec<u8>, Vec<u8>, i64, Vec<u8>, bool);
@@ -433,7 +434,7 @@ async fn authenticate(rt: SharedRuntime, input: Login, reset: Option<Recovery>) 
     .await?;
     let Some((id, phc, nonce, cipher, previous, recovery, locked)) = row else {
         drop(tx);
-        credentials::hash(tokens::generate()).await?;
+        credentials::hash(tokens::generate(), slot).await?;
         return Err(denied());
     };
     if locked {
@@ -444,7 +445,7 @@ async fn authenticate(rt: SharedRuntime, input: Login, reset: Option<Recovery>) 
         .strip_prefix(&format!("totp:{id}:"))
         .ok_or(ApiError::NotReady)?;
     let step = credentials::verify(seed, &input.code, previous).ok();
-    let password_ok = credentials::matches(input.password, phc).await?;
+    let password_ok = credentials::matches(input.password, phc, slot.clone()).await?;
     let valid = match reset.as_ref() {
         Some(r) => {
             tokens::verify(&recovery, &tokens::hash(&r.recovery))
@@ -480,7 +481,7 @@ async fn authenticate(rt: SharedRuntime, input: Login, reset: Option<Recovery>) 
     }
     let replacement = if let Some(r) = reset {
         revoke(&mut tx, id).await?;
-        Some(set_credentials(&rt, &mut tx, id, r.password, &r.seed, &r.code).await?)
+        Some(set_credentials(&rt, &mut tx, id, r.password, &r.seed, &r.code, slot).await?)
     } else {
         sqlx::query("UPDATE rootcx_system.native_accounts SET failures=0,locked_until=NULL,last_step=$2 WHERE user_id=$1")
             .bind(id).bind(step).execute(&mut *tx).await?;

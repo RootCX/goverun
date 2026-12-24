@@ -2,9 +2,10 @@
 import { parseArgs } from 'node:util'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
-import { homedir, tmpdir } from 'node:os'
+import { verifyWindowsAccess, windows, within } from './platform.mjs'
+import { homedir } from 'node:os'
 import { appId, directoryId } from './local.mjs'
 import { initPolicy, policy, snapshot } from './schema.mjs'
 import { linkCandidate, linkSource, localSource } from './source.mjs'
@@ -15,9 +16,12 @@ import { checkInstallation, down } from './down.mjs'
 import { withTrial } from './trial.mjs'
 import { composeSource } from './compose-source.mjs'
 import { loadSamples, validateSamples } from './samples.mjs'
-import { localNetworks, mounts } from './mounts.mjs'
+import { composeRuntime, createApp } from './compose.mjs'
 import { commitArtifact, linkProject, projectLink } from './project.mjs'
 import { accessToken, batch, coreOrigin, customerId, remote } from './remote.mjs'
+import { interactive } from './prompts.mjs'
+import { guide, welcome, nextSteps, firstDeploy, resumeDeploy } from './guide.mjs'
+import { launcher } from './display.mjs'
 
 const root = dirname(fileURLToPath(import.meta.url))
 const read = file => JSON.parse(readFileSync(file, 'utf8'))
@@ -36,14 +40,17 @@ Apps and governance
   Run goverun audit --help for examples and filters.
 
 Build and deploy
-  goverun init [name]                   Create and run a local app
-  goverun create [name]                 Create a project without starting Docker
+  goverun                               Start the interactive guide
+  goverun guide                         Choose a local setup path
+  goverun example expenses              Copy and deploy the Expenses app locally
+  goverun init [name]                   Create and deploy a Next.js task list
+  goverun create [name]                 Create the same task list without deploying it
   goverun inspect [directory] [--app ID] [--schema NAME] [--compose SERVICE]
                                         Draft or check governance.json. Use --catalog to see metadata without writing.
                                         --link remembers a local Compose service or loopback URL including its password.
   goverun check [directory]             Check policy and isolated container startup without deployment
   goverun check --trial [--app ID] [--probe PATH]  Test a fresh local deployment, sign-in, HTTP and committed ORM bindings
-  goverun deploy [directory]            Deploy the linked commit or run the Dockerfile locally
+  goverun deploy [directory]            Choose a destination or deploy to the linked app
   goverun deploy --local                Use the local installation for this deployment
   goverun stop                          Pause local services
   goverun down                          Remove local containers and networks. Keep data.
@@ -69,6 +76,13 @@ Accounts and permissions
   goverun roles                         List roles and permissions
   goverun roles create ROLE PERM...     Create a custom role
   goverun roles assign|revoke ROLE EMAIL
+  goverun connections [--json]          List your personal MCP authorizations
+  goverun connections revoke ID         Disconnect one of your own authorizations
+  goverun connections --admin [--user UUID | --client ID | --policy KEY] [--after UUID]
+  goverun connections revoke --admin (ID | --user UUID | --client ID | --policy KEY | --all) [--confirm SHA256]
+  goverun connections trace TRACE       Inspect a request with audit access
+  goverun approvals review < proposal.json
+  goverun approvals approve|reject --confirm SHA256 < proposal.json
   goverun link-user|unlink-user --app APP EMAIL CUSTOMER_ID
   Use --server URL or GOVERUN_SERVER for a remote account.
 
@@ -97,11 +111,13 @@ function run(cmd, args, extra = {}, input) {
   if (result.status !== 0) throw new Error(cmd + ' failed with status ' + result.status)
 }
 
-async function main([command, ...args]) {
+async function main([command, ...args], {fromWelcome, confirmed}={}) {
+  if (!command && interactive()) return welcome({run:main,root,version})
   if (command === 'help' && args.length === 1) return main([args[0],'--help'])
   if (!command) return console.log(`Goverun ${version}
 
   goverun up         Start Goverun and set up your organization
+  goverun guide      Explore permissions or connect your own app
   goverun down       Remove local containers. Add -v to reset all local data.
   goverun login      Sign in to your account
   goverun users      Manage employees and invitations
@@ -128,16 +144,26 @@ Run goverun --help for all commands.`)
     const {createHash} = await import('node:crypto')
     return console.log(createHash('sha256').update(source).digest('hex'))
   }
+  const profile = resolve(process.env.GOVERUN_HOME || join(homedir(), '.goverun'))
+  verifyWindowsAccess(profile)
   if (command === 'link' || command === 'unlink') return linkProject(command, args)
   const bundled = existsSync(join(root, 'runtime/images.json'))
   const projectName = bundled ? process.env.GOVERUN_PROJECT || 'goverun-local' : process.env.COMPOSE_PROJECT_NAME || 'goverun'
   const runtime = join(root, bundled ? 'runtime' : '..')
-  const local = bundled ? resolve(process.env.GOVERUN_HOME || join(homedir(), '.goverun')) : resolve(runtime, '.goverun')
+  const local = bundled ? profile : resolve(runtime, '.goverun')
+  if (windows && !bundled) verifyWindowsAccess(local)
   const state = bundled ? local : runtime
   const fixtures = process.env.GOVERUN_TEST_FIXTURES === '1' && /^gvrtest[a-z0-9_-]*$/.test(projectName)
     && !existsSync(accountFile(state))
   const explicit = args.some(a => a === '--server' || a.startsWith('--server='))
   const company = explicit || process.env.GOVERUN_SERVER !== undefined
+  const onboarding = {root, bundled, state, run:main}
+  if (command === 'guide' || command === 'example') {
+    if (company || process.env.GOVERUN_TOKEN) throw new Error('Use a local administrator session for the guide.')
+    if (command === 'guide' ? args.length !== 0 : args.length !== 1 || args[0] !== 'expenses')
+      throw new Error('Use '+launcher+' guide or '+launcher+' example expenses.')
+    return guide(onboarding, command === 'example')
+  }
   if (command === 'down') {
     if (company) throw new Error('goverun down only works locally. Remove --server or unset GOVERUN_SERVER.')
     return down(args, runtime, state, projectName)
@@ -148,7 +174,7 @@ Run goverun --help for all commands.`)
     server:{type:'string'},'token-file':{type:'string'},user:{type:'string'},json:{type:'boolean'}
   }}).positionals : []
   const change = accessArgs.length>=2
-  if (['whoami','logout','setup','users','activate','recover','roles','passkey','auth'].includes(command) ||
+  if (['whoami','logout','setup','users','activate','recover','roles','passkey','auth','connections','approvals'].includes(command) ||
       ((!fixtures || company) && (command==='login' || change)))
     return accountCommand(command,args,appId,state)
   if (raw && (!fixtures || company)) throw new Error('Use goverun audit APP --json.')
@@ -191,6 +217,8 @@ Run goverun --help for all commands.`)
   } else if (command === 'deploy' && !explicit && positionals.length <= 1) {
     const dir = resolve(positionals[0] ?? '.')
     const target = projectLink(dir)
+    if (confirmed && (target?.server!==confirmed.server || target.app!==confirmed.app || target.repository!==confirmed.repository))
+      throw new Error('The deployment target changed. Check '+launcher+' link and confirm the new destination.')
     if (target) {
       if (Object.keys(values).some(k => !['app','request-id','wait'].includes(k)) ||
           (values.app !== undefined && appId(values.app) !== target.app))
@@ -200,12 +228,16 @@ Run goverun --help for all commands.`)
       const config = policy(dir)
       if (config && config.appId !== target.app) throw new Error('The governance policy belongs to another app.')
       console.error('Deploying '+target.app+' to '+target.server)
+      if (!confirmed && !args.length && interactive() && !process.env.GOVERUN_TOKEN &&
+          !await resumeDeploy(main,target)) return
       accessToken(coreOrigin(target.server))
       const artifact = commitArtifact(dir, target.repository)
       const contract = config && snapshot(config, localSource(dir,target.app).source)
       if (contract) console.error('A second reviewer must approve this database plan before rollout.')
       return remote(command, target.app, {...values,server:target.server,...artifact,contract:contract ?? undefined,wait:true}, [])
     }
+    if (!args.length && interactive() && !fixtures && !process.env.GOVERUN_TOKEN)
+      return firstDeploy(main)
     if (company) throw new Error('Link this directory with goverun link or pass --server, --app and --image explicitly.')
   }
   if (company && (command === 'login' || auditServer)) values.server ??= process.env.GOVERUN_SERVER
@@ -291,31 +323,16 @@ Run goverun --help for all commands.`)
     return remote(command, id, values, positionals)
   }
   const env = {
-    GOVERUN_STATE_DIR: local,
-    GOVERUN_LEGACY_AUDIT: raw ? '1' : undefined,
-    GOVERUN_SESSION_FILE: undefined,
-    GOVERUN_CLI_INTERNAL: '1',
-    GOVERUN_DEV_DATABASE_URL: undefined,
-    GOVERUN_TOKEN: undefined,
-    GOVERUN_IMPORT_FILE: undefined,
+    GOVERUN_STATE_DIR: state,
     COMPOSE_PROJECT_NAME: projectName,
     GOVERUN_SQL_IMAGE: bundled ? read(join(runtime, 'images.json')).sql : undefined,
   }
   function useLocalInstallation() {
-    const {host} = checkInstallation(runtime,state,projectName)
-    Object.assign(env,{DOCKER_HOST:host,DOCKER_CONTEXT:undefined,COMPOSE_DISABLE_ENV_FILE:'1'})
+    env.DOCKER_HOST = checkInstallation(runtime,state,projectName).host
   }
-  const executeLocal = (settings, execute, ...cmd) => {
-    const home = settings.GOVERUN_STATE_DIR
-    if ((bundled || trial) && cmd[0] !== 'create') settings.GOVERUN_MOUNTS ??= mounts(runtime,home)
-    if ((bundled || trial) && ['up','deploy'].includes(cmd[0])) localNetworks(home,cmd[1],settings.GOVERUN_SUBNET_PREFIX)
-    return execute('bash',[join(runtime,'goverun'), ...cmd],settings,command === 'seed' ? batch(positionals[0]).bytes : undefined)
-  }
-  const invoke = (...cmd) => executeLocal(env,run,...cmd)
-  if (mapping) return invoke(command,appId(values.app),...positionals)
-  if (command === 'seed') {
-    return invoke(command,appId(values.app))
-  }
+  const compose = (settings=env) => composeRuntime(runtime,settings,{bundled,trial,fixtures})
+  if (mapping) return compose().operator([command,appId(values.app),...positionals])
+  if (command === 'seed') return compose().operator([command,appId(values.app)],batch(positionals[0]).bytes)
   if (['init', 'create', 'deploy', 'check'].includes(command)) {
     if (positionals.length > 1) throw new Error('Provide one directory.')
     const existing = command === 'deploy' || command === 'check'
@@ -327,13 +344,14 @@ Run goverun --help for all commands.`)
     if (declared != null && id !== declared) throw new Error('App ID must match the project configuration.')
     env.GOVERUN_PROJECT_DIR = project
     if (!existing) {
-      if (existsSync(project)) throw new Error('Choose a new directory. Use goverun deploy for an existing app.')
-      invoke('create', id)
+      if (existsSync(project)) throw new Error('Directory already exists. Choose a new name for the Next.js task list or run '+launcher+' deploy from your existing app.')
+      console.log('Creating a Next.js task list with PostgreSQL…')
+      createApp(bundled ? join(root,'templates/next') : join(runtime,'next'), project, id)
       if (command === 'create') return
     }
     if (!existsSync(join(project, 'Dockerfile'))) throw new Error('Add a Dockerfile listening on 0.0.0.0:8080.')
     env.GOVERUN_PROJECT_DIR = realpathSync(project)
-    if (local === env.GOVERUN_PROJECT_DIR || local.startsWith(env.GOVERUN_PROJECT_DIR + '/'))
+    if (within(env.GOVERUN_PROJECT_DIR,local) || within(env.GOVERUN_PROJECT_DIR,existsSync(local) ? realpathSync(local) : local))
       throw new Error('Keep Goverun state outside the build context.')
     if (trial && process.env.GOVERUN_DEV_DATABASE_URL !== undefined)
       throw new Error('Run the trial without GOVERUN_DEV_DATABASE_URL. It needs the saved development link.')
@@ -354,26 +372,20 @@ Run goverun --help for all commands.`)
       const core = bundled ? read(join(runtime,'images.json')).core : 'goverun-core:local'
       return checkStartup(project, id, !!schema || existsSync(manifest), core)
     }
-    const temp = schema && mkdtempSync(join(tmpdir(), 'goverun-deploy-'))
-    try {
-      if (schema) {
-        env.GOVERUN_IMPORT_FILE = join(temp,'contract.json')
-        writeFileSync(env.GOVERUN_IMPORT_FILE, JSON.stringify(schema), {mode:0o600})
-      }
-      const deploy = (settings, execute) => {
-        executeLocal(settings,execute,'up')
-        return executeLocal(settings,execute,'deploy',id)
-      }
-      if (trial) return await withTrial(runtime,env,id,probe,schema,deploy)
-      if (!fixtures) {
-        if (!existsSync(accountFile(state))) throw new Error('Run goverun up to create your organization first.')
-        useLocalInstallation()
-        env.GOVERUN_SESSION_FILE=await localAdministrator()
-      }
-      return deploy(env,run)
-    } finally {
-      if (temp) rmSync(temp,{recursive:true,force:true})
+    const deploy = settings => {
+      const local = compose(settings)
+      local.up()
+      return local.deploy(id,schema)
     }
+    if (trial) return withTrial(runtime,env,id,probe,schema,deploy)
+    if (!fixtures) {
+      if (!existsSync(accountFile(state))) throw new Error('Run goverun up to create your organization first.')
+      useLocalInstallation()
+      env.GOVERUN_SESSION_FILE = await localAdministrator()
+    }
+    deploy(env)
+    if (!fixtures) nextSteps(id)
+    return
   }
   if (values.app || !['up','stop','login','access','audit'].includes(command)) throw new Error(help)
   if (['up', 'stop'].includes(command)) {
@@ -381,14 +393,19 @@ Run goverun --help for all commands.`)
     if (!fixtures) useLocalInstallation()
     if (command==='up' && !fixtures) {
       prepareAccounts(state,projectName)
-      invoke(command)
-      return initialize(state,setupOptions)
+      compose().up()
+      const first = await initialize(state,setupOptions)
+      if (!setupOptions.stdin && interactive() && !process.env.GOVERUN_TOKEN) {
+        if (first || fromWelcome) return guide({...onboarding, setupOptions})
+        console.log('Open the setup guide with '+launcher+' guide.')
+      }
+      return
     }
-    return invoke(command)
+    return compose()[command]()
   }
   const [name, ...options] = positionals
   if (!name || options.some((x,i) => !(command === 'access' && i === 0 && x === 'editor-delete') && !/^[a-z][a-z0-9_]{0,30}$/.test(x))) throw new Error(help)
-  invoke(command, appId(name), ...options)
+  compose().operator([command,appId(name),...options])
 }
 
 main(process.argv.slice(2)).catch(error => {

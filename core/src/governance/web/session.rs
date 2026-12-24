@@ -8,12 +8,15 @@ pub(crate) async fn launch(
     Path(app): Path<String>,
     caller: ExpiringIdentity,
 ) -> Result<Json<Value>, ApiError> {
+    if crate::mcp_agents::reserved(&app) {
+        return Err(ApiError::Forbidden("agent requires a delegated task".into()));
+    }
     let code = secure_tokens::generate();
     let issued: Option<bool> = sqlx::query_scalar(
         "WITH opened AS (INSERT INTO pooled.web_sessions(digest, installation, subject, redeem_by, expires, session_id)
          SELECT $1,w.installation,$2,now()+interval '90 seconds',to_timestamp($3),$6
          FROM pooled.workloads w JOIN rootcx_system.app_installations i ON i.id=w.installation
-         WHERE i.active AND i.app_id=$4 AND rootcx_system.has_permission($2,'app:'||i.app_id||':invoke')
+         WHERE i.active AND NOT w.agent_only AND i.app_id=$4 AND rootcx_system.has_permission($2,'app:'||i.app_id||':invoke')
          RETURNING installation)
          UPDATE pooled.http_audit a SET actor=$2,installation=i.id,source_app=i.app_id,
              access_allowed=EXISTS(SELECT FROM opened) FROM rootcx_system.app_installations i
@@ -68,8 +71,9 @@ pub(super) async fn exchange(
     let session = secure_tokens::generate();
     let redeemed: Option<bool> = sqlx::query_scalar(
         "WITH candidate AS (SELECT s.subject,s.installation,s.digest,
-            (i.active AND u.disabled_at IS NULL AND rootcx_system.has_permission(u.id,'app:'||i.app_id||':invoke')) allowed
-            FROM pooled.web_sessions s JOIN rootcx_system.app_installations i ON i.id=s.installation
+            (i.active AND NOT w.agent_only AND u.disabled_at IS NULL AND rootcx_system.has_permission(u.id,'app:'||i.app_id||':invoke')) allowed
+            FROM pooled.web_sessions s JOIN pooled.workloads w USING(installation)
+            JOIN rootcx_system.app_installations i ON i.id=s.installation
             JOIN rootcx_system.users u ON u.id=s.subject
             WHERE s.digest=$2 AND s.redeem_by>now() AND s.expires>now() AND i.app_id=$3),
         accepted AS (UPDATE pooled.web_sessions s SET digest=$1,redeem_by=NULL
@@ -123,7 +127,7 @@ impl Principal {
         let row:Option<(Uuid,Uuid,String,String,i64,bool)>=sqlx::query_as(
         "WITH person AS (SELECT s.subject,s.installation,u.email,host(w.address) address,
             floor(extract(epoch from s.expires))::bigint expires,
-            (i.active AND u.disabled_at IS NULL AND rootcx_system.has_permission(u.id,'app:'||i.app_id||':invoke')) allowed
+            (i.active AND NOT w.agent_only AND u.disabled_at IS NULL AND rootcx_system.has_permission(u.id,'app:'||i.app_id||':invoke')) allowed
             FROM pooled.web_sessions s JOIN pooled.workloads w USING(installation)
             JOIN rootcx_system.app_installations i ON i.id=w.installation JOIN rootcx_system.users u ON u.id=s.subject
             WHERE i.app_id=$1 AND s.digest=$2 AND s.redeem_by IS NULL AND s.expires>clock_timestamp())
@@ -153,7 +157,7 @@ impl Principal {
         }
         let allowed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM pooled.web_sessions s JOIN pooled.workloads w USING(installation)
             JOIN rootcx_system.app_installations i ON i.id=w.installation JOIN rootcx_system.users u ON u.id=s.subject
-            WHERE s.digest=$1 AND s.installation=$2 AND s.subject=$3 AND host(w.address)=$4 AND i.active
+            WHERE s.digest=$1 AND s.installation=$2 AND s.subject=$3 AND host(w.address)=$4 AND i.active AND NOT w.agent_only
             AND s.redeem_by IS NULL AND s.expires>clock_timestamp() AND u.disabled_at IS NULL
             AND rootcx_system.has_permission(u.id,'app:'||i.app_id||':invoke'))")
             .bind(self.digest.as_slice()).bind(self.installation).bind(self.id).bind(&self.address)
@@ -167,7 +171,9 @@ impl Principal {
             "WITH issued AS (INSERT INTO pooled.requests(digest,installation,subject,trace,expires)
              SELECT $1,$2,$3,$4,least(clock_timestamp()+interval '30 seconds',to_timestamp($5))
              FROM pooled.web_sessions WHERE digest=$6 AND installation=$2 AND subject=$3
-               AND redeem_by IS NULL AND expires>clock_timestamp() FOR SHARE RETURNING trace)
+               AND redeem_by IS NULL AND expires>clock_timestamp()
+               AND EXISTS(SELECT FROM pooled.workloads WHERE installation=$2 AND NOT agent_only)
+               FOR SHARE RETURNING trace)
              INSERT INTO pooled.web_tickets(trace,session_digest) SELECT trace,$6 FROM issued",
         )
         .bind(secure_tokens::hash(&raw).as_slice())

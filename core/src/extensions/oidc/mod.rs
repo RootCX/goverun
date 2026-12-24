@@ -1,4 +1,5 @@
 mod routes;
+pub(crate) use routes::authorize_mcp;
 
 use async_trait::async_trait;
 use axum::Router;

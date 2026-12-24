@@ -1,3 +1,4 @@
+import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
@@ -13,8 +14,8 @@ function openBrowser(url,manual) {
   if (manual) return show()
   console.error('Continue in your browser. If it does not open, retry with --no-browser.')
   const [cmd,...args]=process.platform==='darwin' ? ['open'] :
-    process.platform==='win32' ? ['rundll32.exe','url.dll,FileProtocolHandler'] : ['xdg-open']
-  const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith('GOVERUN_')&&!k.startsWith('ROOTCX_')))
+    process.platform==='win32' ? [join(process.env.SystemRoot,'System32','rundll32.exe'),'url.dll,FileProtocolHandler'] : ['xdg-open']
+  const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^(GOVERUN_|ROOTCX_)/i.test(k)))
   const child=spawn(cmd,[...args,url],{stdio:'ignore',env})
   child.unref()
   child.once('error',show)

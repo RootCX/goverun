@@ -8,27 +8,52 @@ Give every team the freedom to build with the tools they choose, while keeping y
 
 Enforce access policies across applications, data, and tools. Manage identities, delegate permissions, and audit who did what, when, and on whose behalf.
 
-[Governance model](./GOVERNANCE-MODEL.md) · [Getting started](#getting-started) · [How it works](#how-it-works) · [Examples](#examples) · [Kubernetes and OpenShift](#kubernetes-and-openshift)
+[Governance model](./GOVERNANCE-MODEL.md) · [Getting started](#getting-started) · [How it works](#how-it-works) · [Examples](#examples) · [Install for your team](#install-for-your-team)
 
 ## Getting started
 
-To run Goverun locally, you’ll need Node.js 22.20+, Bash, OpenSSL, and Docker with Compose 2.33.1+. Ports `9100` and `9101` must be free.
+Run the CLI with Node.js 22.20 or later.
 
 ```sh
-npm install -g goverun@0.3.2
-goverun up
+npx goverun
 ```
 
-On first run, enter your organization name and administrator email. Create a passkey in your browser to sign in.
+| Choose | What happens next |
+| --- | --- |
+| [Try Goverun locally](#try-goverun-locally) | Use Docker Compose to try Expenses or deploy your own app. |
+| [Connect to your organization](#connect-to-your-organization) | Sign in to your company server and deploy a Git commit. |
+| [Install Goverun for your team](#install-for-your-team) | Use Helm on an existing Kubernetes or OpenShift cluster. |
 
-Try [Hello World](#hello-world) or [connect an existing app](#deploy-your-app).
+### Try Goverun locally
+
+Goverun runs locally on macOS, Linux, and [Windows](./cli/README.md#create-your-organization). On Windows, use Docker Desktop in Linux container mode.
+
+Start Docker Desktop or Docker Engine with Compose 2.33.1+ and keep ports `9100` and `9101` free. Name your organization, enter your email and create a passkey in your browser.
+
+Choose **Explore governance** to deploy [Expenses](./examples/expenses), a Python app built with SQLAlchemy. Add a receipt. Open a second account in a private window and try to submit another receipt with read-only access. Grant write access, retry and check the audit log. The app keeps running throughout.
+
+Choose **Deploy an existing app** to test a project in a temporary Docker environment. Goverun asks before deploying it locally. Run `npx goverun guide` to return to this menu.
+
+### Connect to your organization
+
+Already have a Goverun server? Ask your administrator for its URL and your app ID. Commit a Dockerfile that starts your app on `0.0.0.0:8080`. From your Git checkout, run one command.
+
+```sh
+npx goverun deploy
+```
+
+The first time, choose **Your organization**. Sign in or accept an invitation, confirm the app ID and review the destination before sending code. Goverun remembers the link on this computer. Run the same command for the next commit.
+
+Goverun builds the image on your cluster. A [separate operator](./deploy/onprem/README.md#approve-the-image) verifies the source and approves the image before it goes live. You don’t need Docker, CI or cluster credentials. [ORM apps](./deploy/onprem/README.md#review-an-orm-deployment) also need a migrated development database and an independent review.
 
 ### Hello World
 
-The CLI includes a [Node.js app](./examples/hello/server.mjs) with no sign-in code. Deploy it, then try to open it anonymously.
+To try the bundled [Node.js app](./examples/hello/server.mjs) with no sign-in code, install the CLI globally and start your local server. If prompted, choose **Finish setup**.
 
 ```sh
-goverun deploy "$(npm root -g)/goverun/templates/hello"
+npm install -g goverun@0.5.0
+goverun up
+goverun deploy --local "$(npm root -g)/goverun/templates/hello"
 curl -i http://hello.localhost:9101/
 ```
 
@@ -54,11 +79,12 @@ Anonymous        Denied by Goverun · Request
 
 ## Deploy your app
 
-You can deploy an HTTP app in any language. For a [company deployment](#kubernetes-and-openshift), use a linked checkout. To try it locally, [start Goverun](#getting-started) before connecting your project.
+You can deploy an HTTP app in any language. For a [company deployment](#install-for-your-team), use a linked checkout. To try it locally, [start Goverun](#getting-started) before connecting your project.
 
-Install the [Goverun skill](./skills/goverun/SKILL.md) bundled with the CLI. Choose Claude Code, Cursor, Codex, OpenCode, or [another supported agent](https://github.com/vercel-labs/skills/blob/main/docs/agents.md) when prompted.
+Install the CLI and the [Goverun skill](./skills/goverun/SKILL.md) bundled with the CLI. When prompted, choose your [coding agent](https://github.com/vercel-labs/skills/blob/main/docs/agents.md).
 
 ```sh
+npm install -g goverun@0.5.0
 npx skills add "$(npm root -g)/goverun" -g
 ```
 
@@ -73,7 +99,7 @@ Your agent adapts your app. For a local trial, it deploys a temporary copy using
 Review the code and access rules. For a company server, follow [Deploy from your checkout](./deploy/onprem/README.md#deploy-from-your-checkout). For a local installation, run these commands from **your app’s directory** once the checks pass.
 
 ```sh
-goverun deploy
+goverun deploy --local
 goverun ps
 ```
 
@@ -92,6 +118,14 @@ Goverun sits between your users and the apps you deploy. Your app handles busine
 5. **Audit.** A trace ID links requests to access decisions and committed changes. PostgreSQL writes the audit entry in the same transaction as the tracked change. If the transaction rolls back, so does the entry.
 
 The [governance model](./GOVERNANCE-MODEL.md) explains how to protect individual reads, restrict transfers, and [handle data once it reaches your app](./GOVERNANCE-MODEL.md#trust-boundaries).
+
+### Connect an assistant
+
+Employees can use [supported MCP clients](./deploy/onprem/README.md#supported-mcp-clients) to work with their own records. Each employee signs in to Goverun and grants access to the operations you publish. Core checks their permissions on every call.
+
+You can [require a second person to approve a request](./cli/README.md#review-a-proposed-record) before Core writes the record. If the record changes or the employee loses access, the approval no longer applies.
+
+For a policy check, you can also [host a company agent](./deploy/onprem/README.md#host-an-agent-on-the-cluster). Core calls the approved deployment, checks each delegation and runs the tools on the employee’s behalf.
 
 ### Connect your ORM
 
@@ -121,7 +155,7 @@ expenses  Own rows  employee_id  Enforced
 
 ## Permissions and audit logs
 
-Suppose your team runs `expenses` on a [shared server](./cli/README.md#inspect-a-company-server). As an administrator, [invite Paul](./cli/README.md#manage-employees). Once he activates his account, grant him read access.
+Suppose your team runs `expenses` on a [shared server](./cli/README.md#inspect-a-company-server). Set `GOVERUN_SERVER` to the server URL for these commands. As an administrator, [invite Paul](./cli/README.md#manage-employees). Once he activates his account, grant him read access.
 
 ```sh
 goverun access expenses viewer paul@example.com
@@ -148,12 +182,13 @@ goverun audit expenses --denied
 
 ## Examples
 
-Run `goverun init tasks` to create and deploy a Next.js task list. Open it with `goverun login tasks`.
+Run `goverun example expenses` to explore permissions with a Python app. To start with a Next.js task list, run `goverun init tasks`.
 
 | App | Stack | What to look for |
 | --- | --- | --- |
 | [Task list](./next/app) | Next.js and Postgres.js | Server Actions |
-| [Expenses](./examples/orm-expenses) | Python and SQLAlchemy | Private rows |
+| [Expenses](./examples/expenses) | Python and SQLAlchemy | Private rows and live permission changes |
+| [Existing expense schema](./examples/orm-expenses) | Python and SQLAlchemy | ORM migrations |
 | [Purchase requests](./examples/onprem-governance/apps/procurement/pooled.mjs) | Node.js and Prisma | Connection pooling |
 | [Support tickets](./examples/onprem-governance/apps/support/src/main/java/demo/Pooled.java) | Java and Hibernate | Transaction binding |
 | [Review agent](./examples/onprem-governance/apps/review-agent) | TypeScript and Python | Delegated tool calls |
@@ -164,38 +199,21 @@ Run `goverun init tasks` to create and deploy a Next.js task list. Open it with 
 
 Run `goverun up` for local development. Stop with `goverun down` and restart with `goverun up`. Both commands keep your data.
 
-### Kubernetes and OpenShift
+### Install for your team
 
-Install [one Helm chart](./deploy/onprem/README.md#install-a-tenant) on Kubernetes or OpenShift. Developers run `goverun deploy` from their checkout. Goverun builds the image in an isolated Job and waits for approval before publishing it. On OpenShift, use [Kata on the same cluster](./deploy/onprem/README.md#build-on-the-same-openshift-cluster) or a [separate build cluster](./deploy/onprem/README.md#separate-build-cluster).
+Run `npx goverun` and choose **Install Goverun for your team**. The guide installs one Helm chart on your existing [Kubernetes](./deploy/onprem/README.md#guided-installation) or [OpenShift](./deploy/onprem/README.md#build-on-the-same-openshift-cluster) cluster.
 
-[Prepare the namespace and HTTPS settings](./deploy/onprem/README.md#prepare-the-namespace), [choose an isolation profile](./deploy/onprem/README.md#choose-an-isolation-profile) and [enable source builds](./deploy/onprem/README.md#enable-source-builds) in `tenant.yaml`. Replace `onprem` and `tenant-a` with your context and namespace.
+Choose **Set up a new organization** to enable passkeys and isolated Git builds. Create your administrator passkey, register an app and invite a developer. Once they activate their account, grant them permission to deploy that app.
 
-```sh
-helm upgrade --install goverun oci://ghcr.io/rootcx/charts/goverun \
-  --version "$(goverun --version)" --kube-context onprem --namespace tenant-a \
-  --values tenant.yaml --wait --timeout 10m
-```
+The developer runs `goverun deploy` from Git. Goverun builds the image on your infrastructure. An operator [approves the source and image](./deploy/onprem/README.md#approve-the-image) before the app goes live. [App access](./deploy/onprem/README.md#grant-access) stays separate.
 
-In your app’s Git checkout, sign in and [link the directory](./deploy/onprem/README.md#deploy-from-your-checkout) once. Replace `portal` with the app ID your platform team gave you.
-
-```sh
-goverun login --server https://core.example.com
-goverun link --server https://core.example.com --app portal
-```
-
-Commit your changes, including your Dockerfile. For each deployment, run one command.
-
-```sh
-goverun deploy
-```
-
-Goverun checks your permissions, builds the image in an isolated Job and waits for your platform team to approve this deployment and its exact image. You don’t need Docker, a CI pipeline or Kubernetes credentials. [ORM deployments](./deploy/onprem/README.md#review-an-orm-deployment) also require a migrated development database, `psql` and independent review.
+Already manage deployments with Helm? Choose **Use a Helm values file** on an existing cluster or [install the chart directly](./deploy/onprem/README.md#install-and-verify).
 
 [CLI reference](./cli/README.md) · [Sign-in options](./cli/README.md#sign-in-options) · [Identity providers](./deploy/onprem/README.md#connect-your-identity-provider)
 
 ## Contributing
 
-Run `node --test tests/distribution/checks.mjs` from the repository root. See the [release workflow](./.github/workflows/release.yml) for integration tests.
+From the repository root, install the CLI dependencies with `npm ci --prefix cli --ignore-scripts` and run `node --test tests/distribution/checks.mjs`. See the [release workflow](./.github/workflows/release.yml) for integration tests.
 
 ## License
 

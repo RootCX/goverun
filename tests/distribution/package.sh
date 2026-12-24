@@ -28,6 +28,7 @@ for file in Dockerfile .dockerignore server.mjs; do
   cmp "$repo/examples/hello/$file" "$state/bin/lib/node_modules/goverun/templates/hello/$file"
 done
 test -s "$state/bin/lib/node_modules/goverun/skills/goverun/SKILL.md"
+test -s "$state/bin/lib/node_modules/goverun/skills/goverun/references/assistants.md"
 goverun operator bootstrap --help >/dev/null
 goverun operator recover --help >/dev/null
 goverun operator --help >/dev/null

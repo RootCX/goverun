@@ -277,8 +277,10 @@ async function execute() {
     else if (signed && mapped) console.log("Private rows require a verified customer link.")
     else if (mapped && !samples)
       console.log(linked ? `Customer linked · ${email}` : `No customer linked to ${email}. Private customer rows are unavailable.`)
-    console.log(`Inspect access    ./goverun access ${app}`)
-    console.log(`View activity     ./goverun audit ${app}`)
+    if (!signed) {
+      console.log(`Inspect access    ./goverun access ${app}`)
+      console.log(`View activity     ./goverun audit ${app}`)
+    }
   } else if (action === "deploy") {
     const archive = body ?? await Bun.stdin.bytes()
     const form = new FormData()
@@ -289,10 +291,7 @@ async function execute() {
     const installed = await api<{ dataContract: Entity[] }>(`/apps/${app}`)
     if (web) entities = installed.dataContract.map((t) => t.entityName)
   }
-  if (signed) {
-    console.log(`Open this app     ./goverun login ${app}`)
-    return
-  }
+  if (signed) return
   if (action === "audit") {
     if (web) {
       const db = new SQL(process.env.LOCAL_DATABASE_URL!)

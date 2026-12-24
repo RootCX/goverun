@@ -1,11 +1,10 @@
-import { spawnSync } from 'node:child_process'
+import { localDocker, runDocker } from './docker.mjs'
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, rmdirSync, rmSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { parseArgs } from 'node:util'
 import { accountFile, localOrigin } from './accounts.mjs'
 import { inputPrompt } from './display.mjs'
-import { localDocker } from './local.mjs'
 import { sessionFile } from './remote.mjs'
 
 async function confirmReset(project) {
@@ -58,7 +57,7 @@ export function checkInstallation(runtime,state,project) {
 
   const env = {...localDocker(),COMPOSE_DISABLE_ENV_FILE:'1'}
   function docker(args,input) {
-    const result = spawnSync('docker',args,{cwd:runtime,env,input,encoding:'utf8',timeout:120000})
+    const result = runDocker(args,{cwd:runtime,env,input,encoding:'utf8',timeout:120000})
     if (result.status!==0) throw new Error('Could not complete the local Docker command. Check Docker and retry. Local credentials were kept.')
     return result.stdout.trim()
   }
@@ -68,9 +67,9 @@ export function checkInstallation(runtime,state,project) {
     '{{.Name}} {{.Label "com.docker.compose.project"}} {{.Label "com.docker.compose.volume"}} {{.Label "io.goverun.profile"}}'])
   const compose = join(runtime,'compose.yaml')
   const expected = realpathSync(native ? file : compose)
-  for (const row of containers().split('\n').filter(Boolean)) {
+  for (const row of containers().split(/\r?\n/).filter(Boolean)) {
     const paths = row.slice(row.indexOf(' ')+1).split(',')
-    if (!paths.some(path=>existsSync(path) && realpathSync(path)===expected)) throw new Error(mismatch)
+    if (!paths.some(path=>existsSync(path) && relative(realpathSync(path),expected)==='')) throw new Error(mismatch)
   }
   const db = volume()
   const label = config.volumes?.['postgres-data']?.labels?.['io.goverun.profile']

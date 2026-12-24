@@ -3,7 +3,25 @@ use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_ha
 use hmac::{Hmac, Mac};
 use rand::rngs::OsRng;
 use sha1::Sha1;
+use std::{sync::Arc, time::Duration};
 use subtle::ConstantTimeEq;
+use tokio::sync::{Semaphore, SemaphorePermit};
+
+// Wait before opening a SQL transaction. Bound both the waiting room and
+// Argon2 memory, including blocking jobs that outlive a disconnected caller.
+pub(super) type Slot = Arc<SemaphorePermit<'static>>;
+
+pub(super) async fn slot() -> Result<Slot, ApiError> {
+    static WAITING: Semaphore = Semaphore::const_new(256);
+    static HASHING: Semaphore = Semaphore::const_new(4);
+    let busy = || ApiError::Unavailable("Authentication busy".into());
+    let _waiting = WAITING.try_acquire().map_err(|_| busy())?;
+    let permit = tokio::time::timeout(Duration::from_secs(15), HASHING.acquire())
+        .await
+        .map_err(|_| busy())?
+        .map_err(|_| busy())?;
+    Ok(Arc::new(permit))
+}
 
 pub fn validate(password: &str) -> Result<(), ApiError> {
     if password.len() > 512 {
@@ -17,9 +35,10 @@ pub fn validate(password: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-pub async fn hash(password: String) -> Result<String, ApiError> {
+pub(super) async fn hash(password: String, slot: Slot) -> Result<String, ApiError> {
     validate(&password)?;
     tokio::task::spawn_blocking(move || {
+        let _slot = slot;
         Argon2::default()
             .hash_password(password.as_bytes(), &SaltString::generate(&mut OsRng))
             .map(|phc| phc.to_string())
@@ -29,8 +48,13 @@ pub async fn hash(password: String) -> Result<String, ApiError> {
     .map_err(|_| ApiError::NotReady)?
 }
 
-pub async fn matches(password: String, stored: String) -> Result<bool, ApiError> {
+pub(super) async fn matches(
+    password: String,
+    stored: String,
+    slot: Slot,
+) -> Result<bool, ApiError> {
     tokio::task::spawn_blocking(move || {
+        let _slot = slot;
         let hash = PasswordHash::new(&stored).map_err(|_| ApiError::NotReady)?;
         Ok(Argon2::default()
             .verify_password(password.as_bytes(), &hash)

@@ -1,11 +1,12 @@
-import { spawnSync } from 'node:child_process'
+import { within, verifyWindowsAccess } from './platform.mjs'
+import { localDocker, runDocker } from './docker.mjs'
 import { randomBytes, randomInt } from 'node:crypto'
 import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { request } from 'node:http'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { localDocker, localProject } from './local.mjs'
+import { localProject } from './local.mjs'
 
 const loopback = '127.0.0.1'
 
@@ -28,11 +29,11 @@ async function ports(env, project) {
         if (error.code !== 'EADDRINUSE') throw error
         // Docker can collapse consecutive port bindings into a single range in ps.
         const options = {env,encoding:'utf8',timeout:10000}
-        const current = spawnSync('docker',['ps','-q','--no-trunc','--filter','label=com.docker.compose.project='+project,
+        const current = runDocker(['ps','-q','--no-trunc','--filter','label=com.docker.compose.project='+project,
           '--filter','label=com.docker.compose.service=core'],options)
         const id = current.stdout?.trim()
         const binding = current.status === 0 && /^[a-f0-9]{64}$/.test(id)
-          && spawnSync('docker',['port',id,target+'/tcp'],options)
+          && runDocker(['port',id,target+'/tcp'],options)
         if (binding.status !== 0 || binding.stdout.trim() !== loopback+':'+port)
           throw new Error('Local port '+port+' is already in use outside this Goverun project.')
       }
@@ -47,7 +48,7 @@ export async function verifyTrial(port, app, path, output, schema, query) {
   const host = app.replaceAll('_','-')+'.localhost:'+port
   const origin = 'http://'+host
   const prefix = origin+'/.goverun/login#'
-  const code = output.split('\n').find(line => line.startsWith(prefix))?.slice(prefix.length).trim()
+  const code = output.split(/\r?\n/).find(line => line.startsWith(prefix))?.slice(prefix.length).trim()
   if (!code || !/^[a-zA-Z0-9_-]+$/.test(code)) throw new Error('Trial did not issue a local sign-in link.')
   function visit(path, body, cookie) {
     return new Promise((resolve,reject) => {
@@ -101,7 +102,7 @@ export async function verifyTrial(port, app, path, output, schema, query) {
 
 function clean(runtime, env, app) {
   const { GOVERUN_STATE_DIR:home, COMPOSE_PROJECT_NAME:name } = env
-  const docker = args => spawnSync('docker',args,{cwd:home, env, stdio:'ignore',timeout:90000}).status
+  const docker = args => runDocker(args,{cwd:home, env, stdio:'ignore',timeout:90000}).status
   const files = [join(runtime,'compose.yaml'),join(home,'.goverun',app,'app.yaml'),join(home,'.goverun/networks.json')]
   const config = files.filter(existsSync).flatMap(file => ['-f',file])
   const images = [name+'-app-'+app+':local']
@@ -117,7 +118,7 @@ export async function withTrial(runtime, base, app, path, schema, deploy) {
   const bindings = await ports(docker,base.COMPOSE_PROJECT_NAME)
   const name = 'gvrcheck'+randomBytes(10).toString('hex')
   const temp = realpathSync(tmpdir())
-  if (temp === base.GOVERUN_PROJECT_DIR || temp.startsWith(base.GOVERUN_PROJECT_DIR+'/'))
+  if (within(base.GOVERUN_PROJECT_DIR,temp))
     throw new Error('Keep the temporary directory outside the build context.')
   const home = mkdtempSync(join(temp,'goverun-trial-'))
   const env = { ...docker, ...bindings, ...base, GOVERUN_STATE_DIR:home, COMPOSE_PROJECT_NAME:name,
@@ -125,14 +126,13 @@ export async function withTrial(runtime, base, app, path, schema, deploy) {
   env.GOVERUN_SUBNET_PREFIX = process.env.GOVERUN_SUBNET_PREFIX ? '10.'+randomInt(64,224) : ''
   console.log('Testing a fresh local deployment in a temporary Docker project…')
   try {
-    const output = deploy(env,(command,args) => {
-      const result = spawnSync(command,args,{env,cwd:home,encoding:'utf8',timeout:600000})
-      // Never forward application output, connection strings or one-time sign-in links.
-      if (result.status !== 0) throw new Error(args[1] === 'up'
-        ? 'The temporary Goverun server failed to start. Check Docker, local images and available networks.'
-        : 'Trial deployment failed. Check the image, server startup, governance policy and synthetic data.')
-      return result.stdout
-    })
+    verifyWindowsAccess(home)
+    let output
+    try { output = deploy(env) }
+    catch {
+      // Trial output can contain application data and one-time sign-in links.
+      throw new Error('Trial deployment failed. Check Docker, the image, server startup, governance policy and synthetic data.')
+    }
     await verifyTrial(bindings.GOVERUN_WEB_PORT,app,path,output,schema,schema && localProject(name).query)
   } finally {
     clean(runtime,env,app)

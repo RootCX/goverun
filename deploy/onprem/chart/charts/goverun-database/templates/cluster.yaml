@@ -47,7 +47,7 @@ spec:
       cron.database_name: rootcx
       cron.launch_active_jobs: {{ ternary "off" "on" .Values.recovery | quote }}
       cron.use_background_workers: "on"
-      max_connections: "180"
+      max_connections: {{ .Values.maxConnections | default 180 | quote }}
       log_min_error_statement: panic
     pg_hba:
       - hostnossl all all all reject

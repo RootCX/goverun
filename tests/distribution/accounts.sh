@@ -9,7 +9,7 @@ unset DOCKER_CONTEXT COMPOSE_FILE COMPOSE_PROJECT_NAME GOVERUN_TOKEN GOVERUN_SER
 here=$(cd "$(dirname "$0")" && pwd)
 archive=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 state=$(mktemp -d)
-export GOVERUN_HOME="$state/home" GOVERUN_PROJECT="gvnative$(openssl rand -hex 4)"
+export GOVERUN_HOME="$state/home" GOVERUN_PROJECT="gvnative$(node -p "require('node:crypto').randomBytes(4).toString('hex')")"
 export npm_config_cache="$state/cache" PATH="$state/bin/bin:$PATH"
 config="$state/bin/lib/node_modules/goverun/runtime/compose.yaml"
 cleanup() {
@@ -21,6 +21,11 @@ cleanup() {
     done
     docker compose -p "$GOVERUN_PROJECT" "${files[@]}" down -v --remove-orphans || status=1
   fi
+  for app in portal probe expenses; do
+    if docker image inspect "$GOVERUN_PROJECT-app-$app:local" >/dev/null 2>&1; then
+      docker image rm --no-prune "$GOVERUN_PROJECT-app-$app:local" >/dev/null || status=1
+    fi
+  done
   python3 -c 'import shutil,sys;shutil.rmtree(sys.argv[1])' "$state"
   exit "$status"
 }
@@ -48,5 +53,8 @@ export GOVERUN_CORE_PORT GOVERUN_WEB_PORT
 if [[ "${GOVERUN_TEST_PASSKEYS:-0}" == 1 ]]; then
   node "$here/../web/passkeys.cjs"
 else
-  node "$here/accounts.mjs"
+  # Exercise the installed CLI with only Node and Docker on its search path.
+  ln -s "$(command -v node)" "$state/bin/bin/node"
+  ln -s "$(command -v docker)" "$state/bin/bin/docker"
+  PATH="$state/bin/bin" node "$here/accounts.mjs"
 fi

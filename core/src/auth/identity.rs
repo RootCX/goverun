@@ -123,6 +123,13 @@ async fn identity_from_claims(state: &SharedRuntime, claims: jwt::Claims) -> Res
                 WHERE s.user_id=u.id AND s.id=$2 AND s.expires_at>now())))"
         ).bind(user_id).bind(claims.session_id).fetch_one(state.pool()).await?;
         if !valid { return Err(ApiError::Unauthorized("session revoked or expired".into())); }
+    } else if let Some(session_id) = claims.session_id {
+        // Interactive logins are revocable. Direct token exchange does not create a session.
+        let valid = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM rootcx_system.sessions
+               WHERE id=$1 AND user_id=$2 AND expires_at>clock_timestamp())"
+        ).bind(session_id).bind(user_id).fetch_one(state.pool()).await?;
+        if !valid { return Err(ApiError::Unauthorized("session revoked or expired".into())); }
     }
     Ok(Identity { user_id, email: claims.email })
 }

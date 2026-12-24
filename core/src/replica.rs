@@ -65,3 +65,26 @@ impl Drop for Session {
         }
     }
 }
+
+/// Check the live primary as well as the chart, including when PostgreSQL
+/// is managed outside this release.
+pub(crate) async fn check_capacity(pool: &PgPool) -> Result<(), crate::RuntimeError> {
+    let Some(raw) = std::env::var_os("GOVERUN_MIN_PG_CONNECTIONS") else {
+        return Ok(());
+    };
+    let required = raw
+        .to_str()
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|v| *v > 0)
+        .ok_or_else(|| crate::RuntimeError::Config("Invalid GOVERUN_MIN_PG_CONNECTIONS".into()))?;
+    let actual: i32 = sqlx::query_scalar("SELECT current_setting('max_connections')::integer")
+        .fetch_one(pool)
+        .await
+        .map_err(crate::RuntimeError::Database)?;
+    if i64::from(actual) < i64::from(required) {
+        return Err(crate::RuntimeError::Config(format!(
+            "PostgreSQL max_connections is {actual}, need at least {required} for Core autoscaling"
+        )));
+    }
+    Ok(())
+}

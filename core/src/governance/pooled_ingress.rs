@@ -24,6 +24,9 @@ pub(crate) async fn forward(
     Path((app, path)): Path<(String, String)>,
     body: Bytes,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
+    if crate::mcp_agents::reserved(&app) {
+        return Err(ApiError::Forbidden("agent requires a delegated task".into()));
+    }
     if path.len() > 256
         || path.split('/').any(|part| {
             part.is_empty()
@@ -54,7 +57,7 @@ pub(crate) async fn forward(
           INSERT INTO pooled.requests (digest,installation,subject,trace,expires)
           SELECT $1,w.installation,$2,$3,least(clock_timestamp()+interval '8 seconds',to_timestamp($4))
           FROM pooled.workloads w JOIN rootcx_system.app_installations i ON i.id=w.installation
-          WHERE i.app_id=$5 AND i.active AND rootcx_system.has_permission($2,'app:'||i.app_id||':invoke')
+          WHERE i.app_id=$5 AND i.active AND NOT w.agent_only AND rootcx_system.has_permission($2,'app:'||i.app_id||':invoke')
           RETURNING installation),
           attached AS (UPDATE pooled.http_audit a SET actor=$2,issuer=$6,source_app=i.app_id,
             installation=i.id,access_allowed=EXISTS(SELECT FROM issued)
@@ -86,7 +89,7 @@ pub(crate) async fn forward(
     if let Some(lease) = delegation { lease.finish().await?; }
     let live: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM pooled.workloads w
         JOIN rootcx_system.app_installations i ON i.id=w.installation JOIN rootcx_system.users u ON u.id=$2
-        WHERE w.installation=$1 AND host(w.address)=$3 AND i.active AND u.disabled_at IS NULL
+        WHERE w.installation=$1 AND host(w.address)=$3 AND i.active AND NOT w.agent_only AND u.disabled_at IS NULL
           AND rootcx_system.has_permission(u.id,'app:'||i.app_id||':invoke'))")
         .bind(generation).bind(subject).bind(address).fetch_one(rt.pool()).await?;
     if !live || chrono::Utc::now().timestamp() >= caller.expires_at {

@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process'
+import { localDocker, runDocker } from './docker.mjs'
 import { createHash } from 'node:crypto'
 import { basename } from 'node:path'
 
@@ -21,23 +21,13 @@ export function directoryId(directory) {
   return ['app', label, suffix].filter(Boolean).join('_')
 }
 
-export function localDocker() {
-  const { PATH, HOME, DOCKER_CONFIG, DOCKER_CONTEXT, DOCKER_HOST } = process.env
-  const env = { PATH, HOME, DOCKER_CONFIG }
-  const host = (!DOCKER_CONTEXT && DOCKER_HOST) || spawnSync('docker',
-    ['context','inspect',...(DOCKER_CONTEXT ? [DOCKER_CONTEXT] : []),'--format','{{.Endpoints.docker.Host}}'],
-    { env, encoding:'utf8', timeout:10000 }).stdout?.trim()
-  if (!host?.startsWith('unix:///')) throw new Error('Goverun requires a local Docker socket.')
-  return { ...env, DOCKER_HOST:host }
-}
-
 // Use the same local operator boundary as Compose. Never use a development
 // database, forward a session token, or run diagnostics on a remote engine.
 export function localProject(project) {
   if (!/^[a-z0-9][a-z0-9_-]*$/.test(project)) throw new Error('Invalid local project name.')
   const env = localDocker()
   function docker(args, input) {
-    const result = spawnSync('docker',args,{env,input,encoding:'utf8',timeout:15000,maxBuffer:4194304})
+    const result = runDocker(args,{env,input,encoding:'utf8',timeout:15000,maxBuffer:4194304})
     if (result.error?.code === 'ENOENT') throw new Error('Install Docker to inspect local apps.')
     if (result.status !== 0) throw new Error(input
       ? 'Could not read the local governance records. Check the server version and database status.'
@@ -47,7 +37,7 @@ export function localProject(project) {
   const format = '{{.ID}}\t{{.Label "com.docker.compose.service"}}\t{{.State}}\t{{.Status}}\t{{.Ports}}\t{{.Label "io.goverun.deployment"}}'
   const output = docker(['ps','--all','--no-trunc','--filter','label=com.docker.compose.project='+project,'--format',format])
   const services = new Map()
-  for (const line of output.split('\n')) {
+  for (const line of output.split(/\r?\n/)) {
     if (!line) continue
     const [id,service,state,status,ports='',deployment] = line.split('\t')
     if (!/^(core|postgres|(web|sql)-[a-z][a-z0-9-]{0,30})$/.test(service)) continue
@@ -87,7 +77,7 @@ export function localProject(project) {
   function logs(app,tail,follow) {
     const web = services.get('web-'+app.replaceAll('_','-'))
     const args = ['logs','--tail',tail,...(follow ? ['--follow'] : []),web.id]
-    const child = spawnSync('docker',args,{env,stdio:'inherit'})
+    const child = runDocker(args,{env,stdio:'inherit'})
     if (child.status !== 0 && child.signal !== 'SIGINT') throw new Error('Could not read the app logs.')
   }
   return {apps,query,logs}

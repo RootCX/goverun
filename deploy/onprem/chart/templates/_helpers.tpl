@@ -39,3 +39,9 @@ fsGroup: {{ index . 2 }}
 {{- define "rx.kataStorage" -}}
 {{ . }}.containers.all(c, has(c.securityContext) && has(c.securityContext.readOnlyRootFilesystem) && c.securityContext.readOnlyRootFilesystem) && has({{ . }}.volumes) && {{ . }}.volumes.all(v, !has(v.emptyDir) || (has(v.emptyDir.medium) && v.emptyDir.medium == 'Memory'))
 {{- end -}}
+
+{{- /* Per Core: 50 gateway sessions, 20 pool connections and one election
+       session. Keep 38 connections free and allow one pod to drain. */ -}}
+{{- define "rx.connectionBudget" -}}
+{{- add 38 (mul 71 (add 1 .Values.autoscaling.maxReplicas)) -}}
+{{- end -}}

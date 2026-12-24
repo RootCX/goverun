@@ -1,8 +1,9 @@
+import { windows, within, clientEnv, executable } from './platform.mjs'
 import { spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join, resolve, sep } from 'node:path'
+import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { appId, directoryId } from './local.mjs'
 import { coreOrigin } from './remote.mjs'
@@ -16,8 +17,8 @@ function location(project, create = false) {
   const stat = lstatSync(dir, {throwIfNoEntry:false})
   if (stat) {
     const path = realpathSync(dir)
-    if (!stat.isDirectory() || stat.mode & 0o077 || (process.getuid && stat.uid !== process.getuid()) ||
-        path === root || path.startsWith(root + sep))
+    if (!stat.isDirectory() || (!windows && stat.mode & 0o077) || (process.getuid && stat.uid !== process.getuid()) ||
+        within(root,path))
       throw new Error('Keep the projects directory private and outside the app.')
   }
   const id = createHash('sha256').update(root).digest('hex')
@@ -37,7 +38,7 @@ export function projectLink(project) {
   const file = location(project)
   const stat = lstatSync(file, {throwIfNoEntry:false})
   if (!stat) return
-  if (!stat.isFile() || stat.mode & 0o077 ||
+  if (!stat.isFile() || (!windows && stat.mode & 0o077) ||
       (process.getuid && stat.uid !== process.getuid()))
     throw new Error('Unsafe project link. Run goverun unlink and keep GOVERUN_HOME outside your app.')
   return validate(JSON.parse(readFileSync(file, 'utf8')))
@@ -66,7 +67,7 @@ export function linkProject(command, args) {
   const tmp = file + '.' + randomUUID()
   writeFileSync(tmp, JSON.stringify(target), {mode:0o600, flag:'wx'})
   renameSync(tmp, file)
-  console.log('Linked '+target.app+' to '+target.server+'. Run goverun deploy to deploy the image for your current commit.')
+  console.log('Linked '+target.app+' to '+target.server+'.')
 }
 
 // Read Git blobs, never arbitrary working tree paths or symlink targets.
@@ -108,8 +109,8 @@ function context(run, ref) {
 
 export function commitArtifact(project, repository) {
   const run = (cmd, args, message, binary=false, input) => {
-    const result = spawnSync(cmd, args, {cwd:project, input, maxBuffer:limit, encoding:binary ? undefined:'utf8', timeout:30000,
-      env:{PATH:process.env.PATH,HOME:process.env.HOME,DOCKER_CONFIG:process.env.DOCKER_CONFIG,
+    const result = spawnSync(executable(cmd), args, {cwd:project, input, maxBuffer:limit, encoding:binary ? undefined:'utf8', timeout:30000,
+      env:{...clientEnv(),
         GIT_OPTIONAL_LOCKS:'0',GIT_TERMINAL_PROMPT:'0',GIT_NO_REPLACE_OBJECTS:'1',GIT_NO_LAZY_FETCH:'1'}})
     if (result.status !== 0) throw new Error(message)
     return binary ? result.stdout : result.stdout.trim()
