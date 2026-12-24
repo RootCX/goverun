@@ -172,6 +172,8 @@ fn failed_reads_never_return_partial_results_or_private_details() {
 fn invalid_arguments_do_not_contact_kubernetes() {
     let dir = tempfile::tempdir().unwrap();
     let out = cli(dir.path(), "standalone").arg("extra").output().unwrap();
-    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Usage: goverun operator"));
     assert!(!dir.path().join("calls").exists());
 }

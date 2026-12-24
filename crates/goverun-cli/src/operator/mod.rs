@@ -22,15 +22,6 @@ const USAGE: &str =
   revoke       Revoke a deployed application
   recover      Backups, restoration, audit export and metrics. Run goverun operator recover --help.";
 
-#[derive(Debug)]
-pub struct Usage(pub String);
-impl std::fmt::Display for Usage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-impl std::error::Error for Usage {}
-
 pub fn command(raw: &[String]) -> Result<()> {
     let help = raw.iter().any(|a| matches!(a.as_str(), "-h" | "--help"));
     if let Some((first, args)) = raw.split_first()
@@ -63,11 +54,11 @@ pub fn command(raw: &[String]) -> Result<()> {
         println!("{USAGE}");
         return Ok(());
     }
-    let (t, action, rest) = target(raw).map_err(|e| Usage(format!("{e}\n{USAGE}")))?;
+    let (t, action, rest) = target(raw).map_err(|e| anyhow::anyhow!("{e}\n{USAGE}"))?;
     match action {
         "inventory" if rest.is_empty() => inventory::command(&t),
         "deploy" | "sync" | "revoke" => workload::command(&t, action, rest),
-        _ => bail!(Usage(USAGE.to_owned())),
+        _ => bail!("{USAGE}"),
     }
 }
 

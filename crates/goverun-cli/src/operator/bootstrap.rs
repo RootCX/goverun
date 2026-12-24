@@ -1,5 +1,4 @@
 use super::{
-    Usage,
     cluster::{Tenant, helm_connection, output},
     pki::{Authority, Pki, token},
 };
@@ -106,7 +105,7 @@ fn parse(raw: &[String]) -> Result<(Tenant, Options)> {
 }
 
 pub(super) fn command(raw: &[String]) -> Result<()> {
-    let (tenant, options) = parse(raw).map_err(|e| Usage(format!("{e}\n{USAGE}")))?;
+    let (tenant, options) = parse(raw).map_err(|e| anyhow::anyhow!("{e}\n{USAGE}"))?;
     run(&tenant, &options)
 }
 

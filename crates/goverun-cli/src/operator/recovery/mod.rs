@@ -8,7 +8,6 @@ mod restore;
 mod snapshot;
 mod volume;
 use super::{
-    Usage,
     cluster::{Tenant, output},
     target,
 };
@@ -29,7 +28,7 @@ pub(super) const USAGE: &str =
   Use a dedicated namespace. The recipient certificate is required for encrypted exports.";
 
 pub(super) fn command(raw: &[String]) -> Result<()> {
-    let (t, action, rest) = target(raw).map_err(|e| Usage(format!("{e}\n{USAGE}")))?;
+    let (t, action, rest) = target(raw).map_err(|e| anyhow::anyhow!("{e}\n{USAGE}"))?;
     let fields: &[&str] = match action {
         "backup" => &["certificate"],
         "restore" => &[
@@ -41,15 +40,15 @@ pub(super) fn command(raw: &[String]) -> Result<()> {
         ],
         "metrics" => &["textfile"],
         "audit" => &["certificate", "output"],
-        _ => bail!(Usage(USAGE.to_owned())),
+        _ => bail!("{USAGE}"),
     };
-    let args = Args::unique(rest, fields, &[]).map_err(|e| Usage(format!("{e}\n{USAGE}")))?;
+    let args = Args::unique(rest, fields, &[]).map_err(|e| anyhow::anyhow!("{e}\n{USAGE}"))?;
     ensure!(
         args.positional.len() == usize::from(matches!(action, "backup" | "restore"))
             && fields
                 .iter()
                 .all(|k| *k == "manifest-sha256" || args.has(k)),
-        Usage(USAGE.to_owned())
+        "{USAGE}"
     );
     let file = |k: &str| Path::new(&args.options[k]);
     let ops = Operations::new(&t)?;

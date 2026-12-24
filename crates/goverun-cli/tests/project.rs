@@ -97,6 +97,32 @@ fn rejected(result: Output, reason: &str) {
 }
 
 #[test]
+fn operator_errors_and_help_keep_the_public_exit_status() {
+    // The historical launcher translated its helper's argument errors to
+    // status 1. Scripts see the status of goverun itself.
+    let p = Project::new();
+    for args in [
+        &["operator"][..],
+        &["operator", "bootstrap"],
+        &["operator", "recover"],
+        &["operator", "inventory"],
+        &["operator", "deploy"],
+        &["operator", "sync"],
+        &["operator", "revoke"],
+    ] {
+        let out = p.cli(args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        rejected(out, "Usage: goverun operator");
+        let mut help = args.to_vec();
+        help.push("--help");
+        let out = p.cli(&help);
+        assert!(out.stderr.is_empty(), "{help:?}");
+        assert!(stdout(out).contains("Usage: goverun operator"));
+    }
+    assert_eq!(fs::read_dir(p.dir()).unwrap().count(), 0);
+}
+
+#[test]
 fn standalone_rust_template_has_no_external_tool_requirement_and_never_overwrites() {
     let p = Project::new();
     let create = || {

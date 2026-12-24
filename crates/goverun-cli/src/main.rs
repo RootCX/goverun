@@ -107,11 +107,7 @@ fn main() -> ExitCode {
         if !e.is::<Failed>() {
             eprintln!("{e}");
         }
-        return if e.is::<operator::Usage>() {
-            ExitCode::from(2)
-        } else {
-            ExitCode::FAILURE
-        };
+        return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
 }

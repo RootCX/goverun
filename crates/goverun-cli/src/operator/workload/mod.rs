@@ -5,10 +5,7 @@ mod gateway;
 mod package;
 mod rollout;
 
-use super::{
-    Usage,
-    cluster::{LOCK, Tenant, helm_connection, locked, output},
-};
+use super::cluster::{LOCK, Tenant, helm_connection, locked, output};
 use crate::{api::hash, args::Args, platform::random, resources};
 use anyhow::{Context, Result, bail, ensure};
 use package::Package;
@@ -85,9 +82,7 @@ impl Options {
 
 pub(super) fn command(t: &Tenant, action: &str, raw: &[String]) -> Result<()> {
     if action == "revoke" {
-        let [app] = raw else {
-            bail!(Usage(USAGE.to_owned()))
-        };
+        let [app] = raw else { bail!("{USAGE}") };
         ensure!(package::app_name(app), "Invalid application identifier.");
         helm_connection()?;
         let release = format!("rx-{}", app.replace('_', "-"));
@@ -104,7 +99,7 @@ pub(super) fn command(t: &Tenant, action: &str, raw: &[String]) -> Result<()> {
             Ok(())
         });
     }
-    let opts = Options::parse(action, raw).map_err(|e| Usage(format!("{e}\n{USAGE}")))?;
+    let opts = Options::parse(action, raw).map_err(|e| anyhow::anyhow!("{e}\n{USAGE}"))?;
     let package = Package::load(&opts.dir, opts.policy.as_deref())?;
     let token = fs::read_to_string(&opts.token).context("Cannot read the operator token file.")?;
     let token = token.trim();
