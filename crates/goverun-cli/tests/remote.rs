@@ -1,4 +1,10 @@
 mod common;
+#[cfg(unix)]
+#[path = "common/delivery.rs"]
+mod delivery;
+#[cfg(unix)]
+#[path = "common/terminal.rs"]
+mod terminal;
 use common::Fixture;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

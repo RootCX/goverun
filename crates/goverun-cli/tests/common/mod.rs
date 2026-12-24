@@ -90,9 +90,17 @@ impl Fixture {
     pub fn serve(
         &self,
         mut cmd: Command,
-        mut reply: impl FnMut(usize, &Call) -> (u16, String),
+        reply: impl FnMut(usize, &Call) -> (u16, String),
     ) -> (Output, Vec<Call>) {
-        let runner = thread::spawn(move || cmd.output().unwrap());
+        self.serve_with(move || cmd.output().unwrap(), reply)
+    }
+
+    pub fn serve_with<T: Send + 'static>(
+        &self,
+        run: impl FnOnce() -> T + Send + 'static,
+        mut reply: impl FnMut(usize, &Call) -> (u16, String),
+    ) -> (T, Vec<Call>) {
+        let runner = thread::spawn(run);
         let mut calls = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(30);
         while !runner.is_finished() {

@@ -1,0 +1,161 @@
+//! Drive the real native CLI under a private pseudo-terminal. The child sees
+//! ordinary terminal input, including a separate non-echoing password prompt.
+use std::{
+    fs::File,
+    io::{Read, Write},
+    os::fd::{AsRawFd, FromRawFd},
+    process::{Command, ExitStatus},
+    ptr, thread,
+    time::{Duration, Instant},
+};
+
+pub struct Terminal {
+    cmd: Command,
+    steps: Vec<(String, Input)>,
+}
+
+enum Input {
+    Key(String),
+    Interrupt,
+    Action(Box<dyn FnOnce() + Send>),
+}
+
+pub struct Transcript {
+    pub text: String,
+    pub status: ExitStatus,
+}
+
+impl Transcript {
+    pub fn success(&self) {
+        assert!(self.status.success(), "{}", self.text)
+    }
+    pub fn failed(&self, reason: &str) {
+        assert!(
+            !self.status.success() && self.text.contains(reason),
+            "{}",
+            self.text
+        )
+    }
+}
+
+impl Terminal {
+    pub fn new(mut cmd: Command) -> Self {
+        cmd.env_remove("CI")
+            .env("TERM", "xterm")
+            .env("NO_COLOR", "1");
+        Self { cmd, steps: vec![] }
+    }
+
+    pub fn answer(mut self, question: &str, answer: &str) -> Self {
+        self.steps
+            .push((question.into(), Input::Key(answer.into())));
+        self
+    }
+    pub fn interrupt(mut self, question: &str) -> Self {
+        self.steps.push((question.into(), Input::Interrupt));
+        self
+    }
+    pub fn action(mut self, question: &str, action: impl FnOnce() + Send + 'static) -> Self {
+        self.steps
+            .push((question.into(), Input::Action(Box::new(action))));
+        self
+    }
+
+    pub fn run(mut self) -> Transcript {
+        let (mut master, slave) = pty();
+        let mut child = self
+            .cmd
+            .stdin(slave.try_clone().unwrap())
+            .stdout(slave.try_clone().unwrap())
+            .stderr(slave)
+            .spawn()
+            .unwrap();
+        drop(self.cmd);
+        let mut steps = self.steps.into_iter().peekable();
+        let mut text = String::new();
+        let mut matched = 0;
+        let deadline = Instant::now() + Duration::from_secs(22);
+        let mut buf = [0; 8192];
+        loop {
+            if Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!(
+                    "Terminal timed out at {:?}. {text}",
+                    steps.peek().map(|(s, _)| s)
+                );
+            }
+            let mut fd = libc::pollfd {
+                fd: master.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: fd is a valid single descriptor for the whole call.
+            let n = unsafe { libc::poll(&mut fd, 1, 25) };
+            if n > 0 && fd.revents & libc::POLLIN != 0 {
+                match master.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => text.push_str(&String::from_utf8_lossy(&buf[..n])),
+                    Err(e) if e.raw_os_error() == Some(libc::EIO) => break,
+                    Err(e) => panic!("{e}"),
+                }
+                while let Some((q, _)) = steps.peek() {
+                    let Some(offset) = text[matched..].find(q) else {
+                        break;
+                    };
+                    matched += offset + q.len();
+                    let (_, input) = steps.next().unwrap();
+                    // Allow raw / hidden input mode to be set after drawing a prompt.
+                    thread::sleep(Duration::from_millis(45));
+                    match input {
+                        Input::Key(value) => master.write_all(value.as_bytes()).unwrap(),
+                        Input::Action(action) => action(),
+                        Input::Interrupt => {
+                            // SAFETY: only the child spawned here is signaled. Its
+                            // PID is reserved until the matching wait below.
+                            assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGINT) }, 0);
+                        }
+                    }
+                }
+            } else if child.try_wait().unwrap().is_some() {
+                break;
+            }
+        }
+        let status = child.wait().unwrap();
+        assert!(
+            steps.peek().is_none(),
+            "Expected {:?}. {text}",
+            steps.peek().map(|(s, _)| s)
+        );
+        Transcript { text, status }
+    }
+}
+
+fn pty() -> (File, File) {
+    let (mut master, mut slave) = (-1, -1);
+    let mut size = libc::winsize {
+        ws_row: 32,
+        ws_col: 120,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: openpty initializes both descriptors. No terminal name or
+    // termios structure is requested. Files take sole ownership on success.
+    unsafe {
+        assert_eq!(
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::addr_of_mut!(size)
+            ),
+            0
+        );
+        let files = (File::from_raw_fd(master), File::from_raw_fd(slave));
+        for fd in [master, slave] {
+            assert_eq!(libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC), 0);
+        }
+        files
+    }
+}

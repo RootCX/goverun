@@ -36,7 +36,7 @@ impl Checkout<'_> {
 
     // Only read immutable regular blobs from the selected commit. Using an
     // archive or the filesystem here changes the approval hash and file set.
-    fn source(&self, commit: &str) -> Result<Vec<u8>> {
+    fn source(&self, commit: &str) -> Result<(Vec<u8>, Vec<String>)> {
         let tree = self
             .run(
                 "git",
@@ -107,12 +107,13 @@ impl Checkout<'_> {
             commit: &'a str,
             files: Vec<(&'a str, bool, String)>,
         }
+        let names = files.iter().map(|(name, _, _)| name.to_string()).collect();
         let body = serde_json::to_vec(&Source { commit, files })?;
         ensure!(
             body.len() <= LIMIT,
             "Use a smaller build context (16 MiB encoded)."
         );
-        Ok(body)
+        Ok((body, names))
     }
 }
 
@@ -121,7 +122,19 @@ pub enum Artifact {
     Image(String),
 }
 
-pub fn commit_artifact(project: &Path, repository: Option<&str>) -> Result<Artifact> {
+pub fn in_checkout(project: &Path) -> bool {
+    Checkout(project)
+        .git(&["rev-parse", "--is-inside-work-tree"])
+        .is_ok_and(|s| s == "true")
+}
+
+pub struct Commit {
+    pub artifact: Artifact,
+    pub commit: String,
+    pub files: Vec<String>,
+}
+
+pub fn prepare(project: &Path, repository: Option<&str>) -> Result<Commit> {
     let git = Checkout(project);
     let commit = git.head()?;
     ensure!(
@@ -132,7 +145,7 @@ pub fn commit_artifact(project: &Path, repository: Option<&str>) -> Result<Artif
                 .is_empty(),
         "Commit or set aside local changes first. Company deployments use the current Git commit."
     );
-    let artifact = if let Some(repo) = repository {
+    let (artifact, files) = if let Some(repo) = repository {
         let tag = format!("{repo}:{commit}");
         let bytes=git.run("docker",&["buildx","imagetools","inspect",&tag,"--format","{{json .Manifest}}"],None)
             .with_context(||format!("Could not resolve {tag}. Check the CI build, your registry login and Docker Buildx."))?;
@@ -141,14 +154,26 @@ pub fn commit_artifact(project: &Path, repository: Option<&str>) -> Result<Artif
             .as_str()
             .filter(|s| s.strip_prefix("sha256:").is_some_and(crate::api::hash))
             .context("Expected an immutable image digest from the registry.")?;
-        Artifact::Image(image.into())
+        (Artifact::Image(image.into()), Vec::new())
     } else {
-        Artifact::Source(git.source(&commit)?)
+        let (source, names) = git.source(&commit)?;
+        (Artifact::Source(source), names)
     };
     ensure!(
         commit == git.head()?,
         "The commit changed. Run goverun deploy again."
     );
+    Ok(Commit {
+        artifact,
+        commit,
+        files,
+    })
+}
+
+pub fn commit_artifact(project: &Path, repository: Option<&str>) -> Result<Artifact> {
+    let Commit {
+        artifact, commit, ..
+    } = prepare(project, repository)?;
     match &artifact {
         Artifact::Source(_) => eprintln!("Source commit {}", &commit[..12]),
         Artifact::Image(digest) => eprintln!("Commit {} · {digest}", &commit[..12]),

@@ -1,5 +1,5 @@
 use crate::{
-    api::{Core, hash, positive_id, safe, selected_server, uuid},
+    api::{Core, HttpError, hash, positive_id, safe, selected_server, uuid},
     args::Args,
     platform::sha256,
     project::{app_id, identifier, origin},
@@ -108,28 +108,18 @@ impl Remote<'_> {
         }
         if !response.status().is_success() {
             let status = response.status().as_u16();
-            if upload {
-                match status {
-                    403 => bail!(
-                        "Deployment denied (HTTP 403). Ask your administrator to check deployment access for {} on {}.",
-                        self.app,
-                        self.api.server
-                    ),
-                    404 => bail!(
-                        "Source builds are unavailable. Ask your platform team to enable builds on this server."
-                    ),
-                    502 | 504 => bail!(
-                        "Upload unconfirmed (HTTP {status}). Share the request ID above with your platform team to check the ingress and deployment access before retrying."
-                    ),
-                    _ => (),
+            let message=match (upload,status){
+                (true,403)=>format!("Deployment denied (HTTP 403). Ask your administrator to check deployment access for {} on {}.",self.app,self.api.server),
+                (true,404)=>"Source builds are unavailable. Ask your platform team to enable builds on this server.".into(),
+                (true,502|504)=>format!("Upload unconfirmed (HTTP {status}). Share the request ID above with your platform team to check the ingress and deployment access before retrying."),
+                (_,401) if !action=>format!("Sign in again with goverun login --server {}",self.api.server),
+                _=>{
+                    let error = response.json::<Value>().unwrap_or_default();
+                    let detail=error["error"].as_str().map(|s|format!(" · {}",safe(s))).unwrap_or_default();
+                    format!("Core request returned HTTP {status}{detail}")
                 }
-            }
-            let error = response.json::<Value>().unwrap_or_default();
-            let detail = error["error"]
-                .as_str()
-                .map(|s| format!(" · {}", safe(s)))
-                .unwrap_or_default();
-            bail!("Core request returned HTTP {status}{detail}");
+            };
+            bail!(HttpError { status, message });
         }
         Ok(response
             .bytes()

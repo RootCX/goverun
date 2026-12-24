@@ -90,6 +90,19 @@ pub fn selected_server(args: &Args) -> Result<String> {
     }
 }
 
+#[derive(Debug)]
+pub struct HttpError {
+    pub status: u16,
+    pub message: String,
+}
+
+impl std::fmt::Display for HttpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl std::error::Error for HttpError {}
+
 pub struct Core {
     pub server: String,
     client: Client,
@@ -147,6 +160,23 @@ impl Core {
         })
     }
 
+    pub fn signed_in(server: &str) -> Result<Option<Self>> {
+        if !session_file(server)?.try_exists()? {
+            return Ok(None);
+        }
+        let api = Self::authenticated(server, &Args::default())?;
+        match api.private_json("auth/me", None, "auth/me") {
+            Ok(_) => Ok(Some(api)),
+            Err(e)
+                if e.downcast_ref::<HttpError>()
+                    .is_some_and(|s| s.status == 401) =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     pub fn private_json(&self, path: &str, body: Option<Value>, permission: &str) -> Result<Value> {
         let method = if body.is_some() {
             Method::POST
@@ -161,7 +191,10 @@ impl Core {
                 403 => format!(". Check access to {permission}"),
                 _ => String::new(),
             };
-            bail!("Core request returned HTTP {code}{hint}");
+            bail!(HttpError {
+                status: code,
+                message: format!("Core request returned HTTP {code}{hint}")
+            });
         }
         response.json().context("Invalid response from Core.")
     }

@@ -46,6 +46,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_SystemServices", "Win32_System_Threading",
 ] }
 
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 hmac = "0.12"
 sha1 = "0.10"

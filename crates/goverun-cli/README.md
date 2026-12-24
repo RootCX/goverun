@@ -32,7 +32,7 @@ powershell.exe -NoProfile -File tests/distribution/native-install.ps1 -Binary ta
 | Area | Verification and limits |
 | --- | --- |
 | Project links and Git | [Project tests](tests/project.rs) cover origin and name validation, private links, committed file hashing and a dirty tree. |
-| Company deployment | [Remote tests](tests/remote.rs) cover noninteractive Git and image deployment, plan confirmation, imports, actions, identities, audit pagination and private sign-in links. Interactive recovery still needs verification. |
+| Company deployment | [Remote tests](tests/remote.rs) cover noninteractive Git and image deployment, plan confirmation, imports, actions, identities, audit pagination and private sign-in links. [Interactive tests](tests/common/delivery.rs) run the binary in a Unix terminal against a simulated Core. They cover invitations, destination changes, digest selection, concurrent commands, interrupted submissions, ambiguous replies and read-only recovery after the checkout changes. |
 | PostgreSQL | [Catalog test](../../tests/distribution/catalog.sh) exercises an isolated server, inspection, a saved source, policy drafting and samples. It requires local PostgreSQL tools. |
 | Accounts | [Account tests](tests/accounts.rs) exercise existing sessions, script input, permissions, a simulated OIDC provider, passkey callbacks and cancellation. The browser and authenticator still need end-to-end testing against Core. |
 | Approvals | [Account tests](tests/accounts.rs) preserve decimal and bigint tokens, check the review hash and reject changed selections. The MCP integration suites cover independent decisions and tenant revocations. |
@@ -74,7 +74,7 @@ python3 -B tests/mcp/verify.py
 
 ## Remaining migration work
 
-- Finish templates, interactive onboarding and deployment recovery. Extend coverage for mappings, synthetic samples and static archives.
+- Finish templates and interactive onboarding. Extend coverage for mappings, synthetic samples and static archives.
 - Replace cluster operator and restoration scripts. Keep third-party application runtimes separate from Goverun.
 - Finish replacing the legacy distribution tests, run the complete browser and platform matrix, and compare the results with the shipping CLI.
 - Package release images and native resources, verify the release artifacts and installers, and update the public documentation when the distribution is available.

@@ -163,6 +163,18 @@ impl Target {
     }
 }
 
+// Keep compatibility with deployment records created by pre-native versions.
+pub fn delivery_path(target: &Target) -> Result<PathBuf> {
+    let dir = Path::new(".");
+    ensure!(
+        project_link(dir)?.as_ref() == Some(target),
+        "The deployment target changed. Check goverun link before sending."
+    );
+    let mut path = location(dir, false)?.into_os_string();
+    path.push(format!(".{}.request", sha256(target.destination())));
+    Ok(path.into())
+}
+
 pub fn project_link(dir: &Path) -> Result<Option<Target>> {
     let file = location(dir, false)?;
     let meta = match fs::symlink_metadata(&file) {

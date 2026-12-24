@@ -40,6 +40,26 @@ pub fn launch(url: &str) -> io::Result<Child> {
         .spawn()
 }
 
+pub fn open_app(url: &str) -> bool {
+    let Ok(mut child) = launch(url) else {
+        return false;
+    };
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Err(_) => return false,
+            Ok(None) if Instant::now() >= deadline => {
+                thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                return true;
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(20)),
+        }
+    }
+}
+
 fn token(text: &str) -> bool {
     text.len() == 43
         && text

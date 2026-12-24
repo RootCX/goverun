@@ -2105,6 +2105,7 @@ dependencies = [
  "hmac 0.12.1",
  "httparse",
  "indexmap 2.15.0",
+ "libc",
  "percent-encoding",
  "qrcodegen",
  "regex",
