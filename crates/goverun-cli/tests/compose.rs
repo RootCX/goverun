@@ -3,6 +3,8 @@
 #[cfg(unix)]
 #[path = "common/browser.rs"]
 mod browser;
+#[path = "common/members.rs"]
+mod members;
 #[cfg(unix)]
 #[path = "common/onboarding.rs"]
 mod onboarding;
@@ -76,7 +78,14 @@ impl Tenant {
         } else {
             "goverun"
         });
-        let binary = BINARY.get_or_init(|| fs::read(env!("CARGO_BIN_EXE_goverun")).unwrap());
+        let binary = BINARY.get_or_init(|| {
+            let path = PathBuf::from(
+                std::env::var_os("GOVERUN_TEST_BINARY")
+                    .unwrap_or_else(|| env!("CARGO_BIN_EXE_goverun").into()),
+            );
+            assert!(path.is_absolute());
+            fs::read(path).unwrap()
+        });
         fs::write(&executable, binary).unwrap();
         #[cfg(unix)]
         {
@@ -137,8 +146,10 @@ ENTRYPOINT ["nginx","-g","daemon off;"]
     }
 
     fn run(&self, args: &[&str], data: Option<Value>) -> Output {
-        let mut child = self
-            .cli()
+        self.run_with(self.cli(), args, data)
+    }
+    fn run_with(&self, mut cmd: Command, args: &[&str], data: Option<Value>) -> Output {
+        let mut child = cmd
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -207,7 +218,7 @@ impl Drop for Tenant {
             return;
         }
         let result = self.cli().args(["down", "-v", "--yes"]).output();
-        for id in ["probe", "expenses"] {
+        for id in ["probe", "expenses", "portal"] {
             let image = format!("{}-app-{id}:local", self.project);
             let _ = Command::new("docker")
                 .args(["image", "rm", "--no-prune", &image])

@@ -9,7 +9,8 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use uuid::Uuid;
 
-struct Web {
+pub(super) struct Web {
+    host: String,
     client: Client,
     port: u16,
     cookie: String,
@@ -17,27 +18,43 @@ struct Web {
 
 impl Web {
     fn request(&self, method: Method, path: &str) -> reqwest::blocking::RequestBuilder {
-        let host = format!("probe.localhost:{}", self.port);
+        let host = self.host.as_str();
         self.client
             .request(method, format!("http://127.0.0.1:{}{path}", self.port))
-            .header(HOST, &host)
+            .header(HOST, host)
             .header(ORIGIN, format!("http://{host}"))
     }
     fn login(t: &Tenant, user: &str) -> Self {
+        let client = Client::builder()
+            .no_proxy()
+            .redirect(redirect::Policy::none())
+            .retry(retry::never())
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap();
+        let link = t.success(&["login", "probe", user], None);
+        let web = Self::exchange(t, client, "probe", &link, true);
+        let html = web.page();
+        assert!(html.contains("Release checklist") && html.contains(&format!("{user}@probe.test")));
+        web
+    }
+    pub(super) fn exchange(
+        t: &Tenant,
+        client: Client,
+        app: &str,
+        link: &str,
+        check_replay: bool,
+    ) -> Self {
         let mut web = Self {
-            client: Client::builder()
-                .no_proxy()
-                .redirect(redirect::Policy::none())
-                .retry(retry::never())
-                .timeout(Duration::from_secs(10))
-                .build()
-                .unwrap(),
+            client,
+            host: format!("{app}.localhost:{}", t.web),
             port: t.web,
             cookie: String::new(),
         };
-        assert_eq!(web.request(Method::GET, "/").send().unwrap().status(), 401);
-        let link = t.success(&["login", "probe", user], None);
-        let prefix = format!("http://probe.localhost:{}/.goverun/login#", t.web);
+        if check_replay {
+            assert_eq!(web.request(Method::GET, "/").send().unwrap().status(), 401);
+        }
+        let prefix = format!("http://{}/.goverun/login#", web.host);
         let code = link.lines().find_map(|s| s.strip_prefix(&prefix)).unwrap();
         let login = || {
             web.request(Method::POST, "/.goverun/login")
@@ -47,24 +64,27 @@ impl Web {
         };
         let response = login();
         assert_eq!(response.status(), 204);
-        assert_eq!(login().status(), 401);
+        if check_replay {
+            assert_eq!(login().status(), 401);
+        }
         let header = response.headers()[SET_COOKIE].to_str().unwrap();
         assert!(
             header.to_ascii_lowercase().contains("httponly")
                 && header.to_ascii_lowercase().contains("samesite=strict")
         );
         web.cookie = header.split(';').next().unwrap().into();
-        let html = web.page();
-        assert!(html.contains("Release checklist") && html.contains(&format!("{user}@probe.test")));
         web
     }
     fn get(&self) -> Response {
-        self.request(Method::GET, "/")
+        self.visit(Method::GET, "/")
+    }
+    pub(super) fn visit(&self, method: Method, path: &str) -> Response {
+        self.request(method, path)
             .header(COOKIE, &self.cookie)
             .send()
             .unwrap()
     }
-    fn page(&self) -> String {
+    pub(super) fn page(&self) -> String {
         let page = self.get();
         assert_eq!(page.status(), 200);
         page.text().unwrap()
