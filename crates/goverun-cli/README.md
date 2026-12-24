@@ -1,6 +1,6 @@
 # Native Goverun CLI
 
-This crate builds the native `goverun` executable. The published package still has its original entry point. Precompiled releases contain the CLI and its resources. Running them requires neither Rust nor Node.js.
+This crate builds the native `goverun` executable and bundles its resources. The repository no longer builds or publishes a CLI package on npm. Existing npm installations keep their original entry point until users switch. Check `command -v goverun` on Unix or `Get-Command goverun` in PowerShell after installation. Running the native binary requires neither Rust nor Node.js.
 
 ## Developer checks
 
@@ -57,6 +57,25 @@ bash tests/distribution/native-identity.sh
 ```
 
 Pass an absolute path to the executable as the first argument of the script to exercise a release build. Set `GOVERUN_BUILD_CORE_IMAGE` to its matching local image. The test runs the executable with an empty PATH and no existing profile.
+
+### Distribution checks
+
+The shell entry points accept an optional path to the native executable. Omit it to test the binary built by Cargo. The checks use the same Rust harness as CI. They require the development images and tools described below. Running the installed CLI itself does not require the test harness.
+
+| Previous coverage | Native checks |
+| --- | --- |
+| Distribution checks, interactive Git delivery and profile compatibility | `cargo test --locked -p goverun-cli --all-targets` plus the PostgreSQL and Helm checks below |
+| Deployment, trial, templates and a second deployment | `bash tests/distribution/package.sh target/release/goverun` |
+| Enrollment, rights and recovery | `bash tests/distribution/accounts.sh`. Select the passkey tests with `GOVERUN_TEST_PASSKEYS=1` or the isolated Core test with `GOVERUN_TEST_NO_WEB=1` |
+| Browser, transport, load and row visibility | `bash tests/web/verify.sh` |
+| PostgreSQL models, migrations, TLS and approved operations | `bash tests/orm/run.sh` |
+| Managed sign-in and database evidence | `bash tests/distribution/identity.sh` |
+| Operator, encrypted backups and restoration | `bash tests/distribution/kind.sh` |
+| Packaging, platform selection and upgrades | `cargo test --locked -p goverun-cli --example release` and the platform installer tests above |
+
+Set `GOVERUN_TEST_CHROMIUM` for the package, web and passkey suites. The ORM suite also includes its browser test when this variable is set. Use the complete Compose command below to run all local cases once. The shell entry points intentionally overlap.
+
+The [terminal tests](tests/accounts.rs) check required fields, hidden input, TOTP enrollment and manual setup on narrow screens. The [catalog tests](tests/catalog.rs) exercise existing source links, Compose service selection and cleanup after a failed startup probe. The [delivery tests](tests/common/delivery.rs) cover approval, interruption and resumption. The Windows tests use the native installer and filesystem APIs.
 
 ## Built-in applications
 
@@ -225,7 +244,6 @@ The kind test checks restoration from a damaged and a valid archive, Service add
 
 Set `TEST_KIND_MANAGED=1` when running `bash tests/distribution/kind.sh` to test the replicated profile. This uses a third worker, installs the pinned CloudNativePG controller in the temporary cluster and runs three PostgreSQL instances for each of the two test namespaces. Allow sufficient memory for both tenants. In addition to the base prerequisites, have curl, jq and shasum available. Use `TEST_KIND_CNPG_MANIFEST` for a local copy of the exact operator manifest. The test checks its digest in either case.
 
-## Remaining migration work
+## Before publishing a native version
 
-- Finish replacing the legacy distribution tests, run the complete browser and platform matrix, and compare the results with the shipping CLI.
-- Run the release workflow on the project runners and verify the published installers on all supported systems.
+Run the full matrix on the project runners with a new version and matching image digests. Check the Windows installers from both Windows PowerShell and PowerShell Core. After publication, verify the release assets and both public download commands. A local rehearsal with offline downloads cannot establish that the public URLs are serving the new release.

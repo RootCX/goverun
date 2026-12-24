@@ -13,6 +13,7 @@ pub struct Terminal {
     cmd: Command,
     steps: Vec<(String, Input)>,
     timeout: Duration,
+    dimensions: (u16, u16),
 }
 
 enum Input {
@@ -49,7 +50,17 @@ impl Terminal {
             cmd,
             steps: vec![],
             timeout: Duration::from_secs(22),
+            dimensions: (32, 120),
         }
+    }
+
+    pub fn display(mut self, term: &str, color: bool, rows: u16, cols: u16) -> Self {
+        self.cmd.env("TERM", term);
+        if color {
+            self.cmd.env_remove("NO_COLOR");
+        }
+        self.dimensions = (rows, cols);
+        self
     }
 
     pub fn answer(mut self, question: &str, answer: &str) -> Self {
@@ -79,7 +90,7 @@ impl Terminal {
     }
 
     pub fn run(mut self) -> Transcript {
-        let (mut master, slave) = pty();
+        let (mut master, slave) = pty(self.dimensions);
         let mut child = self
             .cmd
             .stdin(slave.try_clone().unwrap())
@@ -176,11 +187,11 @@ fn diagnostic(text: &str) -> String {
         .into_owned()
 }
 
-fn pty() -> (File, File) {
+fn pty((rows, cols): (u16, u16)) -> (File, File) {
     let (mut master, mut slave) = (-1, -1);
     let mut size = libc::winsize {
-        ws_row: 32,
-        ws_col: 120,
+        ws_row: rows,
+        ws_col: cols,
         ws_xpixel: 0,
         ws_ypixel: 0,
     };

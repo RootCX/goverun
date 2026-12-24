@@ -198,3 +198,54 @@ impl Local {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn local_subnets_survive_reordering_and_reject_prefix_changes() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let mut local = Local {
+            home: home.path().to_owned(),
+            state: home.path().join(".goverun"),
+            project: "gvrtest".into(),
+            port: "9100".into(),
+            web: "9101".into(),
+            fixture: false,
+            trial: false,
+            prefix: None,
+        };
+        let file = local.state.join("networks.json");
+        let read = || -> Result<Value> {
+            let config: Value = serde_json::from_slice(&fs::read(&file)?)?;
+            Ok(config["networks"].clone())
+        };
+        local.networks(Some("catalog"))?;
+        assert!(!local.state.exists());
+
+        local.prefix = Some("10.211".into());
+        local.networks(None)?;
+        local.networks(Some("my_store"))?;
+        let before = read()?;
+        local.networks(Some("accounting"))?;
+        local.networks(Some("my_store"))?;
+        let after = read()?;
+        let networks = after.as_object().unwrap();
+        assert_eq!(networks.len(), 4);
+        assert_eq!(before["net-my-store"], networks["net-my-store"]);
+        let ranges: HashSet<_> = networks
+            .values()
+            .map(|v| v["ipam"]["config"][0]["subnet"].as_str().unwrap())
+            .collect();
+        assert_eq!(ranges.len(), 4);
+        assert!(ranges.contains("10.211.0.0/24"));
+        for prefix in ["10.212", "10.256", "127.0", "10.01", "junk"] {
+            local.prefix = Some(prefix.into());
+            assert!(local.networks(None).is_err());
+            assert_eq!(read()?, after);
+        }
+        Ok(())
+    }
+}

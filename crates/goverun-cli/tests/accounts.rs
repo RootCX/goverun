@@ -1,4 +1,8 @@
 mod common;
+#[cfg(unix)]
+#[allow(dead_code)]
+#[path = "common/terminal.rs"]
+mod terminal;
 use common::{Call, Fixture};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -469,4 +473,120 @@ fn revoke_targets_are_unambiguous_and_use_one_credential() {
         serde_json::from_str::<Value>(&ok(out)).unwrap(),
         json!({"id":MANDATE,"active":false})
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn interactive_enrollment_retries_only_the_invalid_fields_and_offers_manual_setup() {
+    const NEW: &str = "New password (8 characters minimum) [hidden]: ";
+    const CONFIRM: &str = "Confirm password [hidden]: ";
+    const CODE: &str = "6-digit code from your app [hidden]: ";
+    for (term, color, rows, cols, scan) in [
+        ("xterm", true, 40, 90, true),
+        ("xterm", false, 40, 90, false),
+        ("dumb", true, 40, 90, false),
+        ("xterm", true, 40, 35, false),
+        ("xterm", true, 15, 90, false),
+    ] {
+        let f = Fixture::new();
+        let mut cmd = f.cli();
+        cmd.args(["setup", "--totp", "--server", &f.origin]);
+        let mut tty = terminal::Terminal::new(cmd)
+            .display(term, color, rows, cols)
+            .answer("Organization name: ", "\n")
+            .answer("Organization name: ", "Team\n")
+            .answer("Administrator email: ", " \n")
+            .answer("Administrator email: ", "Admin+test@example.test\n")
+            .answer("Installation key [hidden]: ", "synthetic-fixture\n")
+            .answer(NEW, &format!("{}\n", "🦀".repeat(7)))
+            .answer(NEW, &format!("{}\n", "é".repeat(257)))
+            .answer(NEW, "mismatch\n")
+            .answer(CONFIRM, "different\n")
+            .answer(NEW, "café🔐abc\n")
+            .answer(CONFIRM, "café🔐abc\n");
+        if scan {
+            tty = tty.answer("Enter for manual setup) [hidden]: ", "\n");
+        }
+        let tty = tty.answer(CODE, "12ab56\n").answer(CODE, "012 345\n");
+        let (transcript, calls) = f.serve_with(
+            move || tty.run(),
+            |i, _| match i {
+                0 => (200, json!({"policy":"passkey-preferred"}).to_string()),
+                1 => (401, "{}".into()),
+                _ => panic!("unexpected enrollment request"),
+            },
+        );
+        transcript.failed("HTTP 401");
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].route, "GET /api/v1/auth/native/status");
+        assert_eq!(calls[1].route, "POST /api/v1/auth/native/bootstrap");
+        let data = calls[1].body();
+        assert_eq!(data["organization"], "Team");
+        assert_eq!(data["email"], "Admin+test@example.test");
+        assert_eq!(data["token"], "synthetic-fixture");
+        assert_eq!(data["password"], "café🔐abc");
+        assert_eq!(data["code"], "012345");
+        let key = hex::decode(data["seed"].as_str().unwrap()).unwrap();
+        assert_eq!(key.len(), 20);
+        let manual = data_encoding::BASE32_NOPAD.encode(&key);
+        let text = &transcript.text;
+        assert!(text.contains(&format!("Private setup key: {manual}")));
+        assert_eq!(text.contains("Scan a QR code"), scan);
+        assert_eq!(text.contains('▀'), scan);
+        if scan {
+            let before = text.split_once("Enter for manual setup").unwrap().0;
+            assert!(!before.contains(&manual));
+            assert!(!before.contains("Private setup key"));
+            // Compare every rendered pixel with the provisioning URI for this test account.
+            let uri = format!(
+                "otpauth://totp/Goverun:admin%2Btest%40example.test?secret={manual}&issuer=Goverun"
+            );
+            let qr = qrcodegen::QrCode::encode_text(&uri, qrcodegen::QrCodeEcc::Low).unwrap();
+            let rows: Vec<_> = before
+                .lines()
+                .filter_map(|line| line.strip_prefix("\x1b[97;40m"))
+                .map(|line| {
+                    line.strip_suffix("\x1b[0m")
+                        .unwrap()
+                        .chars()
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            for y in 0..qr.size() {
+                for x in 0..qr.size() {
+                    let cell = rows[(y as usize + 4) / 2][x as usize + 4];
+                    let dark = cell == ' ' || cell == if y % 2 == 0 { '▄' } else { '▀' };
+                    assert_eq!(dark, qr.get_module(x, y));
+                }
+            }
+        }
+        for (prompt, expected) in [
+            ("Organization name:", 2),
+            ("Administrator email:", 2),
+            ("Installation key [hidden]", 1),
+            (NEW, 4),
+            (CONFIRM, 2),
+            (CODE, 2),
+            ("Private setup key:", 1),
+            ("Use at least 8 characters.", 1),
+            ("Password is too long.", 1),
+            ("Passwords do not match.", 1),
+            ("Enter the 6 digits", 1),
+        ] {
+            assert_eq!(text.matches(prompt).count(), expected, "{prompt}");
+        }
+        for hidden in [
+            "synthetic-fixture",
+            "otpauth://",
+            "🦀",
+            "é",
+            "🔐",
+            "mismatch",
+            "different",
+            "12ab56",
+            "012 345",
+        ] {
+            assert!(!text.contains(hidden));
+        }
+    }
 }

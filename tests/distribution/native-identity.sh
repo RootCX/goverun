@@ -2,6 +2,12 @@
 # The application, database and issuer are disposable. No external IdP is used.
 set -euo pipefail
 umask 077
+if (( $# > 1 )); then echo 'Provide at most one candidate binary.' >&2; exit 2; fi
+if (( $# )); then
+  candidate="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+  [[ -f "$candidate" && -x "$candidate" ]] || { echo 'Provide a native executable.' >&2; exit 2; }
+  export GOVERUN_TEST_BINARY="$candidate"
+fi
 cd "$(dirname "$0")/../.."
 if [[ -n ${DOCKER_CONTEXT:-} || -z ${DOCKER_HOST:-} ]]; then
   DOCKER_HOST=$(docker context inspect --format '{{.Endpoints.docker.Host}}')
@@ -10,10 +16,6 @@ fi
 export DOCKER_HOST
 unset DOCKER_CONTEXT COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_PROFILES GOVERUN_TOKEN GOVERUN_SERVER
 export COMPOSE_DISABLE_ENV_FILE=1
-if [[ $# -gt 0 ]]; then
-  [[ "$1" = /* && -x "$1" ]] || exit 2
-  export GOVERUN_TEST_BINARY="$1"
-fi
 state=$(mktemp -d)
 project="goverun-id-$(openssl rand -hex 6)"
 compose() { docker compose -p "$project" -f "$PWD/compose.yaml" -f "$state/identity.yaml" "$@"; }

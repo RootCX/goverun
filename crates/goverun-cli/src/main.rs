@@ -90,7 +90,7 @@ fn run(args: &[String]) -> Result<()> {
         "ps" | "ls" | "describe" | "access" | "audit" | "logs" => views::command(cmd, args)?,
         "action" | "status" | "review" | "approve" | "reject" | "import" | "link-user"
         | "unlink-user" => remote::command(cmd, args)?,
-        _ => bail!("Unknown command. Run goverun --help."),
+        _ => bail!("Goverun {VERSION}\n\n{}", HELP.trim_end()),
     }
     Ok(())
 }

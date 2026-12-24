@@ -37,7 +37,13 @@ pub fn command(cmd: &str, raw: &[String]) -> Result<()> {
         return example();
     }
     let args = Args::parse(raw, &[], &["no-browser"])?;
-    ensure!(args.positional.is_empty(), "{usage}");
+    if let Some(value) = args.positional.first() {
+        // Keep the familiar diagnostic for app names without echoing arbitrary input.
+        ensure!(crate::project::app_id(value, false).is_ok(), "{usage}");
+        anyhow::bail!(
+            "Unexpected argument '{value}'. This command does not take positional arguments"
+        );
+    }
     if !interactive() {
         println!(
             "Explore governance with goverun example expenses. Run goverun guide in a terminal for more options."

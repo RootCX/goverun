@@ -269,3 +269,61 @@ esac
         assert_eq!(run(args).status.code(), Some(1));
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn failed_startup_probe_removes_the_isolated_container() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let app = root.join("app");
+    fs::create_dir(&app).unwrap();
+    fs::write(app.join("Dockerfile"), "FROM scratch\n").unwrap();
+    fs::write(app.join("manifest.json"), r#"{"appId":"claims"}"#).unwrap();
+    let docker = root.join("docker");
+    fs::write(
+        &docker,
+        r#"#!/bin/sh
+set -eu
+test -z "${GOVERUN_DEV_DATABASE_URL:-}${PGOPTIONS:-}${PGPASSWORD:-}"
+printf '%s\n' "$*" >> checks
+case "$1" in
+    context) echo 'unix:///test.sock' ;;
+    build) echo 'sha256:1111111111111111111111111111111111111111111111111111111111111111' ;;
+    create) echo 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc' ;;
+    image|start|rm) ;;
+    run) exit 1 ;;
+    *) exit 2 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(docker, fs::Permissions::from_mode(0o700)).unwrap();
+    let out = command(root)
+        .env(
+            "GOVERUN_DEV_DATABASE_URL",
+            "postgresql://dev:synthetic-value@127.0.0.1:5533/app",
+        )
+        .arg("check")
+        .output()
+        .unwrap();
+    denied(out, "Start HTTP");
+    let checks = fs::read_to_string(app.join("checks")).unwrap();
+    let calls: Vec<_> = checks.lines().collect();
+    let verbs: Vec<_> = calls
+        .iter()
+        .map(|line| line.split_whitespace().next().unwrap())
+        .collect();
+    assert_eq!(
+        verbs,
+        ["context", "build", "image", "create", "start", "run", "rm"]
+    );
+    let id = "c".repeat(64);
+    assert!(calls[3].contains("--network=none"));
+    assert!(calls[3].contains("postgresql://app@127.0.0.1:1/"));
+    assert!(calls[5].contains(&format!("--network=container:{id}")));
+    assert_eq!(calls[6], format!("rm -fv {id}"));
+    for marker in ["synthetic-value", "5533", "untrusted"] {
+        assert!(!checks.contains(marker));
+    }
+}

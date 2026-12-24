@@ -255,3 +255,18 @@ pub fn link(cmd: &str, raw: &[String]) -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn only_inferred_directory_names_are_normalized() {
+    let inferred = |name: &str| directory_id(&Path::new("projects").join(name));
+    assert_eq!(inferred("Job-Tracker"), "job_tracker");
+    assert_eq!(inferred("valid_id"), "valid_id");
+    assert!(app_id("Job-Tracker", false).is_err());
+    for name in ["9-app", "core", "PG_Demo", "東京", &"x".repeat(32)] {
+        let id = inferred(name);
+        assert_eq!(app_id(&id, false).unwrap(), id);
+        assert_eq!(directory_id(&Path::new("other").join(name)), id);
+        assert!(app_id(name, false).is_err());
+    }
+    assert_ne!(inferred("App 1"), inferred("App.1"));
+}

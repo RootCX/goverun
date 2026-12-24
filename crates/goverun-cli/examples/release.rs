@@ -273,6 +273,52 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn default_paths_use_native_entry_points() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for retired in [
+            "cli/package.json",
+            "cli/bin.mjs",
+            "scripts/package-release.mjs",
+            "docker/operator.ts",
+            "docker/web.ts",
+            "skills/goverun/scripts/ready.mjs",
+        ] {
+            assert!(
+                !root.join(retired).try_exists().unwrap(),
+                "Obsolete entry point {retired}"
+            );
+        }
+        for file in [
+            "goverun",
+            "goverun.ps1",
+            "Dockerfile",
+            "examples/tasks/Dockerfile",
+            "examples/hello-rust/Dockerfile",
+            "scripts/install.sh.in",
+            "scripts/install.ps1.in",
+            ".github/workflows/native-cli.yml",
+            ".github/workflows/native-distribution.yml",
+            ".github/workflows/release.yml",
+        ] {
+            let code = fs::read_to_string(root.join(file))
+                .unwrap()
+                .to_ascii_lowercase();
+            for dependency in [
+                "actions/setup-node",
+                "from node:",
+                "npm ci",
+                "npm install",
+                "npm publish",
+                "npx ",
+                "node --test",
+                "cli/bin.mjs",
+            ] {
+                assert!(!code.contains(dependency), "{file} contains {dependency}");
+            }
+        }
+    }
+
+    #[test]
     fn quickstarts_use_the_rehearsed_commands_and_builtin_examples() {
         let unix = include_str!("../../../tests/distribution/native-install.sh");
         let windows = include_str!("../../../tests/distribution/native-install.ps1")

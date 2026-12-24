@@ -198,8 +198,15 @@ fn guide_and_example_require_local_consent_and_leave_existing_files_intact() {
         explicit.extend(["--server", "https://example.test"]);
         rejected(p.cli(&explicit), "local administrator");
     }
+    rejected(
+        p.cli(&["guide", "expenses"]),
+        "Unexpected argument 'expenses'. This command does not take positional arguments",
+    );
+    let unknown = p.cli(&["demo", "reset", "tasks"]);
+    assert_eq!(unknown.status.code(), Some(1));
+    assert!(unknown.stdout.is_empty());
+    assert_eq!(unknown.stderr, p.cli(&["--help"]).stdout);
     for args in [
-        &["guide", "expenses"][..],
         &["example"][..],
         &["example", "../expenses"][..],
         &["example", "expenses", "--app", "other"][..],
