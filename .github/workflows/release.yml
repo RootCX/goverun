@@ -38,7 +38,7 @@ jobs:
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF_NAME" = "v$version"; fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - run: |
-          cargo test --locked -p goverun-cli -p goverun-local --all-targets
+          cargo test --locked -p goverun-cli -p goverun-local --all-targets --no-fail-fast
           python3 -B deploy/onprem/tests/build_contract.py
           python3 -B deploy/onprem/tests/direct_contract.py
           python3 -B deploy/onprem/tests/replica_contract.py
@@ -49,7 +49,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - run: cargo test --locked -p goverun-cli --all-targets
+      - run: cargo test --locked -p goverun-cli --all-targets --no-fail-fast
       - shell: powershell
         run: ./tests/distribution/native-install.ps1 -Binary target/debug/goverun.exe
       - shell: pwsh

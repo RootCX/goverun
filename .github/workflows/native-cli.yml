@@ -83,7 +83,7 @@ jobs:
       - run: rustup target add ${{ matrix.target }}
       - run: cargo fmt -p goverun-cli --check
       - run: cargo clippy --locked -p goverun-cli --target ${{ matrix.target }} --all-targets -- -D warnings
-      - run: cargo test --locked -p goverun-cli --target ${{ matrix.target }} --all-targets
+      - run: cargo test --locked -p goverun-cli --target ${{ matrix.target }} --all-targets --no-fail-fast
       - name: Check catalog inspection against disposable PostgreSQL
         if: runner.os == 'Linux'
         run: PATH="/usr/lib/postgresql/16/bin:$PATH" sh tests/distribution/catalog.sh "$PWD/target/$TARGET/debug/goverun"
