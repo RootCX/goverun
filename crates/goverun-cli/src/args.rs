@@ -64,6 +64,29 @@ impl Args {
     pub fn parse(raw: &[String], strings: &[&str], flags: &[&str]) -> Result<Self> {
         Self::parse_inner(raw, strings, flags, Mode::Standard)
     }
+    // The original application commands share an option vocabulary with
+    // inspect. Recognize these fields for diagnostics, but never pass them
+    // (especially a local sample path) on to a deployment.
+    pub fn application(raw: &[String], strings: &[&str], flags: &[&str]) -> Result<Self> {
+        let args = Self::parse(
+            raw,
+            &[strings, &["compose", "sample"]].concat(),
+            &[flags, &["catalog"]].concat(),
+        )?;
+        if args.has("sample") || args.has("compose") || args.has("catalog") {
+            ensure!(
+                !args.has("local"),
+                "Use goverun deploy --local without a server or remote options."
+            );
+            ensure!(
+                !args.has("trial") && !args.has("probe"),
+                "Run goverun check --trial [--app ID] [--probe PATH] from the app directory."
+            );
+            bail!("These options require goverun inspect.");
+        }
+        Ok(args)
+    }
+
     pub fn options_only(raw: &[String], strings: &[&str], flags: &[&str]) -> Result<Self> {
         Self::parse_inner(raw, strings, flags, Mode::OptionsOnly)
     }

@@ -96,7 +96,7 @@ done
 printf '%s\n' '{"customers":[{"id":1,"name":"Synthetic"}]}' > "$sample"
 if "$binary" inspect --sample "$sample" > "$state/out" 2>&1; then exit 1; fi
 if "$binary" deploy --sample "$sample" > "$state/out" 2>&1; then exit 1; fi
-grep -q 'Unknown or invalid option' "$state/out"
+grep -Fxq 'These options require goverun inspect.' "$state/out"
 cp "$sample" in-app
 if "$binary" inspect --link --sample in-app > "$state/out" 2>&1; then exit 1; fi
 grep -q 'outside' "$state/out"

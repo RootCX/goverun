@@ -277,7 +277,7 @@ fn linked_contract(dir: &Path, app: &str) -> Result<Option<Value>> {
 }
 
 pub fn command(raw: &[String]) -> Result<()> {
-    let args = Args::parse(
+    let args = Args::application(
         raw,
         &[
             "app",

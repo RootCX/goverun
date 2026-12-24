@@ -8,6 +8,23 @@ use tempfile::{TempDir, tempdir};
 
 struct Project(TempDir);
 
+#[test]
+fn application_commands_reject_inspection_options_before_reading_any_file() {
+    let project = Project::new();
+    for command in ["deploy", "check", "create", "init", "stop"] {
+        for option in ["--sample=private.json", "--catalog", "--compose=db"] {
+            let out = project.cli(&[command, option]);
+            assert_eq!(out.status.code(), Some(1), "{command} {option}");
+            assert!(out.stdout.is_empty());
+            assert_eq!(
+                String::from_utf8_lossy(&out.stderr).trim(),
+                "These options require goverun inspect."
+            );
+        }
+    }
+    assert_eq!(fs::read_dir(project.dir()).unwrap().count(), 0);
+}
+
 impl Project {
     fn new() -> Self {
         let project = Self(tempdir().unwrap());

@@ -284,7 +284,7 @@ pub(super) fn next_steps(id: &str) {
 }
 
 pub fn check(raw: &[String]) -> Result<()> {
-    let args = Args::parse(raw, &["app", "probe"], &["trial"])?;
+    let args = Args::application(raw, &["app", "probe"], &["trial"])?;
     if args.has("trial") || args.has("probe") {
         ensure!(
             args.has("trial") && args.positional.is_empty(),

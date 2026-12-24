@@ -144,7 +144,7 @@ fn create(dir: &Path, id: &str, files: Files) -> Result<()> {
 }
 
 pub fn command(cmd: &str, raw: &[String]) -> Result<()> {
-    let mut args = Args::parse(raw, &["app", "template"], &[])?;
+    let mut args = Args::application(raw, &["app", "template"], &[])?;
     ensure!(args.positional.len() <= 1, "Provide one directory.");
     ensure!(
         cmd != "init" || env::var_os("GOVERUN_SERVER").is_none(),

@@ -144,7 +144,13 @@ pub fn lifecycle(cmd: &str, raw: &[String]) -> Result<()> {
         "up" => &["stdin", "totp", "no-browser"],
         _ => &[],
     };
-    let args = Args::options_only(raw, &[], flags)?;
+    let args = if cmd == "stop" {
+        let args = Args::application(raw, &[], flags)?;
+        ensure!(args.positional.is_empty(), "Check goverun stop --help.");
+        args
+    } else {
+        Args::options_only(raw, &[], flags)?
+    };
     ensure!(
         !args.has("yes") || args.has("volumes"),
         "Use --yes only with goverun down -v."
