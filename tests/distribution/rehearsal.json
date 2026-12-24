@@ -1,0 +1,6 @@
+{
+  "core": "registry.invalid/goverun/core@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "sql": "registry.invalid/goverun/sql@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "builder": "registry.invalid/goverun/builder@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "connector": "registry.invalid/goverun/connector@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+}

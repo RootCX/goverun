@@ -77,6 +77,28 @@ sh tests/distribution/charts.sh target/release/goverun "$GOVERUN_RELEASE_IMAGES"
 
 The check uses Helm and jq locally. It compares all image references, verifies the nested database chart, and renders each package without connecting to a cluster.
 
+## Building a distribution
+
+The [native distribution workflow](../../.github/workflows/native-distribution.yml) stages binaries on the matching OS and CPU. Running this workflow directly is a rehearsal with non-routable image names. It has read access and cannot publish a release. For production, the caller must provide an artifact named `image-pins` containing the verified multi-architecture `images.json` and set `release` to true.
+
+Use the same image manifest and commit on all six systems. For example, on a Mac run the following in a fresh checkout after setting `GOVERUN_RELEASE_IMAGES` as above.
+
+```sh
+cargo build --locked --release -p goverun-cli --bin goverun --example release
+cargo test --locked --release -p goverun-cli --all-targets
+sh tests/distribution/native-install.sh target/release/goverun
+target/release/examples/release stage target/release/goverun staged
+```
+
+The [release utility](examples/release.rs) is a build tool. It checks the candidate's version and extracts the packaged Helm archives and image manifest with an empty PATH. It writes the binary and a JSON receipt to a new directory. Collect the contents of all six staging directories in one `candidates` folder, preserving the filenames. On the assembly host, keep the same manifest and use a new output directory.
+
+```sh
+cargo run --locked -p goverun-cli --example release -- assemble candidates dist
+cargo run --locked -p goverun-cli --example release -- verify dist
+```
+
+Assembly rejects a missing, repeated or changed binary and inconsistent receipts. The output contains six binaries, three Helm packages, `images.json`, `install.sh`, `install.ps1` and `SHA256SUMS`. Both installers use the exact version and SHA-256 digests of the binaries they install. The receipts and checksum list check consistency. Authenticity depends on release provenance and a trusted source for the installer. Only publish a verified output directory.
+
 ## Application handoff
 
 The native `goverun ready` command implements the [skill's handoff check](../../skills/goverun/SKILL.md). Run it from the application directory with the binary installed outside that directory. It launches the same native binary in fresh processes. It removes temporary Goverun and Compose settings and only forwards the development URL to an explicit `--link` operation. The check confirms the signed-in administrator separately from the disposable trial. It does not deploy to the developer's running project.

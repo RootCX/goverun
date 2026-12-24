@@ -28,6 +28,7 @@ on:
       - 'tests/distribution/native-*'
       - 'tests/distribution/catalog.sh'
       - 'tests/distribution/issuer/**'
+      - 'tests/distribution/rehearsal.json'
       - 'tests/orm/evidence.sql'
       - '.github/workflows/native-cli.yml'
   push:
@@ -70,7 +71,7 @@ jobs:
       - run: rustup target add ${{ matrix.target }}
       - run: cargo fmt -p goverun-cli --check
       - run: cargo clippy --locked -p goverun-cli --target ${{ matrix.target }} --all-targets -- -D warnings
-      - run: cargo test --locked -p goverun-cli --target ${{ matrix.target }}
+      - run: cargo test --locked -p goverun-cli --target ${{ matrix.target }} --all-targets
       - name: Check catalog inspection against disposable PostgreSQL
         if: runner.os == 'Linux'
         run: PATH="/usr/lib/postgresql/16/bin:$PATH" sh tests/distribution/catalog.sh "$PWD/target/$TARGET/debug/goverun"
@@ -110,8 +111,7 @@ jobs:
       - run: cargo test --locked -p goverun-local
       - name: Render embedded Helm packages with synthetic image digests
         run: |
-          export GOVERUN_RELEASE_IMAGES="$RUNNER_TEMP/fixture-images.json"
-          jq -n '["core","sql","builder","connector"] | map({key: ., value: ("registry.invalid/goverun/" + . + "@sha256:" + ("a" * 64))}) | from_entries' > "$GOVERUN_RELEASE_IMAGES"
+          export GOVERUN_RELEASE_IMAGES="$PWD/tests/distribution/rehearsal.json"
           cargo test --locked -p goverun-cli --bin goverun release_pins_are_shared
           cargo build --locked -p goverun-cli
           sh tests/distribution/cluster.sh "$PWD/target/debug/goverun"

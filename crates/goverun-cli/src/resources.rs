@@ -7,21 +7,7 @@ use std::{
     path::Path,
 };
 
-const IMAGES: &str = include_str!(concat!(env!("OUT_DIR"), "/images.json"));
-const CHARTS: [(&str, &[u8]); 3] = [
-    (
-        "goverun",
-        include_bytes!(concat!(env!("OUT_DIR"), "/goverun.tgz")),
-    ),
-    (
-        "goverun-database",
-        include_bytes!(concat!(env!("OUT_DIR"), "/goverun-database.tgz")),
-    ),
-    (
-        "goverun-workload",
-        include_bytes!(concat!(env!("OUT_DIR"), "/goverun-workload.tgz")),
-    ),
-];
+use crate::bundle::{CHARTS, IMAGES};
 
 pub fn chart(name: &str) -> Result<tempfile::NamedTempFile> {
     let bytes = CHARTS

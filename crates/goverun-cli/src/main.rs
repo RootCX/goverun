@@ -3,6 +3,7 @@ mod api;
 mod args;
 mod artifact;
 mod audit;
+mod bundle;
 mod deploy;
 mod docker;
 mod inspect;
