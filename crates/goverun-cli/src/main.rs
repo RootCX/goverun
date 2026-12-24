@@ -7,6 +7,7 @@ mod deploy;
 mod docker;
 mod inspect;
 mod local;
+mod operator;
 mod platform;
 mod project;
 mod prompts;
@@ -53,6 +54,8 @@ fn run(args: &[String]) -> Result<()> {
     };
     match cmd.as_str() {
         "-v" | "--version" => println!("{VERSION}"),
+        "operator" => operator::command(args)?,
+        "help" if args == ["operator"] => operator::command(&["--help".into()])?,
         "help" if args.len() == 1 => help(&args[0]),
         "help" | "--help" | "-h" => help(""),
         cmd if args.iter().any(|a| a == "--help" || a == "-h") => help(cmd),
@@ -90,7 +93,11 @@ fn main() -> ExitCode {
         if !e.is::<Failed>() {
             eprintln!("{e}");
         }
-        return ExitCode::FAILURE;
+        return if e.is::<operator::Usage>() {
+            ExitCode::from(2)
+        } else {
+            ExitCode::FAILURE
+        };
     }
     ExitCode::SUCCESS
 }

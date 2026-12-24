@@ -102,6 +102,12 @@ python3 -B tests/mcp/submissions.py
 python3 -B tests/mcp/verify.py
 ```
 
+## Tenant credentials
+
+Use `goverun operator bootstrap --help` for the noninteractive command. Supply a single trusted kubeconfig, a context, a dedicated namespace and a private PKI directory. Keep an encrypted backup of that directory for renewals. A namespace UID binds each directory to one tenant. The command keeps existing authorities and enrollment keys and refuses simultaneous renewals. It invokes kubectl and OpenSSL for tenant setup and Helm for managed PostgreSQL.
+
+Run `sh tests/distribution/cluster.sh "$PWD/target/debug/goverun"` with Helm, OpenSSL and jq. Kubernetes and Helm writes go to a temporary fixture. OpenSSL checks the generated certificates and Helm reads the packaged charts locally.
+
 ## Remaining migration work
 
 - Connect local and cluster onboarding in the welcome menu. Extend coverage for mappings, synthetic samples and static archives.

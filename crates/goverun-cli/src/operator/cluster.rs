@@ -1,0 +1,109 @@
+//! Pin kubectl and Helm to the same explicit config, context and namespace.
+//! Don't copy diagnostics or responses containing private tenant data to stderr.
+use crate::{
+    api::safe,
+    platform::{capture, executable},
+};
+use anyhow::{Context, Result, ensure};
+use serde_json::Value;
+use std::{env, path::PathBuf, process::Command, time::Duration};
+
+pub(super) fn tool(name: &str) -> Result<Command> {
+    let mut cmd = Command::new(executable(name)?);
+    // Keep cloud-provider authentication for kubeconfig exec plugins.
+    for (key, _) in env::vars_os() {
+        let upper = key.to_string_lossy().to_ascii_uppercase();
+        if upper.starts_with("GOVERUN_") || upper.starts_with("ROOTCX_") || upper == "KUBECONFIG" {
+            cmd.env_remove(key);
+        }
+    }
+    Ok(cmd)
+}
+
+pub(super) fn helm_connection() -> Result<()> {
+    for name in [
+        "HELM_KUBEAPISERVER",
+        "HELM_KUBEINSECURE_SKIP_TLS_VERIFY",
+        "HELM_KUBETOKEN",
+        "HELM_KUBEASUSER",
+        "HELM_KUBEASGROUPS",
+        "HELM_KUBECAFILE",
+        "HELM_KUBETLS_SERVER_NAME",
+    ] {
+        ensure!(
+            env::var_os(name).is_none_or(|v| v.is_empty()),
+            "Remove Helm connection overrides and use the selected kubeconfig."
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn output(cmd: &mut Command, body: Option<Vec<u8>>, seconds: u64) -> Result<String> {
+    let bytes = capture(cmd, body, 8 * 1024 * 1024, Duration::from_secs(seconds))?;
+    Ok(String::from_utf8(bytes)?.trim().to_owned())
+}
+
+pub(super) fn label(value: &str) -> bool {
+    let valid = |c: &u8| c.is_ascii_lowercase() || c.is_ascii_digit();
+    let b = value.as_bytes();
+    (1..=63).contains(&b.len())
+        && valid(&b[0])
+        && valid(&b[b.len() - 1])
+        && b.iter().all(|c| valid(c) || *c == b'-')
+}
+
+pub(super) struct Tenant {
+    pub config: PathBuf,
+    pub context: String,
+    pub namespace: String,
+}
+
+impl Tenant {
+    pub fn new(config: PathBuf, context: String, namespace: String) -> Result<Self> {
+        ensure!(config.is_file(), "Select one trusted kubeconfig file.");
+        ensure!(
+            !context.is_empty() && !context.starts_with('-') && safe(&context) == context,
+            "Invalid cluster context."
+        );
+        ensure!(label(&namespace), "Invalid namespace.");
+        Ok(Self {
+            config: std::path::absolute(config)?,
+            context,
+            namespace,
+        })
+    }
+    pub fn kube(&self) -> Result<Command> {
+        let mut cmd = tool("kubectl")?;
+        cmd.arg("--kubeconfig").arg(&self.config).args([
+            "--context",
+            &self.context,
+            "-n",
+            &self.namespace,
+        ]);
+        Ok(cmd)
+    }
+    pub fn helm(&self) -> Result<Command> {
+        helm_connection()?;
+        let mut cmd = tool("helm")?;
+        cmd.arg("--kubeconfig").arg(&self.config).args([
+            "--kube-context",
+            &self.context,
+            "-n",
+            &self.namespace,
+        ]);
+        Ok(cmd)
+    }
+
+    pub fn request(&self, args: &[&str], body: Option<Vec<u8>>, seconds: u64) -> Result<String> {
+        let op = args.first().copied().unwrap_or("command");
+        output(self.kube()?.args(args), body, seconds).with_context(|| {
+            format!("kubectl {op} failed. Check the context, permissions and cluster status.")
+        })
+    }
+    pub fn read(&self, args: &[&str]) -> Result<String> {
+        self.request(args, None, 45)
+    }
+    pub fn json(&self, args: &[&str]) -> Result<Value> {
+        serde_json::from_str(&self.read(args)?).context("Invalid JSON response from Kubernetes.")
+    }
+}

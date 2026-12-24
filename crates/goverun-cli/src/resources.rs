@@ -23,6 +23,21 @@ const CHARTS: [(&str, &[u8]); 3] = [
     ),
 ];
 
+pub fn chart(name: &str) -> Result<tempfile::NamedTempFile> {
+    let bytes = CHARTS
+        .iter()
+        .find(|(chart, _)| *chart == name)
+        .context("Unknown Helm package.")?
+        .1;
+    let mut file = tempfile::Builder::new()
+        .prefix("goverun-")
+        .suffix(".tgz")
+        .tempfile()?;
+    file.write_all(bytes)?;
+    file.flush()?;
+    Ok(file)
+}
+
 pub fn directory(dir: &Path) -> Result<()> {
     let builder = fs::DirBuilder::new();
     #[cfg(unix)]
