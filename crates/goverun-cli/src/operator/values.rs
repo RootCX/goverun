@@ -157,6 +157,30 @@ pub(super) fn server(v: &Value, openshift: bool) -> Result<String> {
     let host = text(&v["coreIngress"]["host"]);
     let web = text(&v["webIngress"]["domain"]);
     let builds = &v["builds"];
+    // Helm treats a nonempty string, including "false", as truthy. Don't
+    // approve a preview that may evaluate differently in the templates.
+    for flag in [
+        &v["cloudNativePG"],
+        &v["replicatedCore"],
+        &v["database"]["enabled"],
+        &v["directApi"],
+        &builds["enabled"],
+        &builds["requireSourceApproval"],
+        &builds["openShiftSandbox"],
+        &builds["kataFileCapabilities"],
+        &builds["allowExternalImages"],
+    ] {
+        ensure!(
+            flag.is_null() || flag.is_boolean(),
+            "Use boolean values for tenant and build settings."
+        );
+    }
+    for name in [&v["identitySecret"], &v["nativeAuthSecret"]] {
+        ensure!(
+            name.is_null() || name.is_string(),
+            "Check the Secret names in your Helm values."
+        );
+    }
     ensure!(
         !host.is_empty()
             && !web.is_empty()
@@ -239,6 +263,15 @@ mod tests {
         "delivery":true,"webIngress":{"domain":"apps.example.com","tlsSecret":"apps-tls"},"identitySecret":"oidc"});
         assert_eq!(server(&values, false)?, "https://core.example.com");
         assert_eq!(secrets(&values)?.len(), 3);
+        for bad in [
+            json!({"enabled":"false"}),
+            json!({"enabled":"true"}),
+            json!({"allowExternalImages":"false"}),
+        ] {
+            let mut case = values.clone();
+            case["builds"] = bad;
+            assert!(server(&case, false).is_err());
+        }
         assert!(server(&values, true).is_err());
         values["nativeAuthSecret"] = "goverun-enrollment".into();
         values["nativeAuthOrigin"] = "https://app.example.com".into();
