@@ -116,10 +116,20 @@ impl Source {
     }
 
     pub fn prepare(&mut self, t: &Tenant, app: &str) {
-        let dir = t.root.path().join(app);
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/orm")
             .join(app);
+        self.migrate(t, app, app, &source);
+    }
+
+    #[cfg(unix)]
+    pub fn expenses(&mut self, t: &Tenant) {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/orm-expenses");
+        self.migrate(t, "claims", "public", &source);
+    }
+
+    fn migrate(&mut self, t: &Tenant, app: &str, schema: &str, source: &Path) {
+        let dir = t.root.path().join(app);
         let files: &[&str] = match app {
             "claims" | "shop" => &["app.py"],
             "inventory" => &["go.mod", "go.sum", "main.go"],
@@ -132,9 +142,11 @@ impl Source {
             ],
             _ => panic!("Unknown test application"),
         };
-        copy(&dir, &source, &["Dockerfile"]);
-        copy(&dir, &source, files);
-        self.sql(&format!("CREATE SCHEMA {app};"));
+        copy(&dir, source, &["Dockerfile"]);
+        copy(&dir, source, files);
+        if schema != "public" {
+            self.sql(&format!("CREATE SCHEMA {schema};"));
+        }
         let image = format!("{}-{app}", self.name);
         self.images.push(image.clone());
         let mut build = docker(&["build", "-q", "-t", &image]);
@@ -165,7 +177,7 @@ impl Source {
                 "GOVERUN_DEV_DATABASE_URL",
                 self.url("127.0.0.1", self.port, ""),
             )
-            .args(["inspect", "--link", "--schema", app])
+            .args(["inspect", "--link", "--schema", schema])
             .output()
             .unwrap();
         self.check_output(&out);

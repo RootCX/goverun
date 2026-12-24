@@ -138,7 +138,9 @@ The [distribution test](tests/common/package.rs) exercises template files, the s
 
 Set `GOVERUN_TEST_PRISMA=1` to include the optional [Next.js and Prisma application](../../tests/orm/procurement). This third-party example needs Node.js inside its own container. You can also select it when starting the native workflow manually. The default tests leave it out.
 
-To run the HTTP and Docker checks without a browser, omit the variable and add `--skip passkey_` to the test arguments. The tests use randomly named projects, separate ports and temporary profiles. They remove their own deployments, databases and application tags. The two base images and Docker build cache remain available. The PostgreSQL test uses the existing Python web application as an example of a third-party workload. Its dependencies live in that application image.
+The [SQLAlchemy browser check](tests/common/orm/expenses.rs) runs the existing Expenses model in two independent Chromium profiles. It verifies private rows across 40 concurrent read pairs, role changes, revocation and the audit log.
+
+To run the HTTP and Docker checks without a browser, omit the variable and add `--skip passkey_ --skip browser_row_permissions` to the test arguments. The tests use randomly named projects, separate ports and temporary profiles. They remove their own deployments, databases and application tags. The two base images and Docker build cache remain available. The PostgreSQL test uses the existing Python web application as an example of a third-party workload. Its dependencies live in that application image.
 
 The host embeds the base Compose definition. `GOVERUN_BUILD_CORE_IMAGE` and `GOVERUN_BUILD_SQL_IMAGE` select the images at compile time. Release builds should use immutable digests. The [local operator](../goverun-local/src/main.rs) and container probes run as Rust executables inside the Core image. Core continues to ship its own Bun runtime for integrations. The operator does not run Bun. Production organization profiles use the signed operator path. Temporary trials and explicitly selected test fixtures use separate, disposable accounts.
 

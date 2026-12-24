@@ -27,6 +27,7 @@ on:
       - 'examples/tasks/**'
       - 'examples/hello-rust/**'
       - 'examples/expenses/**'
+      - 'examples/orm-expenses/**'
       - 'next/**'
       - 'compose.yaml'
       - 'Dockerfile'

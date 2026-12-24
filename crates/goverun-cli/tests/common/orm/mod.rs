@@ -2,6 +2,8 @@
 mod actions;
 mod contracts;
 mod customers;
+#[cfg(unix)]
+mod expenses;
 mod policy;
 mod recipient;
 mod shop;
