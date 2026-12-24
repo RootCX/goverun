@@ -50,18 +50,6 @@ bash tests/distribution/native-identity.sh
 
 Pass an absolute path to the executable as the first argument of the script to exercise a release build. Set `GOVERUN_BUILD_CORE_IMAGE` to its matching local image. The test runs the executable with an empty PATH and no existing profile.
 
-The Compose tests require Linux containers, a local Docker engine with Compose, OpenSSL and the matching Core and SQL images. The test driver is Rust. It provisions disposable accounts and builds each test application in its own image. Run the full local lifecycle with the following commands on a Unix host with Chrome. Set `GOVERUN_TEST_CHROMIUM` to its absolute path on macOS.
-
-```sh
-docker build -t goverun-core:local .
-docker build -f docker/Sql.Dockerfile -t goverun-sql:local docker
-export GOVERUN_BUILD_CORE_IMAGE=goverun-core:local GOVERUN_BUILD_SQL_IMAGE=goverun-sql:local
-export GOVERUN_TEST_CHROMIUM="$(command -v google-chrome)" GOVERUN_TEST_SCALE=1
-cargo test --locked -p goverun-cli --test compose -- --ignored --test-threads=1
-```
-
-Set `GOVERUN_TEST_PRISMA=1` to include the optional [Next.js and Prisma application](../../tests/orm/procurement). This third-party example needs Node.js inside its own container. You can also select it when starting the native workflow manually. The default tests leave it out.
-
 ## Built-in applications
 
 `goverun create` writes a standalone [Rust task list](../../examples/tasks) in a new `tasks` directory. It needs no external tools, no network and no signed-in session. `goverun init` also deploys it to the local installation. Both accept a directory and an optional `--app ID`. Use `--template hello` for the [minimal Rust app](../../examples/hello-rust) without PostgreSQL.
@@ -112,6 +100,10 @@ cargo run --locked -p goverun-cli --example release -- verify dist
 
 Assembly rejects a missing, repeated or changed binary and inconsistent receipts. The output contains six binaries, three Helm packages, `images.json`, `install.sh`, `install.ps1` and `SHA256SUMS`. Both installers use the exact version and SHA-256 digests of the binaries they install. The receipts and checksum list check consistency. Authenticity depends on release provenance and a trusted source for the installer. Only publish a verified output directory.
 
+The [release workflow](../../.github/workflows/release.yml) prepares production downloads only for a manual build on `main`. Give the CLI and the three source charts a new matching version before release. On a version tag the workflow retrieves the successful build for the same commit, recalculates the manifest and attests all thirteen assets and the four image indexes. It publishes the tested files to GitHub Releases. It also checks the public installers against the attested checksums and runs installation and upgrade on all six systems. The `verify_only` input checks the latest public release without publishing.
+
+The release utility can also produce the list of attestation subjects with `cargo run --locked -p goverun-cli --example release -- subjects dist`. This operation requires all four images under `ghcr.io/rootcx/goverun` and rejects rehearsal pins. It does not sign or publish anything.
+
 ## Application handoff
 
 The native `goverun ready` command implements the [skill's handoff check](../../skills/goverun/SKILL.md). Run it from the application directory with the binary installed outside that directory. It launches the same native binary in fresh processes. It removes temporary Goverun and Compose settings and only forwards the development URL to an explicit `--link` operation. The check confirms the signed-in administrator separately from the disposable trial. It does not deploy to the developer's running project.
@@ -131,6 +123,8 @@ cargo test --locked -p goverun-cli --test compose -- --ignored --test-threads=1
 The [account scenarios](tests/common/members.rs) cover invitation cancellation, MFA, permission changes during a web session, credentials after recovery, audit, persistence and a separate Core installation without a web domain. Set `GOVERUN_TEST_SCALE=1` to add 200 synthetic accounts, including 100 writers with separate rows, 50 viewers and 50 people without access. Set `GOVERUN_TEST_BINARY` to an absolute path for tests of a prebuilt executable. The harness makes a private copy for each project.
 
 The [distribution test](tests/common/package.rs) exercises template files, the skill, trial cleanup, redeployment and isolation. With Chromium enabled it checks binary uploads, multipart forms, SSE, WebSocket echo and revocation. A [second test](tests/common/member_load.rs) enrolls 200 users and compares 800 HTTP responses with PostgreSQL evidence across the Rust task list and a SQLAlchemy application. It verifies connection reuse, 250 denied requests and 50 writes attributed to the correct owners.
+
+Set `GOVERUN_TEST_PRISMA=1` to include the optional [Next.js and Prisma application](../../tests/orm/procurement). This third-party example needs Node.js inside its own container. You can also select it when starting the native workflow manually. The default tests leave it out.
 
 To run the HTTP and Docker checks without a browser, omit the variable and add `--skip passkey_` to the test arguments. The tests use randomly named projects, separate ports and temporary profiles. They remove their own deployments, databases and application tags. The two base images and Docker build cache remain available. The PostgreSQL test uses the existing Python web application as an example of a third-party workload. Its dependencies live in that application image.
 
@@ -221,4 +215,4 @@ Set `TEST_KIND_MANAGED=1` when running `bash tests/distribution/kind.sh` to test
 
 - Extend coverage for synthetic samples and static archives.
 - Finish replacing the legacy distribution tests, run the complete browser and platform matrix, and compare the results with the shipping CLI.
-- Integrate image publication and native downloads in the release workflow, verify release artifacts and installers, and update the public documentation when the distribution is available.
+- Run the release workflow on the project runners and verify the published installers on all supported systems.

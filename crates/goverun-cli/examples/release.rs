@@ -221,6 +221,34 @@ fn verify(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+// Promotion rechecks the full download set against this commit, including
+// the exact installer text. Only production repositories may be attested.
+fn image_subjects(images: &Value) -> Result<String> {
+    let mut list = String::new();
+    for key in ["core", "sql", "connector", "builder"] {
+        let repo = format!("ghcr.io/rootcx/goverun/{key}");
+        let sha = images[key]
+            .as_str()
+            .and_then(|s| s.strip_prefix(&format!("{repo}@sha256:")))
+            .filter(|s| {
+                s.len() == 64
+                    && s.bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
+            .with_context(|| format!("Expected the published {key} image by digest"))?;
+        list.push_str(&format!("{sha}  {repo}\n"));
+    }
+    Ok(list)
+}
+
+fn subjects(dir: &Path) -> Result<String> {
+    verify(dir)?;
+    let mut text = fs::read_to_string(dir.join("SHA256SUMS"))?;
+    text.push_str(&format!("{}  SHA256SUMS\n", digest(text.as_bytes())));
+    text.push_str(&image_subjects(&serde_json::from_str(IMAGES)?)?);
+    Ok(text)
+}
+
 fn main() -> Result<()> {
     ensure!(
         IMAGES.trim() != "null",
@@ -231,7 +259,13 @@ fn main() -> Result<()> {
         [op, binary, out] if op == "stage" => stage(Path::new(binary), Path::new(out)),
         [op, input, out] if op == "assemble" => assemble(Path::new(input), Path::new(out)),
         [op, dir] if op == "verify" => verify(Path::new(dir)),
-        _ => bail!("Use stage BINARY NEW_DIR, assemble CANDIDATES NEW_DIR, or verify DIST"),
+        [op, dir] if op == "subjects" => {
+            print!("{}", subjects(Path::new(dir))?);
+            Ok(())
+        }
+        _ => bail!(
+            "Use stage BINARY NEW_DIR, assemble CANDIDATES NEW_DIR, verify DIST or subjects DIST"
+        ),
     }
 }
 
@@ -283,8 +317,50 @@ mod tests {
             fs::write(file, original)?;
         }
         verify(&out)?;
+        if image_subjects(&serde_json::from_str(IMAGES)?).is_ok() {
+            let subjects = subjects(&out)?;
+            assert_eq!(subjects.lines().count(), 17);
+            assert!(subjects.starts_with(&fs::read_to_string(&hashfile)?));
+            assert!(subjects.contains(&format!("{}  SHA256SUMS\n", hash(&hashfile)?)));
+        } else {
+            assert!(subjects(&out).is_err());
+        }
         write(&out, "extra", b"unsafe")?;
         assert!(verify(&out).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn production_requires_all_four_project_repositories() -> Result<()> {
+        let fixture = include_str!("../../../tests/distribution/rehearsal.json");
+        assert!(image_subjects(&serde_json::from_str(fixture)?).is_err());
+        let release: Value =
+            serde_json::from_str(&fixture.replace("registry.invalid", "ghcr.io/rootcx"))?;
+        let text = image_subjects(&release)?;
+        assert_eq!(text.lines().count(), 4);
+        assert!(text.contains(&format!(
+            "{}  ghcr.io/rootcx/goverun/core\n",
+            "a".repeat(64)
+        )));
+        for field in ["core", "sql", "builder", "connector"] {
+            for value in [
+                Value::Null,
+                json!(""),
+                json!(format!("ghcr.io/rootcx/goverun/{field}:latest")),
+                json!(format!(
+                    "ghcr.io/rootcx/goverun/other@sha256:{}",
+                    "0".repeat(64)
+                )),
+                json!(format!(
+                    "ghcr.io/rootcx/goverun/{field}@sha256:{}",
+                    "g".repeat(64)
+                )),
+            ] {
+                let mut other = release.clone();
+                other[field] = value;
+                assert!(image_subjects(&other).is_err());
+            }
+        }
         Ok(())
     }
 
