@@ -88,7 +88,9 @@ jobs:
         run: PATH="/usr/lib/postgresql/16/bin:$PATH" sh tests/distribution/catalog.sh "$PWD/target/$TARGET/debug/goverun"
       - name: Install and upgrade without a JS or Rust runtime on PATH
         if: runner.os != 'Windows'
-        run: sh tests/distribution/native-install.sh "target/$TARGET/debug/goverun"
+        run: |
+          sh tests/distribution/native-install.sh "target/$TARGET/debug/goverun"
+          GOVERUN_TEST_BINARY="$PWD/target/$TARGET/debug/goverun" cargo test --locked --target "$TARGET" -p goverun-cli --example release curl:: -- --ignored
       - name: Install and upgrade in Windows PowerShell
         if: runner.os == 'Windows'
         shell: powershell

@@ -29,6 +29,12 @@ The [native workflow](../../.github/workflows/native-cli.yml) runs the tests on 
 sh tests/distribution/native-install.sh target/debug/goverun
 ```
 
+To check the documented one-liner with real curl on Unix, provide OpenSSL and a candidate binary. The [HTTPS test](examples/release/curl.rs) serves the installer and binary on loopback. A temporary certificate is trusted only by the client process. The test checks redirects, an interrupted download, installation, upgrade and rejection of altered bytes.
+
+```sh
+GOVERUN_TEST_BINARY="$PWD/target/debug/goverun" cargo test --locked -p goverun-cli --example release curl:: -- --ignored
+```
+
 On Windows run the equivalent test in a disposable PowerShell process. It also checks refusal of shared files and directory junctions in a temporary profile.
 
 ```powershell

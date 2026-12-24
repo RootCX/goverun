@@ -62,6 +62,7 @@ jobs:
         run: |
           src="target/$TARGET/release"
           sh tests/distribution/native-install.sh "$src/goverun"
+          GOVERUN_TEST_BINARY="$PWD/$src/goverun" cargo test --locked --release --target "$TARGET" -p goverun-cli --example release curl:: -- --ignored
           "$src/examples/release" stage "$src/goverun" staged
       - name: Install and upgrade in Windows PowerShell
         if: runner.os == 'Windows'
