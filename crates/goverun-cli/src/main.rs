@@ -6,6 +6,7 @@ mod audit;
 mod deploy;
 mod docker;
 mod inspect;
+mod local;
 mod platform;
 mod project;
 mod prompts;
@@ -53,7 +54,14 @@ fn run(args: &[String]) -> Result<()> {
         "help" | "--help" | "-h" => help(""),
         cmd if args.iter().any(|a| a == "--help" || a == "-h") => help(cmd),
         "--internal-read-catalog" if args.is_empty() => inspect::postgres::worker()?,
+        "up" | "stop" | "down" => local::lifecycle(cmd, args)?,
+        "check" => local::check(args)?,
         "deploy" => deploy::command(args)?,
+        "seed" => local::fixture(cmd, args)?,
+        "login" | "link-user" | "unlink-user" if local::fixture_selected(args)? => {
+            local::fixture(cmd, args)?
+        }
+        "audit" if args.iter().any(|a| a == "--raw") => local::fixture(cmd, args)?,
         "inspect" => inspect::command(args)?,
         "link" | "unlink" => project::link(cmd, args)?,
         "source-hash" => artifact::source_hash(args)?,

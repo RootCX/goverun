@@ -269,7 +269,13 @@ pub fn command(raw: &[String]) -> Result<()> {
             !company,
             "Link this directory with goverun link or pass --server, --app and --image explicitly."
         );
-        bail!("Run goverun up to create your organization first.");
+        ensure!(
+            args.options
+                .keys()
+                .all(|key| matches!(key.as_str(), "app" | "local")),
+            "Remote deployments require --server and --app."
+        );
+        return crate::local::deploy(&args);
     };
     let server = origin(server)?;
     let app = app_id(

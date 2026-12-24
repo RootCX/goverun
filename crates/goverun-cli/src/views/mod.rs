@@ -1,7 +1,7 @@
 mod company;
 mod display;
 mod events;
-mod local;
+pub(crate) mod local;
 
 use crate::{
     accounts,
@@ -87,7 +87,7 @@ fn since(value: &str) -> Result<u32> {
         .context("Choose a shorter time range.")
 }
 
-type Filters = IndexMap<&'static str, String>;
+pub(crate) type Filters = IndexMap<&'static str, String>;
 fn filters(cmd: &str, args: &Args, local: bool, fixture: bool) -> Result<Filters> {
     let mut params = Filters::new();
     if let Some(user) = args.get("user") {
@@ -185,17 +185,16 @@ pub fn command(cmd: &str, raw: &[String]) -> Result<()> {
     }
     let args = options(cmd, raw)?;
     let local = !args.has("server") && env::var_os("GOVERUN_SERVER").is_none();
-    let project = local::project_name();
-    let fixture = local && local::fixtures(&project)?;
+    let project = crate::local::project_name();
+    let fixture = local && crate::local::fixtures(&project)?;
     if cmd == "access" && args.positional.len() >= 2 {
         ensure!(
             !args.has("user"),
             "Use goverun access APP --user USER to inspect grants or goverun access APP viewer|editor|editor-delete|none EMAIL to change them."
         );
-        ensure!(
-            !fixture,
-            "Use goverun access APP --user USER to inspect fixture grants."
-        );
+        if fixture {
+            return crate::local::fixture(cmd, raw);
+        }
         return accounts::command(cmd, raw);
     }
     let docker_logs = local && cmd == "logs";

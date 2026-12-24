@@ -16,6 +16,7 @@ fn eligible(host: &str, windows: bool) -> bool {
     }
 }
 
+#[derive(Clone)]
 pub struct Docker {
     pub host: String,
 }

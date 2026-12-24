@@ -119,9 +119,17 @@ pub fn capture(
     limit: usize,
     timeout: Duration,
 ) -> Result<Vec<u8>> {
+    capture_output(cmd.stderr(Stdio::null()), input, limit, timeout)
+}
+
+pub fn capture_output(
+    cmd: &mut Command,
+    input: Option<Vec<u8>>,
+    limit: usize,
+    timeout: Duration,
+) -> Result<Vec<u8>> {
     let mut child = cmd
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
         .stdin(if input.is_some() {
             Stdio::piped()
         } else {
@@ -161,5 +169,11 @@ pub fn capture(
     }
     let bytes = reader.join().ok().context("Output failed.")??;
     ensure!(bytes.len() <= limit, "Command output too large.");
+    Ok(bytes)
+}
+
+pub fn random<const N: usize>() -> Result<[u8; N]> {
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("Cannot obtain secure randomness."))?;
     Ok(bytes)
 }

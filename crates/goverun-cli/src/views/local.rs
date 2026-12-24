@@ -1,39 +1,9 @@
 use super::Filters;
-use crate::{args::Args, docker::Docker, platform::profile};
+use crate::{args::Args, docker::Docker};
 use anyhow::{Context, Result, bail, ensure};
 use regex::Regex;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, env};
-
-pub fn project_name() -> String {
-    env::var("GOVERUN_PROJECT")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            if env::var("GOVERUN_TEST_FIXTURES").as_deref() == Ok("1") {
-                env::var("COMPOSE_PROJECT_NAME")
-                    .ok()
-                    .filter(|p| p.starts_with("gvrtest"))
-            } else {
-                None
-            }
-        })
-        .unwrap_or_else(|| "goverun-local".into())
-}
-
-pub fn fixtures(project: &str) -> Result<bool> {
-    if env::var("GOVERUN_TEST_FIXTURES").as_deref() != Ok("1") {
-        return Ok(false);
-    }
-    // Never switch a fixture invocation to the user's signed-in Core.
-    ensure!(
-        Regex::new("^gvrtest[a-z0-9_-]*$")?.is_match(project)
-            && env::var_os("GOVERUN_HOME").is_some_and(|s| !s.is_empty())
-            && !profile()?.join(".goverun/accounts.json").try_exists()?,
-        "Use an isolated GOVERUN_HOME and a gvrtest project for test fixtures."
-    );
-    Ok(true)
-}
+use std::collections::BTreeMap;
 
 struct Service {
     id: String,
@@ -42,18 +12,20 @@ struct Service {
     deployment: bool,
 }
 
-struct Project {
+pub(crate) struct Project {
     docker: Docker,
     services: BTreeMap<String, Service>,
 }
 
 impl Project {
     fn open(project: &str) -> Result<Self> {
+        Self::with_docker(project, Docker::local()?)
+    }
+    pub(crate) fn with_docker(project: &str, docker: Docker) -> Result<Self> {
         ensure!(
             Regex::new("^[a-z0-9][a-z0-9_-]*$")?.is_match(project),
             "Invalid local project name."
         );
-        let docker = Docker::local()?;
         let format = "{{.ID}}\t{{.Label \"com.docker.compose.service\"}}\t{{.State}}\t{{.Status}}\t{{.Ports}}\t{{.Label \"io.goverun.deployment\"}}";
         let bytes = docker
             .output(
@@ -169,7 +141,7 @@ impl Project {
 
     // Only fixed projections on the selected fixture's local database. Pass
     // values as psql variables and use SQL literal quoting inside each query.
-    fn query(&self, sql: &str, app: &str, params: &Filters) -> Result<Value> {
+    pub(crate) fn query(&self, sql: &str, app: &str, params: &Filters) -> Result<Value> {
         let db = self
             .services
             .get("postgres")

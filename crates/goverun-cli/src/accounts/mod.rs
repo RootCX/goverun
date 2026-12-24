@@ -9,18 +9,12 @@ mod mcp;
 use crate::{
     api::{Core, display, safe, selected_server, session_file},
     args::Args,
-    platform::{atomic_write, private_dir, profile},
+    platform::{atomic_write, private_dir, profile, random},
     remote,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{env, fs, io, path::PathBuf};
-
-fn random<const N: usize>() -> Result<[u8; N]> {
-    let mut bytes = [0; N];
-    getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("Cannot obtain secure randomness."))?;
-    Ok(bytes)
-}
 
 fn save(api: &Core, result: &Value) -> Result<PathBuf> {
     let file = session_file(&api.server)?;
@@ -90,7 +84,7 @@ fn authenticate(
     browser::passkey(api, &data, args.has("no-browser"))
 }
 
-fn sign_in(
+pub(crate) fn sign_in(
     api: &Core,
     action: &str,
     args: &Args,

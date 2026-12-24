@@ -8,9 +8,9 @@ From the repository root, use a recent stable Rust compiler, the platform's C to
 
 ```sh
 cargo build --locked -p goverun-cli
-cargo test --locked -p goverun-cli
-cargo clippy --locked -p goverun-cli --all-targets -- -D warnings
-cargo fmt -p goverun-cli --check
+cargo test --locked -p goverun-cli -p goverun-local
+cargo clippy --locked -p goverun-cli -p goverun-local --all-targets -- -D warnings
+cargo fmt -p goverun-cli -p goverun-local --check
 ```
 
 The tests use temporary profiles, local HTTP listeners, isolated Git repositories and a simulated Docker client. They do not need a developer session. Keep `GOVERUN_HOME` outside the project directory. When exercising Docker fixtures, set it to a new temporary directory and use a project name beginning with `gvrtest`. A profile containing organization settings is rejected for fixture views.
@@ -37,6 +37,24 @@ powershell.exe -NoProfile -File tests/distribution/native-install.ps1 -Binary ta
 | Accounts | [Account tests](tests/accounts.rs) exercise existing sessions, script input, permissions, a simulated OIDC provider, passkey callbacks and cancellation. The browser and authenticator still need end-to-end testing against Core. |
 | Approvals | [Account tests](tests/accounts.rs) preserve decimal and bigint tokens, check the review hash and reject changed selections. The MCP integration suites cover independent decisions and tenant revocations. |
 | Application views | [View tests](tests/views.rs) cover filters, permissions, scoped evidence, log overlap, private Docker queries and refusal of invalid responses. |
+| Local lifecycle | [Profile tests](tests/lifecycle.rs) verify legacy profiles, explicit reset consent, Docker context and volume ownership, failed shutdown and retry. |
+| Local apps | [Compose tests](tests/compose.rs) run real deployments, test revocation and check HTTP and PostgreSQL evidence using temporary projects. |
+
+## Local deployment checks
+
+Use a local Docker Engine with Compose and Linux containers. Build the two development images first. The default names below are local tags. Use unique tags and the corresponding build variables if you already have images using these names.
+
+```sh
+docker build -t goverun-core:local .
+docker build -f docker/Sql.Dockerfile -t goverun-sql:local docker
+cargo test --locked -p goverun-cli --test compose -- --ignored --test-threads=1
+```
+
+The tests use randomly named projects, separate ports and temporary profiles. They remove their own deployments, databases and application tags. The two base images and Docker build cache remain available. The PostgreSQL test uses the existing Python web application as an example of a third-party workload. Its dependencies live in that application image.
+
+The host embeds the base Compose definition. `GOVERUN_BUILD_CORE_IMAGE` and `GOVERUN_BUILD_SQL_IMAGE` select the images at compile time. Release builds should use immutable digests. The [local operator](../goverun-local/src/main.rs) and container probes run as Rust executables inside the Core image. Core continues to ship its own Bun runtime for integrations. The operator does not run Bun. Production organization profiles use the signed operator path. Temporary trials and explicitly selected test fixtures use separate, disposable accounts.
+
+## Core integration
 
 The [Core integration workflow](../../.github/workflows/assistant-contract.yml) builds Core and the CLI separately. With Docker, Python 3, `psql` and Core's Bun executable available, run the following from the repository root. Set `BUN_PATH` if Bun is outside `PATH`. The test harness provisions disposable tenants. The terminal test gives the CLI an empty executable search path.
 
@@ -52,7 +70,7 @@ python3 -B tests/mcp/verify.py
 
 ## Remaining migration work
 
-- Finish the local lifecycle, templates, startup checks, trials, interactive onboarding and deployment recovery.
-- Replace CLI-side container helpers, operator and restoration scripts, and the skill's verification utility. Keep third-party application runtimes separate from Goverun.
+- Finish templates, interactive onboarding and deployment recovery. Extend coverage for mappings, synthetic samples and static archives.
+- Replace cluster operator and restoration scripts and the skill's verification utility. Keep third-party application runtimes separate from Goverun.
 - Finish replacing the legacy distribution tests, run the complete browser and platform matrix, and compare the results with the shipping CLI.
 - Package release images and native resources, verify the release artifacts and installers, and update the public documentation when the distribution is available.
