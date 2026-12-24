@@ -232,7 +232,17 @@ impl Drop for Tenant {
             return;
         }
         let result = self.cli().args(["down", "-v", "--yes"]).output();
-        for id in ["probe", "expenses", "portal", "tasks"] {
+        for id in [
+            "probe",
+            "expenses",
+            "portal",
+            "tasks",
+            "inventory",
+            "support",
+            "procurement",
+            "claims",
+            "shop",
+        ] {
             let image = format!("{}-app-{id}:local", self.project);
             let _ = Command::new("docker")
                 .args(["image", "rm", "--no-prune", &image])

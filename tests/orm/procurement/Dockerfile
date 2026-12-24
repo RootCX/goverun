@@ -4,6 +4,10 @@ WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
 COPY package*.json schema.prisma ./
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund && npx --no-install prisma generate
+FROM base AS migration
+USER node
+ENTRYPOINT ["node","node_modules/prisma/build/index.js","db","push","--skip-generate"]
+
 FROM base AS build
 COPY app ./app
 RUN npx --no-install next build --webpack

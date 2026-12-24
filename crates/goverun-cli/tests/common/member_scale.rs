@@ -7,6 +7,8 @@ use std::{collections::HashMap, fs, thread};
 
 #[path = "member_load.rs"]
 mod load;
+#[path = "orm/mod.rs"]
+mod orm;
 
 struct Directory<'a> {
     team: &'a Team,

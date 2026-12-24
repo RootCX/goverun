@@ -34,6 +34,7 @@ powershell.exe -NoProfile -File tests/distribution/native-install.ps1 -Binary ta
 | Project links and Git | [Project tests](tests/project.rs) cover origin and name validation, private links, committed file hashing and a dirty tree. |
 | Company deployment | [Remote tests](tests/remote.rs) cover noninteractive Git and image deployment, plan confirmation, imports, actions, identities, audit pagination and private sign-in links. [Interactive tests](tests/common/delivery.rs) run the binary in a Unix terminal against a simulated Core. They cover invitations, destination changes, digest selection, concurrent commands, interrupted submissions, ambiguous replies and read-only recovery after the checkout changes. |
 | PostgreSQL | [Catalog test](../../tests/distribution/catalog.sh) exercises an isolated server, inspection, a saved source, policy drafting and samples. It requires local PostgreSQL tools. |
+| Imported schemas | [Database tests](tests/common/orm) use disposable PostgreSQL databases, an independent TLS authority and SQLAlchemy, GORM and Hibernate applications. They verify schema review, updates, refusal of destructive changes, customer mappings, protected actions and audit receipts. |
 | Accounts | [Account tests](tests/accounts.rs) exercise existing sessions, script input, permissions, a simulated OIDC provider, passkey callbacks and cancellation. [Interactive Compose tests](tests/common/onboarding.rs) use virtual authenticators with real Core and separate Chromium profiles. These do not replace checks on hardware. |
 | Approvals | [Account tests](tests/accounts.rs) preserve decimal and bigint tokens, check the review hash and reject changed selections. The MCP integration suites cover independent decisions and tenant revocations. |
 | Application views | [View tests](tests/views.rs) cover filters, permissions, scoped evidence, log overlap, private Docker queries and refusal of invalid responses. |
@@ -48,6 +49,18 @@ bash tests/distribution/native-identity.sh
 ```
 
 Pass an absolute path to the executable as the first argument of the script to exercise a release build. Set `GOVERUN_BUILD_CORE_IMAGE` to its matching local image. The test runs the executable with an empty PATH and no existing profile.
+
+The Compose tests require Linux containers, a local Docker engine with Compose, OpenSSL and the matching Core and SQL images. The test driver is Rust. It provisions disposable accounts and builds each test application in its own image. Run the full local lifecycle with the following commands on a Unix host with Chrome. Set `GOVERUN_TEST_CHROMIUM` to its absolute path on macOS.
+
+```sh
+docker build -t goverun-core:local .
+docker build -f docker/Sql.Dockerfile -t goverun-sql:local docker
+export GOVERUN_BUILD_CORE_IMAGE=goverun-core:local GOVERUN_BUILD_SQL_IMAGE=goverun-sql:local
+export GOVERUN_TEST_CHROMIUM="$(command -v google-chrome)" GOVERUN_TEST_SCALE=1
+cargo test --locked -p goverun-cli --test compose -- --ignored --test-threads=1
+```
+
+Set `GOVERUN_TEST_PRISMA=1` to include the optional [Next.js and Prisma application](../../tests/orm/procurement). This third-party example needs Node.js inside its own container. You can also select it when starting the native workflow manually. The default tests leave it out.
 
 ## Built-in applications
 
@@ -206,6 +219,6 @@ Set `TEST_KIND_MANAGED=1` when running `bash tests/distribution/kind.sh` to test
 
 ## Remaining migration work
 
-- Extend coverage for mappings, synthetic samples and static archives.
+- Extend coverage for synthetic samples and static archives.
 - Finish replacing the legacy distribution tests, run the complete browser and platform matrix, and compare the results with the shipping CLI.
 - Integrate image publication and native downloads in the release workflow, verify release artifacts and installers, and update the public documentation when the distribution is available.

@@ -20,8 +20,12 @@ struct Employee {
     probe: Web,
 }
 
-fn sql(team: &Team, query: &str) -> String {
-    let name = format!("{}-postgres-1", team.t.project);
+pub(super) fn sql(team: &Team, query: &str) -> String {
+    tenant_sql(&team.t, query)
+}
+
+pub(super) fn tenant_sql(tenant: &crate::Tenant, query: &str) -> String {
+    let name = format!("{}-postgres-1", tenant.project);
     let script = r#"PGPASSWORD="$POSTGRES_PASSWORD" exec psql -h postgres -XqAt -U goverun -d goverun -v ON_ERROR_STOP=1"#;
     let mut child = Command::new("docker")
         .args(["exec", "-i", &name, "sh", "-ec", script])
@@ -40,7 +44,7 @@ fn sql(team: &Team, query: &str) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }
 
-fn parallel<T: Sync, R: Send>(items: &[T], request: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub(super) fn parallel<T: Sync, R: Send>(items: &[T], request: impl Fn(&T) -> R + Sync) -> Vec<R> {
     thread::scope(|s| {
         let request = &request;
         let workers: Vec<_> = items.iter().map(|u| s.spawn(move || request(u))).collect();

@@ -1,6 +1,11 @@
 name: Native Goverun CLI
 on:
   workflow_dispatch:
+    inputs:
+      prisma:
+        description: Include the third-party Next.js and Prisma application in its own container
+        type: boolean
+        default: false
   pull_request:
     paths:
       - 'Cargo.*'
@@ -29,7 +34,7 @@ on:
       - 'tests/distribution/catalog.sh'
       - 'tests/distribution/issuer/**'
       - 'tests/distribution/rehearsal.json'
-      - 'tests/orm/evidence.sql'
+      - 'tests/orm/**'
       - '.github/workflows/native-cli.yml'
   push:
     branches: [main]
@@ -119,7 +124,9 @@ jobs:
           cargo test --locked -p goverun-cli --test remote setup:: -- --ignored
       - run: docker build -t goverun-core:local .
       - run: docker build -f docker/Sql.Dockerfile -t goverun-sql:local docker
-      - name: Exercise local deployments and the task list in Chrome
+      - name: Exercise local deployments, ORM migrations and the task list in Chrome
+        env:
+          GOVERUN_TEST_PRISMA: ${{ inputs.prisma && '1' || '0' }}
         run: |
           GOVERUN_TEST_CHROMIUM=$(command -v google-chrome)
           export GOVERUN_TEST_CHROMIUM GOVERUN_TEST_SCALE=1

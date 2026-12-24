@@ -97,7 +97,10 @@ impl Web {
         page.text().unwrap()
     }
     pub(super) fn post(&self, body: Value) -> Response {
-        self.request(Method::POST, "/tasks")
+        self.submit("/tasks", body)
+    }
+    pub(super) fn submit(&self, path: &str, body: Value) -> Response {
+        self.request(Method::POST, path)
             .header(COOKIE, &self.cookie)
             .json(&body)
             .send()
