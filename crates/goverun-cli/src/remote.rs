@@ -227,7 +227,17 @@ pub fn command(cmd: &str, raw: &[String]) -> Result<()> {
     let args =
         Args::parse(raw, &values, if cmd == "status" { &["wait"] } else { &[] }).context(usage)?;
     let app = app_id(args.get("app").context(usage)?, false)?;
-    let server = origin(args.get("server").context(usage)?)?;
+    let local = matches!(cmd, "link-user" | "unlink-user") && !args.has("server");
+    let server = if local {
+        ensure!(
+            std::env::var_os("GOVERUN_SERVER").is_none(),
+            "A company server is selected. Pass --server explicitly for company changes or unset GOVERUN_SERVER for local use."
+        );
+        ensure!(args.options.len() == 1, "Supply --app APP.");
+        crate::api::local_origin()?
+    } else {
+        origin(args.get("server").context(usage)?)?
+    };
     let api = Core::authenticated(&server, &args)?;
     let remote = Remote {
         api: &api,
@@ -239,8 +249,15 @@ pub fn command(cmd: &str, raw: &[String]) -> Result<()> {
     let pos = &args.positional;
     let plan = args.get("plan").unwrap_or_default();
     if matches!(cmd, "link-user" | "unlink-user") {
+        let resolved;
+        let (user, plan) = if local {
+            resolved = crate::accounts::mapping(&api, &app, &args)?;
+            (resolved.0.as_str(), resolved.1.as_str())
+        } else {
+            (pos.first().map_or("", String::as_str), plan)
+        };
         ensure!(
-            pos.len() == 2 && uuid(&pos[0]),
+            pos.len() == 2 && uuid(user),
             "Supply the verified Goverun user UUID and customer ID."
         );
         ensure!(
@@ -251,7 +268,7 @@ pub fn command(cmd: &str, raw: &[String]) -> Result<()> {
             positive_id(&pos[1]),
             "Supply a positive integer customer ID within PostgreSQL bigint range."
         );
-        let body = json!({"action":if cmd=="link-user" {"link"}else{"unlink"},"plan":plan,"user":pos[0],"customerId":pos[1]});
+        let body = json!({"action":if cmd=="link-user" {"link"}else{"unlink"},"plan":plan,"user":user,"customerId":pos[1]});
         println!(
             "{}",
             remote.json("/identities", Some(body.to_string().into_bytes()))?

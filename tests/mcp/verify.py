@@ -1,4 +1,4 @@
-"""Run python3 -B tests/mcp/verify.py [--accounts 200] after building Core."""
+"""Run python3 -B tests/mcp/verify.py [--accounts 200] after building Core and the Goverun CLI."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -10,7 +10,7 @@ import uuid
 
 from access import configure
 from client import Client
-from cluster import cluster, fixture
+from cluster import CLI, cluster, fixture
 from load import provision, stress
 from people import Person, request
 from provider import inference
@@ -100,7 +100,7 @@ def count(sql, entity):
 
 def cli(core, person, *args, denied=False):
     result = subprocess.run(
-        ["node", "cli/bin.mjs", *args, "--json"],
+        [CLI, *args, "--json"],
         capture_output=True,
         text=True,
         env=dict(

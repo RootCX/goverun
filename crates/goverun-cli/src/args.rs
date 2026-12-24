@@ -9,6 +9,12 @@ pub struct Args {
 
 impl Args {
     pub fn parse(raw: &[String], strings: &[&str], flags: &[&str]) -> Result<Self> {
+        Self::parse_inner(raw, strings, flags, false)
+    }
+    pub fn unique(raw: &[String], strings: &[&str], flags: &[&str]) -> Result<Self> {
+        Self::parse_inner(raw, strings, flags, true)
+    }
+    fn parse_inner(raw: &[String], strings: &[&str], flags: &[&str], unique: bool) -> Result<Self> {
         let mut args = Self::default();
         let mut iter = raw.iter();
         while let Some(arg) = iter.next() {
@@ -49,11 +55,20 @@ impl Args {
                 );
                 String::new()
             };
+            if unique {
+                ensure!(
+                    !args.has(key) && (!strings.contains(&key) || !value.is_empty()),
+                    "Invalid option."
+                );
+            }
             args.options.insert(key.to_owned(), value);
         }
         Ok(args)
     }
 
+    pub fn has(&self, key: &str) -> bool {
+        self.options.contains_key(key)
+    }
     pub fn get(&self, key: &str) -> Option<&str> {
         self.options.get(key).map(String::as_str)
     }

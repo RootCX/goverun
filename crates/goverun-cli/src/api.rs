@@ -89,6 +89,9 @@ pub struct Core {
 }
 
 impl Core {
+    pub fn has_token(&self) -> bool {
+        self.token.is_some()
+    }
     pub fn new(server: &str, token: Option<String>) -> Result<Self> {
         let client = Client::builder()
             .redirect(redirect::Policy::none())

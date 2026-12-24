@@ -1,3 +1,4 @@
+mod accounts;
 mod api;
 mod args;
 mod artifact;
@@ -7,6 +8,7 @@ mod docker;
 mod inspect;
 mod platform;
 mod project;
+mod prompts;
 mod remote;
 #[cfg(windows)]
 mod windows;
@@ -50,7 +52,10 @@ fn run(args: &[String]) -> Result<()> {
         "inspect" => inspect::command(args)?,
         "link" | "unlink" => project::link(cmd, args)?,
         "source-hash" => artifact::source_hash(args)?,
-        "login" => remote::login(args)?,
+        "login" | "logout" | "whoami" | "setup" | "activate" | "recover" | "passkey" | "auth"
+        | "users" | "access" | "roles" | "connections" | "approvals" => {
+            accounts::command(cmd, args)?
+        }
         "audit" if args.iter().any(|a| a == "--app" || a.starts_with("--app=")) => {
             audit::evidence(args)?
         }
