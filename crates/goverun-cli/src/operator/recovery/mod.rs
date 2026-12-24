@@ -1,7 +1,10 @@
 //! Operator commands use an explicit tenant even when a personal profile is active.
+mod archive;
 mod backup;
 mod cms;
+mod managed;
 mod metrics;
+mod restore;
 mod snapshot;
 mod volume;
 use super::{
@@ -18,6 +21,8 @@ pub(super) const USAGE: &str =
     "Usage: goverun operator recover --kubeconfig FILE --context NAME --namespace NAME COMMAND
 
   backup DIRECTORY --certificate FILE
+  restore DIRECTORY --certificate FILE --key FILE --tenant-chart FILE --workload-chart FILE
+                    [--manifest-sha256 HASH]
   metrics --textfile FILE
   audit --output FILE --certificate FILE
 
@@ -27,20 +32,37 @@ pub(super) fn command(raw: &[String]) -> Result<()> {
     let (t, action, rest) = target(raw).map_err(|e| Usage(format!("{e}\n{USAGE}")))?;
     let fields: &[&str] = match action {
         "backup" => &["certificate"],
+        "restore" => &[
+            "certificate",
+            "key",
+            "tenant-chart",
+            "workload-chart",
+            "manifest-sha256",
+        ],
         "metrics" => &["textfile"],
         "audit" => &["certificate", "output"],
         _ => bail!(Usage(USAGE.to_owned())),
     };
     let args = Args::unique(rest, fields, &[]).map_err(|e| Usage(format!("{e}\n{USAGE}")))?;
     ensure!(
-        args.positional.len() == usize::from(action == "backup")
-            && fields.iter().all(|k| args.has(k)),
+        args.positional.len() == usize::from(matches!(action, "backup" | "restore"))
+            && fields
+                .iter()
+                .all(|k| *k == "manifest-sha256" || args.has(k)),
         Usage(USAGE.to_owned())
     );
     let file = |k: &str| Path::new(&args.options[k]);
     let ops = Operations::new(&t)?;
     let receipt = match action {
         "backup" => ops.backup(Path::new(&args.positional[0]), file("certificate"))?,
+        "restore" => ops.restore(&restore::Source {
+            dir: Path::new(&args.positional[0]),
+            cert: file("certificate"),
+            key: file("key"),
+            tenant: file("tenant-chart"),
+            workload: file("workload-chart"),
+            manifest: args.get("manifest-sha256"),
+        })?,
         "metrics" => metrics::export(&ops, file("textfile"))?,
         "audit" => ops.audit(file("output"), file("certificate"))?,
         _ => unreachable!(),
@@ -53,18 +75,25 @@ struct Operations<'a> {
     t: &'a Tenant,
     managed: bool,
     values: Value,
+    release: String,
 }
 impl<'a> Operations<'a> {
     fn new(t: &'a Tenant) -> Result<Self> {
         let svc = t.json(&["get", "svc", "core", "-o", "json"])?;
-        let values = t.helm_values(&t.release(&svc)?)?;
+        let release = t.release(&svc)?;
+        let values = t.helm_values(&release)?;
         let managed = match &values["cloudNativePG"] {
             Value::Null => false,
             _ => values["cloudNativePG"]
                 .as_bool()
                 .context("Invalid database profile.")?,
         };
-        Ok(Self { t, managed, values })
+        Ok(Self {
+            t,
+            managed,
+            values,
+            release,
+        })
     }
     fn primary(&self, tool: &str) -> Result<Command> {
         ensure!(self.managed, "Requires a managed database.");

@@ -180,6 +180,40 @@ impl Tenant {
             r#"export PGPASSWORD="$POSTGRES_PASSWORD"; exec psql -XqAt -v ON_ERROR_STOP=1 -h /tmp -U rootcx -d rootcx"#],
             Some(sql.as_bytes().to_vec()),seconds)
     }
+    pub fn patch_secret(&self, name: &str, change: &Value) -> Result<()> {
+        let mut cmd = self.kube()?;
+        cmd.args([
+            "patch",
+            "secret",
+            name,
+            if change.is_array() {
+                "--type=json"
+            } else {
+                "--type=merge"
+            },
+        ]);
+        let bytes = serde_json::to_vec(change)?;
+        #[cfg(unix)]
+        {
+            output(cmd.arg("--patch-file=/dev/stdin"), Some(bytes), 45)?;
+        }
+        #[cfg(windows)]
+        {
+            // kubectl requires a filename for JSON patches on Windows. The
+            // profile verifies its private ACL and NamedTempFile unlinks on drop.
+            use std::io::Write;
+            let dir = crate::platform::profile()?;
+            crate::platform::private_dir(&dir)?;
+            crate::windows::verify_windows(&dir, false)?;
+            let mut file = tempfile::NamedTempFile::new_in(dir)?;
+            crate::windows::verify_windows(file.path(), true)?;
+            file.write_all(&bytes)?;
+            file.flush()?;
+            output(cmd.arg("--patch-file").arg(file.path()), None, 45)?;
+        }
+        Ok(())
+    }
+
     pub fn json(&self, args: &[&str]) -> Result<Value> {
         serde_json::from_str(&self.read(args)?).context("Invalid JSON response from Kubernetes.")
     }

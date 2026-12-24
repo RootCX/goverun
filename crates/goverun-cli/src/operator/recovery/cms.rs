@@ -153,3 +153,54 @@ pub(super) fn encrypt(
     file.persist_noclobber(dest)?;
     Ok(receipt)
 }
+
+// Open the archive once for both the digest and the decrypt operation.
+// OpenSSL may write plaintext *before* it authenticates the last block.
+// Hold it in a private anonymous file until the final exit code is known.
+pub(super) fn decrypt(
+    path: &Path,
+    cert: &Path,
+    key: &Path,
+    expected: Option<&str>,
+) -> Result<File> {
+    let mut source = File::open(path)?;
+    ensure!(
+        source.metadata()?.is_file(),
+        "Expected a regular encrypted archive."
+    );
+    if let Some(expected) = expected {
+        ensure!(
+            crate::api::hash(expected) && digest(&mut source)?.sha256 == expected,
+            "Archive digest mismatch."
+        );
+        source.rewind()?;
+    }
+    let mut clear = tempfile::tempfile()?;
+    let mut cmd = client_command("openssl")?;
+    cmd.args(["cms", "-decrypt", "-binary", "-inform", "DER", "-recip"])
+        .arg(std::path::absolute(cert)?)
+        .arg("-inkey")
+        .arg(std::path::absolute(key)?)
+        .stdin(source)
+        .stdout(clear.try_clone()?)
+        .stderr(Stdio::null());
+    let child = Running(cmd.spawn()?);
+    drop(cmd);
+    wait(&mut [child], Instant::now() + Duration::from_secs(6 * 3600))
+        .context("Cannot authenticate the encrypted archive.")?;
+    clear.rewind()?;
+    Ok(clear)
+}
+
+pub(super) fn restore(mut cmd: Command, input: File) -> Result<()> {
+    let child = Running(
+        cmd.stdin(input)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?,
+    );
+    drop(cmd);
+    wait(&mut [child], Instant::now() + Duration::from_secs(6 * 3600))
+        .context("Restore failed. Inspect the recovery namespace before retrying.")?;
+    Ok(())
+}

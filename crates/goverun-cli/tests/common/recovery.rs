@@ -25,7 +25,18 @@ case "$*" in
         printf 'private record'
         if test "$MODE" = incomplete; then exit 1;fi ;;
     "get svc core -o json") echo '{"metadata":{"annotations":{"meta.helm.sh/release-name":"tenant"}}}' ;;
-    "get deploy core -o json") echo '{"metadata":{"name":"core"},"spec":{"replicas":3}}' ;;
+    "get deploy core -o json")
+        if test -f maintenance; then echo '{"spec":{"replicas":0}}';else echo '{"metadata":{"name":"core"},"spec":{"replicas":3}}';fi ;;
+    "get deploy -l rootcx.io/workload -o name") if test "$MODE" = populated; then echo existing;fi ;;
+    "get svc core -o jsonpath="*) echo "192.0.2.1" ;;
+    "get svc rx-app -o jsonpath="*) echo "192.0.2.2" ;;
+    "get svc rx-web -o jsonpath="*) echo "192.0.2.3" ;;
+    "get secret rx-app-tls -o name"|"get secret rx-web-tls -o name") echo present ;;
+    "exec -i pg-2 -c postgres -- pg_restore -U postgres -d rootcx --single-transaction --exit-on-error")
+        test "$(/bin/cat)" = "pg-data"
+        echo restored >> writes ;;
+    "patch secret core-keys --type=merge --patch-file=/dev/stdin") /bin/cat > master;echo key >> writes ;;
+    "patch secret rootcx-pool-users --type=merge --patch-file=/dev/stdin") /bin/cat > registry;echo registry >> writes ;;
     "get deploy -l rootcx.io/workload -o json")
         if test "$MODE" = unavailable; then exit 1;fi
         echo '{"items":[{"metadata":{"name":"rx-app"},"spec":{"replicas":2},"status":{"readyReplicas":1}}]}' ;;
@@ -34,6 +45,11 @@ case "$*" in
     "exec -i pg-2 -c postgres -- psql -U postgres -d rootcx -XqAt -v ON_ERROR_STOP=1")
         stmt=$(/bin/cat)
         case "$stmt" in
+            "SHOW cron.launch_active_jobs") if test "$MODE" = cron;then echo on;else echo off;fi ;;
+            "SELECT count(*) FROM pg_namespace"*) if test "$MODE" = existing;then echo 1;else echo 0;fi ;;
+            "SELECT count(*) FROM pg_class"*) echo 0 ;;
+            "BEGIN;"*"CREATE ROLE"*) echo roles >> writes ;;
+            "BEGIN;"*"UPDATE pooled.routes"*) printf '%s' "$stmt" > activated;echo enabled >> writes ;;
             "SELECT coalesce(json_object_agg"*)
                 if test "$MODE" = mismatch; then echo '{}';else echo '{"pool_app":true,"pool_old":false}';fi ;;
             "SELECT coalesce(json_agg"*) echo '["app"]' ;;
@@ -56,8 +72,14 @@ shift 2
 test "$1 $2 $3 $4" = "--kube-context test -n demo"
 shift 4
 case "$*" in
-    "get values tenant --all -o json") echo '{"cloudNativePG":true,"replicatedCore":true,"coreImage":"core:test"}' ;;
-    "list --max 0 -o json") echo '[{"chart":"goverun-workload-0.1","name":"rx-app"},{"chart":"rootcx-workload-0.1","name":"rx-web"}]' ;;
+    "get values tenant --all -o json")
+        if test -f maintenance;then echo '{"cloudNativePG":true,"replicatedCore":true,"coreImage":"core:test","maintenance":true}';else
+            echo '{"cloudNativePG":true,"replicatedCore":true,"coreImage":"core:test"}';fi ;;
+    "list --max 0 -o json")
+        if test -f maintenance;then echo '[]';else
+            echo '[{"chart":"goverun-workload-0.1","name":"rx-app"},{"chart":"rootcx-workload-0.1","name":"rx-web"}]';fi ;;
+    "template rx-"*) /bin/cat >/dev/null ;;
+    "install rx-"*) /bin/cat >/dev/null; echo "$2" >>writes ;;
     "get values rx-app --all -o json") echo '{"appId":"app"}' ;;
     "get values rx-web --all -o json") echo '{"appId":"web","sqlAccess":false}' ;;
     *) exit 20 ;;
@@ -65,6 +87,14 @@ esac
 "#;
 const OPENSSL: &str = r#"#!/bin/sh
 set -eu
+if test "$2" = "-decrypt"; then
+    case "$(/bin/cat)" in
+        "simulated CMS") /bin/cat meta ;;
+        "fake database") echo pg-data; if test -f unauthenticated;then exit 1;fi ;;
+        *) exit 20 ;;
+    esac
+    exit 0
+fi
 test "$1 $2 $3 $4 $5 $6 $7" = "cms -encrypt -binary -stream -outform DER -aes-256-gcm"
 test "$8" -ef cert
 data=$(/bin/cat)
@@ -205,6 +235,83 @@ fn managed_backup_excludes_pending_access_and_reports_exact_manifest() {
             0
         );
     }
+}
+
+#[test]
+fn managed_restore_requires_authenticated_dump_and_fresh_suspended_database() {
+    use sha2::{Digest, Sha256};
+    let dir = fixture();
+    let root = dir.path();
+    let out = cli(root, "", &["backup", "copy", "--certificate", "cert"]);
+    assert!(out.status.success());
+    for name in ["key", "tenant", "workload", "maintenance"] {
+        fs::write(root.join(name), "test").unwrap();
+    }
+    let manifest = fs::read(root.join("copy/manifest.cms")).unwrap();
+    let receipt = hex::encode(Sha256::digest(manifest));
+    let dump = b"fake database";
+    fs::write(root.join("copy/database.cms"), dump).unwrap();
+    let mut meta: Value = serde_json::from_slice(&fs::read(root.join("meta")).unwrap()).unwrap();
+    meta["database_sha256"] = hex::encode(Sha256::digest(dump)).into();
+    fs::write(root.join("meta"), meta.to_string()).unwrap();
+    let run = |mode, hash: &str| {
+        cli(
+            root,
+            mode,
+            &[
+                "restore",
+                "copy",
+                "--certificate",
+                "cert",
+                "--key",
+                "key",
+                "--tenant-chart",
+                "tenant",
+                "--workload-chart",
+                "workload",
+                "--manifest-sha256",
+                hash,
+            ],
+        )
+    };
+    assert!(!run("", &"0".repeat(64)).status.success());
+    fs::write(root.join("unauthenticated"), "").unwrap();
+    assert!(!run("", &receipt).status.success());
+    fs::remove_file(root.join("unauthenticated")).unwrap();
+    for mode in ["populated", "cron", "existing"] {
+        let out = run(mode, &receipt);
+        assert!(!out.status.success() && out.stdout.is_empty());
+    }
+    assert!(!root.join("writes").exists());
+    let out = run("", &receipt);
+    assert!(out.status.success(), "{out:?}");
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["maintenance"], true);
+    assert_eq!(result["cron"], false);
+    assert_eq!(result["workloads"], 2);
+    assert_eq!(
+        fs::read_to_string(root.join("writes")).unwrap(),
+        "roles\nrestored\nkey\nregistry\nrx-app\nrx-web\nenabled\n"
+    );
+    let sql = fs::read_to_string(root.join("activated")).unwrap();
+    for required in [
+        "TRUNCATE rootcx_system.native_invitations",
+        "TRUNCATE rootcx_system.build_inputs",
+        "DELETE FROM rootcx_system.sessions",
+        "ALTER ROLE \"pool_app\" LOGIN",
+        "192.0.2.2",
+        "192.0.2.3",
+    ] {
+        assert!(sql.contains(required));
+    }
+    assert!(!sql.contains("pool_web") && !sql.contains("pool_old"));
+    let patch: Value = serde_json::from_slice(&fs::read(root.join("master")).unwrap()).unwrap();
+    assert_eq!(patch, serde_json::json!({"data":{"master":"YWJj"}}));
+    assert!(
+        !fs::read_to_string(root.join("called"))
+            .unwrap()
+            .contains("scale ")
+    );
 }
 
 #[test]

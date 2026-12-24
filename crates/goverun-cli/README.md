@@ -157,9 +157,18 @@ For a single-replica tenant, schedule downtime. Core and PostgreSQL are stopped 
 
 For replicated Core with CloudNativePG, the CLI takes an online logical snapshot, checks active application logins and excludes temporary sessions, invitations, access tickets and build payloads. Save the manifest SHA-256 from the JSON receipt independently. An interrupted export may leave files in its destination. Only use a backup with a successful receipt.
 
+### Restore into an empty namespace
+
+Use the [on-premises runbook](../../deploy/onprem/README.md#restore-to-a-new-namespace) to fence the source site, close ingress and prepare a fresh namespace with new certificates. Use the same image versions, matching Helm packages and sufficient storage. Set `maintenance=true` when installing the target. For replicated Core, also disable scheduled jobs with the database recovery setting.
+
+Use `goverun operator recover` with the **destination** kubeconfig, context and namespace followed by `restore DIRECTORY --certificate recipient.pem --key recipient.key --tenant-chart TENANT.tgz --workload-chart WORKLOAD.tgz`. Include `--manifest-sha256 HASH` from the independent backup receipt for a replicated restore.
+
+Use private encrypted temporary storage with enough free space for decrypted and uncompressed files. The CLI authenticates the archives and checks both target volumes before writing. A single-replica restore brings Core back up with the archived JWT signing key. Keep ingress closed through the lifetime of prior bearer tokens or rotate that key before cutover. A replicated restore leaves both Core and scheduling suspended for review. Review the tenant, its grants and queued work before reopening access.
+
+The kind test checks restoration from a damaged and a valid archive, Service addresses, audit traces and session revocation. CloudNativePG tests use simulated resources and check database readiness, tenant role rotation and the maintenance state.
+
 ## Remaining migration work
 
 - Extend coverage for mappings, synthetic samples and static archives.
-- Port operator restoration.
 - Finish replacing the legacy distribution tests, run the complete browser and platform matrix, and compare the results with the shipping CLI.
 - Integrate image publication and native downloads in the release workflow, verify release artifacts and installers, and update the public documentation when the distribution is available.

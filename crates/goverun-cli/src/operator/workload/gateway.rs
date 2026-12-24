@@ -80,28 +80,6 @@ impl Registry {
     }
 }
 
-fn patch(t: &Tenant, change: &Value) -> Result<()> {
-    let mut cmd = t.kube()?;
-    cmd.args(["patch", "secret", REGISTRY, "--type=json"]);
-    let bytes = serde_json::to_vec(change)?;
-    #[cfg(unix)]
-    {
-        super::super::cluster::output(cmd.arg("--patch-file=/dev/stdin"), Some(bytes), 45)?;
-    }
-    #[cfg(windows)]
-    {
-        // kubectl requires a filename for JSON patches on Windows. The
-        // profile verifies its private ACL and NamedTempFile unlinks on drop.
-        use std::io::Write;
-        let mut file = tempfile::NamedTempFile::new_in(crate::platform::profile()?)?;
-        crate::windows::verify_windows(file.path(), true)?;
-        file.write_all(&bytes)?;
-        file.flush()?;
-        super::super::cluster::output(cmd.arg("--patch-file").arg(file.path()), None, 45)?;
-    }
-    Ok(())
-}
-
 pub(super) fn configure(t: &Tenant, app: &str, enabled: bool) -> Result<Option<String>> {
     ensure!(app_name(app), "Invalid gateway login.");
     let login = format!("pool_{app}");
@@ -113,7 +91,7 @@ pub(super) fn configure(t: &Tenant, app: &str, enabled: bool) -> Result<Option<S
     for attempt in 1..=8 {
         let mut registry = Registry::fetch(t)?;
         if let Some(change) = registry.set(&login, password.as_deref())
-            && patch(t, &change).is_err()
+            && t.patch_secret(REGISTRY, &change).is_err()
         {
             ensure!(attempt < 8, "Gateway registry update failed.");
             thread::sleep(Duration::from_millis(200 * attempt));

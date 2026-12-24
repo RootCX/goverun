@@ -23,6 +23,7 @@ impl Drop for Forward {
 struct Cluster {
     root: PathBuf,
     context: String,
+    namespace: &'static str,
 }
 
 fn ok(out: Output) -> String {
@@ -47,6 +48,7 @@ impl Cluster {
         let tenant = Self {
             root,
             context: format!("kind-{name}"),
+            namespace: "gv-test",
         };
         let address = ok(tenant
             .kube()
@@ -80,7 +82,7 @@ impl Cluster {
             "--context",
             &self.context,
             "--namespace",
-            "gv-test",
+            self.namespace,
         ]);
     }
     fn kube(&self) -> Command {
@@ -345,6 +347,125 @@ impl Cluster {
         }
         assert_eq!(receipt["encrypted_archive_bytes"], size);
     }
+    fn restore(&self, deployment: Uuid) {
+        let target = Self {
+            root: self.root.clone(),
+            context: self.context.clone(),
+            namespace: "gv-restore",
+        };
+        ok(target.operator(&[
+            "bootstrap",
+            "--pki",
+            "secondary",
+            "--direct",
+            "--enroll",
+            "--app",
+            "expenses",
+            "--app",
+            "portal",
+        ]));
+        ok(target
+            .cmd(env!("CARGO_BIN_EXE_goverun"), "platform")
+            .args(["resources", "bundle"])
+            .output()
+            .unwrap());
+        let tenant = concat!("bundle/goverun-", env!("CARGO_PKG_VERSION"), ".tgz");
+        let workload = concat!(
+            "bundle/goverun-workload-",
+            env!("CARGO_PKG_VERSION"),
+            ".tgz"
+        );
+        ok(target
+            .cmd("helm", "platform")
+            .arg("--kubeconfig")
+            .arg(self.root.join("config"))
+            .args([
+                "--kube-context",
+                &target.context,
+                "-n",
+                target.namespace,
+                "install",
+                "goverun",
+                tenant,
+                "-f",
+                "tenant.json",
+                "--set",
+                "maintenance=true,directApi=true,webIngress.domain=restored.example.test",
+            ])
+            .output()
+            .unwrap());
+        let restore = |source: &str| {
+            target.operator(&[
+                "recover",
+                "restore",
+                source,
+                "--certificate",
+                "backup.crt",
+                "--key",
+                "backup.key",
+                "--tenant-chart",
+                tenant,
+                "--workload-chart",
+                workload,
+            ])
+        };
+        // Tampering with the *last* envelope must not populate the first PVC.
+        let damaged = self.root.join("damaged");
+        fs::create_dir(&damaged).unwrap();
+        for file in ["manifest.cms", "postgres.cms"] {
+            fs::hard_link(self.root.join("snapshot").join(file), damaged.join(file)).unwrap();
+        }
+        fs::write(damaged.join("core.cms"), "damaged").unwrap();
+        let bad = restore("damaged");
+        assert!(
+            !bad.status.success()
+                && String::from_utf8_lossy(&bad.stderr).contains("digest mismatch"),
+            "{}",
+            String::from_utf8_lossy(&bad.stderr)
+        );
+        let result: Value = serde_json::from_str(&ok(restore("snapshot"))).unwrap();
+        assert_eq!(result["workloads"], 2);
+        let trace = format!(
+            "SELECT count(*) FROM pooled.http_audit WHERE trace='{deployment}' AND status=202;"
+        );
+        assert_eq!(target.sql(&trace), "1");
+        assert_eq!(
+            target.sql("SELECT count(*) FROM rootcx_system.sessions;"),
+            "0"
+        );
+        assert_eq!(target.sql("SELECT count(*) FROM pooled.web_sessions;"), "0");
+        assert_eq!(
+            target.sql("SELECT count(*) FROM rootcx_system.native_accounts;"),
+            self.sql("SELECT count(*) FROM rootcx_system.native_accounts;")
+        );
+        let registrations = target.report();
+        for app in ["expenses", "portal"] {
+            assert!(
+                registrations["apps"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|a| a["appId"] == app && a["workloadRegistered"] == true)
+            );
+            let addr = ok(target
+                .kube()
+                .args([
+                    "get",
+                    "svc",
+                    &format!("rx-{app}"),
+                    "-o",
+                    "jsonpath={.spec.clusterIP}",
+                ])
+                .output()
+                .unwrap());
+            assert_eq!(target.sql(&format!("SELECT host(address) FROM pooled.workloads w JOIN rootcx_system.app_installations i ON i.id=w.installation WHERE i.app_id='{app}' AND i.active;")),addr);
+        }
+        let repeat = restore("snapshot");
+        assert!(
+            !repeat.status.success()
+                && String::from_utf8_lossy(&repeat.stderr).contains("maintenance=true")
+        );
+    }
     fn report(&self) -> Value {
         serde_json::from_str(&ok(self.operator(&["inventory"]))).unwrap()
     }
@@ -550,6 +671,8 @@ fn native_deploy_sync_revoke() {
     drop(_api);
     eprintln!("Checking a cold backup, its encrypted manifest and automatic restart.");
     t.backup();
+    eprintln!("Restoring into a second namespace and comparing accounts, routes and audit.");
+    t.restore(deployment);
     eprintln!("Revoking both workloads and checking the resulting inventory.");
     for app in ["expenses", "portal"] {
         ok(t.operator(&["revoke", app]));

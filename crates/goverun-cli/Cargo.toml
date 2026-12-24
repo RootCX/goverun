@@ -10,6 +10,8 @@ name = "goverun"
 path = "src/main.rs"
 
 [dependencies]
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
 anyhow = "1"
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
