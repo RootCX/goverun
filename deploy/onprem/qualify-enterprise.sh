@@ -89,11 +89,19 @@ sed 's/imagePullPolicy: Always/imagePullPolicy: IfNotPresent/g' "$state/operator
 gvrkubectl -n cnpg-system rollout status deployment/cnpg-controller-manager --timeout=150s
 helm package deploy/onprem/chart deploy/onprem/workload -d "$state"
 cargo build --locked -p rootcx-cli --bin rootcx
-export ROOTCX_TEST_CLI="$(cargo metadata --locked --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/debug/rootcx"
-cp tests/web/package*.json "$state/"
-npm ci --prefix "$state" --ignore-scripts --no-audit --no-fund
-export NODE_PATH="$state/node_modules"
-"$state/node_modules/.bin/playwright-core" install chromium
+target=$(cargo metadata --locked --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
+export ROOTCX_TEST_CLI="$target/debug/rootcx"
+if [[ -z "${GOVERUN_TEST_CLI:-}" ]]; then
+  cargo build --locked -p goverun-cli --bin goverun
+  export GOVERUN_TEST_CLI="$target/debug/goverun"
+fi
+"$GOVERUN_TEST_CLI" --version
+if [[ "$mode" == full ]]; then
+  cp tests/web/package*.json "$state/"
+  npm ci --prefix "$state" --ignore-scripts --no-audit --no-fund
+  export NODE_PATH="$state/node_modules"
+  "$state/node_modules/.bin/playwright-core" install chromium
+fi
 pinned ghcr.io/rootcx/postgresql sha256:0b6588e34adb8ba0b34b87cb9799e0b1c6d56fec6397a8b0fb1a3874dd523c4d goverun-pg:16.14
 images=(goverun-pg:16.14)
 build(){
@@ -109,9 +117,10 @@ build rootcx-travel:qualification-1 deploy/onprem/tests/travel --build-arg "RUNT
 build goverun-claims:qualification examples/orm-expenses
 docker tag "goverun-claims:qualification-$name" "goverun-claims:development-$name"
 build rootcx-review-agent:poc examples/onprem-governance/apps/review-agent
-cp -R next "$state/tasks"
-sed 's/__APP_ID__/tasks/g' next/manifest.json > "$state/tasks/manifest.json"
-build goverun-tasks:qualification "$state/tasks"
+if [[ "$mode" == full ]]; then
+  "$GOVERUN_TEST_CLI" create "$state/tasks" --template next
+  build goverun-tasks:qualification "$state/tasks"
+fi
 load_images workloads "${images[@]}"
 run_test(){ python3 -B "$tests/$1" "$state" "${@:2}"; }
 run_test images_local.py "${images[@]}"

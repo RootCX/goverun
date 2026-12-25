@@ -1,0 +1,64 @@
+[package]
+name = "goverun-cli"
+version = "0.6.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+checkout = []
+
+[[bin]]
+name = "goverun"
+path = "src/main.rs"
+
+[dependencies]
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
+anyhow = "1"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+console = "0.16"
+data-encoding = "2"
+dirs = "5"
+getrandom = "0.4"
+hex = "0.4"
+httparse = "1"
+indexmap = { version = "2", features = ["serde"] }
+qrcodegen = "1.8"
+dunce = "1"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["blocking","json","rustls-tls-native-roots"] }
+percent-encoding = "2"
+rustls = { version = "0.23", default-features = false, features = ["ring","std","tls12"] }
+rustls-native-certs = "0.8"
+tokio = { version = "1", features = ["rt", "net", "time"] }
+tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
+tokio-postgres-rustls = { version = "0.14", features = ["ring"] }
+uuid = { version = "1", features = ["v4"] }
+serde.workspace = true
+serde_json = { workspace = true, features = ["preserve_order", "raw_value"] }
+sha2 = "0.10"
+tempfile = "3"
+url = "2"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Globalization", "Win32_Security_Authorization", "Win32_Storage_FileSystem",
+    "Win32_System_SystemServices", "Win32_System_Threading",
+] }
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+hmac = "0.12"
+sha1 = "0.10"
+
+[build-dependencies]
+flate2 = "1"
+serde_json = "1"
+tar = { version = "0.4", default-features = false }

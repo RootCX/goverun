@@ -12,17 +12,31 @@ Enforce access policies across applications, data, and tools. Manage identities,
 
 ## Getting started
 
-Run the CLI with Node.js 22.20 or later.
+The native CLI targets macOS, Linux and Windows on x86-64 and ARM64. You can install the precompiled executable without Node.js or a Rust toolchain.
+
+> **Release status** — The commands below require a [Goverun release](https://github.com/RootCX/goverun/releases/latest) with `install.sh` and `install.ps1`. Until the first native release, [run this branch from source](./crates/goverun-cli/README.md#working-from-source).
+
+**macOS and Linux**
 
 ```sh
-npx goverun
+goverun_install=$(curl -q -fsSL --proto '=https' --proto-redir '=https' https://github.com/RootCX/goverun/releases/latest/download/install.sh) && sh -c "$goverun_install"
 ```
 
-| Choose | What happens next |
+**Windows PowerShell**
+
+```powershell
+$script = curl.exe -q -fsSL --proto '=https' --proto-redir '=https' https://github.com/RootCX/goverun/releases/latest/download/install.ps1 | Out-String; if ($LASTEXITCODE -ne 0) { throw 'Download failed' }; & ([scriptblock]::Create($script))
+```
+
+On macOS and Linux, add `$HOME/.local/bin` to the front of your `PATH` if needed. On Windows, the installer adds `%LOCALAPPDATA%\Goverun\bin` to your user path. [Install and upgrade details](./cli/README.md#install-or-upgrade).
+
+Run `goverun up` and choose where Goverun should run.
+
+| Destination | What happens next |
 | --- | --- |
-| [Try Goverun locally](#try-goverun-locally) | Use Docker Compose to try Expenses or deploy your own app. |
-| [Connect to your organization](#connect-to-your-organization) | Sign in to your company server and deploy a Git commit. |
-| [Install Goverun for your team](#install-for-your-team) | Use Helm on an existing Kubernetes or OpenShift cluster. |
+| [Docker Compose](#try-goverun-locally) | Run Goverun on this computer. Try a sample app or deploy your own. |
+| [Kubernetes](#install-for-your-team) | Choose a cluster and namespace, then review the Helm installation. |
+| [OpenShift](#install-for-your-team) | Review the Helm installation with OpenShift networking and security settings. |
 
 ### Try Goverun locally
 
@@ -30,30 +44,30 @@ Goverun runs locally on macOS, Linux, and [Windows](./cli/README.md#create-your-
 
 Start Docker Desktop or Docker Engine with Compose 2.33.1+ and keep ports `9100` and `9101` free. Name your organization, enter your email and create a passkey in your browser.
 
-Choose **Explore governance** to deploy [Expenses](./examples/expenses), a Python app built with SQLAlchemy. Add a receipt. Open a second account in a private window and try to submit another receipt with read-only access. Grant write access, retry and check the audit log. The app keeps running throughout.
+- **Try a demo app** opens a sample expense tracker built with Python and PostgreSQL. Add a receipt. Give a second user read-only access, try to save a receipt, then grant write access and retry. Revoke access and review the audit log.
+- **Deploy my app** asks for the folder containing your Dockerfile. Your app must listen on `0.0.0.0:8080` in the container. Confirm the local deployment and open the app with your account.
 
-Choose **Deploy an existing app** to test a project in a temporary Docker environment. Goverun asks before deploying it locally. Run `npx goverun guide` to return to this menu.
+Run `goverun up` again to continue with the same local organization.
 
 ### Connect to your organization
 
 Already have a Goverun server? Ask your administrator for its URL and your app ID. Commit a Dockerfile that starts your app on `0.0.0.0:8080`. From your Git checkout, run one command.
 
 ```sh
-npx goverun deploy
+goverun deploy
 ```
 
-The first time, choose **Your organization**. Sign in or accept an invitation, confirm the app ID and review the destination before sending code. Goverun remembers the link on this computer. Run the same command for the next commit.
+The first time, choose **Your organization**. Accept the invitation or sign in, confirm the app ID and review the server, commit and files before sending. If interrupted, run `goverun deploy` again from the same directory to follow the original request. [See how tracking works](./cli/README.md#deploy-a-company-app).
 
 Goverun builds the image on your cluster. A [separate operator](./deploy/onprem/README.md#approve-the-image) verifies the source and approves the image before it goes live. You don’t need Docker, CI or cluster credentials. [ORM apps](./deploy/onprem/README.md#review-an-orm-deployment) also need a migrated development database and an independent review.
 
 ### Hello World
 
-To try the bundled [Node.js app](./examples/hello/server.mjs) with no sign-in code, install the CLI globally and start your local server. If prompted, choose **Finish setup**.
+To try the bundled [Rust app](./examples/hello-rust/src/main.rs), start your local server and choose **Docker Compose**, then **Finish setup**. Run the next commands in a directory where you can create a new `hello` folder.
 
 ```sh
-npm install -g goverun@0.5.0
 goverun up
-goverun deploy --local "$(npm root -g)/goverun/templates/hello"
+goverun init hello --template hello
 curl -i http://hello.localhost:9101/
 ```
 
@@ -79,13 +93,14 @@ Anonymous        Denied by Goverun · Request
 
 ## Deploy your app
 
-You can deploy an HTTP app in any language. For a [company deployment](#install-for-your-team), use a linked checkout. To try it locally, [start Goverun](#getting-started) before connecting your project.
+Run `goverun up`, choose **Docker Compose** and **Deploy my app**, then select your project folder. Goverun builds your Dockerfile and opens your app after you confirm. For a [company deployment](#connect-to-your-organization), use a linked checkout.
 
-Install the CLI and the [Goverun skill](./skills/goverun/SKILL.md) bundled with the CLI. When prompted, choose your [coding agent](https://github.com/vercel-labs/skills/blob/main/docs/agents.md).
+### Optional setup with a coding agent
+
+Install the bundled [Goverun skill](./skills/goverun/SKILL.md) into a new `~/.agents/skills/goverun` directory. For an agent with a different skills folder, pass a new destination directory to the command.
 
 ```sh
-npm install -g goverun@0.5.0
-npx skills add "$(npm root -g)/goverun" -g
+goverun skill install
 ```
 
 Open your app’s directory in a new agent session and send this prompt.
@@ -96,14 +111,7 @@ Use the Goverun skill to connect my existing app.
 
 Your agent adapts your app. For a local trial, it deploys a temporary copy using Docker. It checks that Goverun blocks anonymous requests and that a signed-in user can open the same page. For PostgreSQL apps, it also checks that the database transaction runs under that user’s identity.
 
-Review the code and access rules. For a company server, follow [Deploy from your checkout](./deploy/onprem/README.md#deploy-from-your-checkout). For a local installation, run these commands from **your app’s directory** once the checks pass.
-
-```sh
-goverun deploy --local
-goverun ps
-```
-
-Use the app ID from `goverun ps` to sign in. For an app called `expenses`, run `goverun login expenses`.
+Review the code and access rules. Choose **Deploy my app** in the local setup menu or [deploy from your checkout](./deploy/onprem/README.md#deploy-from-your-checkout) to a company server.
 
 ## How it works
 
@@ -182,11 +190,13 @@ goverun audit expenses --denied
 
 ## Examples
 
-Run `goverun example expenses` to explore permissions with a Python app. To start with a Next.js task list, run `goverun init tasks`.
+Choose **Docker Compose** and **Try a demo app** in `goverun up` to explore permissions with a Python app. Run `goverun init tasks` to create and deploy a Rust task list. To copy the optional Next.js app, run `goverun create tasks --template next`. Its dependencies run in its own container.
 
 | App | Stack | What to look for |
 | --- | --- | --- |
-| [Task list](./next/app) | Next.js and Postgres.js | Server Actions |
+| [Task list](./examples/tasks) | Rust and PostgreSQL | Server rendering and private rows |
+| [Static task list](./examples/static) | HTML and a Rust API | The browser loads each user's tasks on the app's own domain |
+| [Next.js task list](./next/app) | Next.js and Postgres.js | Server Actions |
 | [Expenses](./examples/expenses) | Python and SQLAlchemy | Private rows and live permission changes |
 | [Existing expense schema](./examples/orm-expenses) | Python and SQLAlchemy | ORM migrations |
 | [Purchase requests](./examples/onprem-governance/apps/procurement/pooled.mjs) | Node.js and Prisma | Connection pooling |
@@ -201,7 +211,7 @@ Run `goverun up` for local development. Stop with `goverun down` and restart wit
 
 ### Install for your team
 
-Run `npx goverun` and choose **Install Goverun for your team**. The guide installs one Helm chart on your existing [Kubernetes](./deploy/onprem/README.md#guided-installation) or [OpenShift](./deploy/onprem/README.md#build-on-the-same-openshift-cluster) cluster.
+Run `goverun up` and choose **Kubernetes** or **OpenShift**. The guide installs one Helm chart on your existing [Kubernetes](./deploy/onprem/README.md#guided-installation) or [OpenShift](./deploy/onprem/README.md#build-on-the-same-openshift-cluster) cluster.
 
 Choose **Set up a new organization** to enable passkeys and isolated Git builds. Create your administrator passkey, register an app and invite a developer. Once they activate their account, grant them permission to deploy that app.
 
@@ -213,7 +223,7 @@ Already manage deployments with Helm? Choose **Use a Helm values file** on an ex
 
 ## Contributing
 
-From the repository root, install the CLI dependencies with `npm ci --prefix cli --ignore-scripts` and run `node --test tests/distribution/checks.mjs`. See the [release workflow](./.github/workflows/release.yml) for integration tests.
+From the repository root, run `./goverun --version` or `./goverun.ps1 --version` with a Rust toolchain. Run `cargo test --locked -p goverun-cli -p goverun-local`. See the [developer guide](./crates/goverun-cli/README.md) for integration tests and the [release workflow](./.github/workflows/release.yml) for distribution.
 
 ## License
 

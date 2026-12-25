@@ -17,6 +17,7 @@ import uuid
 
 IMAGE = "ghcr.io/rootcx/postgresql:16-pgmq1.5.0-rootcx1@sha256:0b6588e34adb8ba0b34b87cb9799e0b1c6d56fec6397a8b0fb1a3874dd523c4d"
 BINARY = Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "debug/rootcx-core"
+CLI = Path(os.environ.get("GOVERUN_CLI", BINARY.with_name("goverun"))).absolute()
 
 
 def port():

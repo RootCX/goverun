@@ -1,4 +1,4 @@
-"""Run python3 -B tests/mcp/admin.py after building Core. Uses a disposable tenant."""
+"""Run python3 -B tests/mcp/admin.py after building Core and the Goverun CLI. Uses a disposable tenant."""
 
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -9,7 +9,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from client import Client
-from cluster import cluster, fixture
+from cluster import CLI, cluster, fixture
 from people import Person, request
 from provider import inference
 
@@ -24,7 +24,7 @@ def command(core, person, *args, proposal=None, error=None):
         path.touch(mode=0o600)
         path.write_text(person.access)
         result = subprocess.run(
-            ["node", "cli/bin.mjs", *args, "--json"],
+            [CLI, *args, "--json"],
             env=dict(HOME=home, PATH=os.environ["PATH"], GOVERUN_SERVER=server),
             input=json.dumps(proposal) if proposal is not None else "",
             text=True,

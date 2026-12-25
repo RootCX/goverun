@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en" data-app="__APP_ID__">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>My tasks · __APP_ID__</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="browser.js"></script>
+</head>
+<body>
+  <header>
+    <div><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <rect x="3" y="3" width="12" height="12" rx="3"/><rect x="9" y="9" width="12" height="12" rx="3"/>
+    </svg><strong>Goverun</strong><span>/</span><span>__APP_ID__</span><small></small></div>
+  </header>
+  <main>
+    <section><h1>My tasks</h1><output></output></section>
+    <form>
+      <input type="text" aria-label="Task title" maxlength="140" placeholder="What needs doing?" disabled required>
+      <button type="submit" disabled>Add task</button>
+    </form>
+    <p role="alert" hidden></p>
+    <ul></ul>
+    <p role="status">Signing in…</p>
+  </main>
+</body>
+</html>

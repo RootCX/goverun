@@ -171,12 +171,19 @@ pub(super) fn validate(req: &Request, origin: &str) -> Result<bool, StatusCode> 
     Ok(ws)
 }
 
-pub(super) fn response(headers: &mut HeaderMap, trace: Uuid) {
+pub(super) fn response(headers: &mut HeaderMap, trace: Uuid, proxied: bool) {
     headers.insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, no-store"),
     );
-    headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    // With no-referrer browsers send Origin: null on native form POSTs.
+    // Keep the origin check intact and never send a referrer to another site.
+    let referrer = if proxied && !headers.contains_key("referrer-policy") {
+        "same-origin"
+    } else {
+        "no-referrer"
+    };
+    headers.insert("referrer-policy", HeaderValue::from_static(referrer));
     headers.insert(
         "x-content-type-options",
         HeaderValue::from_static("nosniff"),

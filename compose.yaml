@@ -52,10 +52,7 @@ services:
     depends_on:
       core:
         condition: service_healthy
-    entrypoint: ["/opt/rootcx/resources/bun", "/operator.ts"]
-    volumes:
-      - ${GOVERUN_MOUNTS:-.}/docker/operator.ts:/operator.ts:ro
-      - ${GOVERUN_MOUNTS:-.}/docker/web.ts:/web.ts:ro
+    entrypoint: ["/usr/local/bin/goverun-local"]
     environment:
       LOCAL_DATABASE_URL: *db
       GOVERUN_WEB_PORT: "${GOVERUN_WEB_PORT:-9101}"

@@ -11,7 +11,9 @@ RUN --mount=type=cache,id=rootcx-cargo-registry,target=/usr/local/cargo/registry
     --mount=type=cache,id=rootcx-release-target,target=/src/target,sharing=locked \
     find core crates runtime/client -type f -exec touch {} + \
     && cargo build --locked --release --package rootcx-core \
-    && cp target/release/rootcx-core /rootcx-core
+    && cp target/release/rootcx-core /rootcx-core \
+    && cargo build --locked --release --package goverun-local \
+    && cp target/release/goverun-local /goverun-local
 
 FROM oven/bun:1.3.10@sha256:b86c67b531d87b4db11470d9b2bd0c519b1976eee6fcd71634e73abfa6230d2e AS bun
 
@@ -22,11 +24,12 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /rootcx-core /usr/local/bin/rootcx-core
+COPY --from=builder /goverun-local /usr/local/bin/goverun-local
 COPY --from=bun /usr/local/bin/bun /opt/rootcx/resources/bun
 COPY core/resources/integrations /opt/rootcx/resources/integrations
 COPY docker/core-entrypoint.sh /usr/local/bin/core-entrypoint
 
-RUN chmod 0755 /usr/local/bin/rootcx-core /usr/local/bin/core-entrypoint /opt/rootcx/resources/bun \
+RUN chmod 0755 /usr/local/bin/rootcx-core /usr/local/bin/goverun-local /usr/local/bin/core-entrypoint /opt/rootcx/resources/bun \
     && mkdir -p /data \
     && chgrp -R 0 /data \
     && chmod -R g=u /data

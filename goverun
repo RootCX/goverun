@@ -1,22 +1,5 @@
-#!/usr/bin/env node
-// Keep the source checkout's ./goverun deploy APP shorthand.
-const { existsSync, mkdirSync } = require('node:fs')
-const { join } = require('node:path')
-process.chdir(__dirname)
-const [, , command, app, template] = process.argv
-if (/^[a-z][a-z0-9_]{0,30}$/.test(app ?? '')) {
-  const project = join('apps',app)
-  if (command === 'create') {
-    mkdirSync('apps',{recursive:true})
-    if (template === 'static' && process.argv.length === 5) {
-      Promise.all([import('./cli/local.mjs'),import('./cli/compose.mjs')])
-        .then(([{appId},{createApp}])=>createApp('starter',project,appId(app)))
-        .catch(error=>{ console.error(error.message); process.exitCode = 1 })
-      return
-    }
-    if (template === 'next') process.argv.splice(4,1)
-    process.argv[3] = project
-  }
-  if (['inspect','deploy'].includes(command) && existsSync(project)) process.argv[3] = project
-}
-import('./cli/bin.mjs')
+#!/bin/sh
+# Developer checkout only. Installed releases are standalone native binaries.
+set -eu
+CDPATH='' cd -P -- "$(dirname -- "$0")"
+exec cargo run --quiet --locked --package goverun-cli --features checkout --bin goverun -- --source-checkout "$@"

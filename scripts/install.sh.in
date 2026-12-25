@@ -1,0 +1,64 @@
+#!/bin/sh
+# The release embeds its version and hashes so a concurrent release cannot mix assets.
+set -eu
+
+install_goverun() {
+    version='@VERSION@'
+    case "$(uname -s)" in
+        Linux) os=linux ;;
+        Darwin) os=macos ;;
+        *) echo "Use install.ps1 on Windows. This installer supports macOS and Linux." >&2; exit 1 ;;
+    esac
+    case "$(uname -m)" in
+        x86_64|amd64) arch=x86_64 ;;
+        aarch64|arm64) arch=aarch64 ;;
+        *) echo "Unsupported CPU architecture." >&2; exit 1 ;;
+    esac
+
+    asset="goverun-$os-$arch"
+    case "$asset" in
+        goverun-macos-aarch64) expected='@MACOS_AARCH64@' ;;
+        goverun-macos-x86_64) expected='@MACOS_X86_64@' ;;
+        goverun-linux-aarch64) expected='@LINUX_AARCH64@' ;;
+        goverun-linux-x86_64) expected='@LINUX_X86_64@' ;;
+    esac
+    dest=${GOVERUN_INSTALL_DIR:-"$HOME/.local/bin"}
+    case "$dest" in
+        /*) ;;
+        *) echo "GOVERUN_INSTALL_DIR must be an absolute path." >&2; exit 1 ;;
+    esac
+    if [ -d "$dest/goverun" ]; then
+        echo "Choose an installation directory without a subdirectory named goverun." >&2
+        exit 1
+    fi
+    umask 077
+    mkdir -p "$dest"
+    tmp=$(mktemp -d "$dest/.goverun.XXXXXXXX")
+    trap 'rm -f "$tmp/goverun"; rmdir "$tmp"' EXIT
+    trap 'exit 1' HUP INT TERM
+    curl -q -fsSL --proto '=https' --proto-redir '=https' --retry 3 \
+        "https://github.com/RootCX/goverun/releases/download/v$version/$asset" -o "$tmp/goverun"
+    if command -v sha256sum >/dev/null 2>&1; then
+        sum=$(sha256sum < "$tmp/goverun")
+    else
+        sum=$(shasum -a 256 < "$tmp/goverun")
+    fi
+    if [ "${sum%% *}" != "$expected" ]; then
+        echo "Goverun checksum mismatch. Installation cancelled." >&2
+        exit 1
+    fi
+    chmod 755 "$tmp/goverun"
+    installed=$("$tmp/goverun" --version)
+    if [ "$installed" != "$version" ]; then
+        echo "Unexpected Goverun version. Installation cancelled." >&2
+        exit 1
+    fi
+    mv -f "$tmp/goverun" "$dest/goverun"
+    printf 'Installed Goverun %s in %s\n' "$version" "$dest"
+    if [ "$(command -v goverun || true)" != "$dest/goverun" ]; then
+        printf 'Add %s to the front of PATH or run "%s/goverun" up\n' "$dest" "$dest"
+    else
+        printf 'Run goverun up to start.\n'
+    fi
+}
+install_goverun

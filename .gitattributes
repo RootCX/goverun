@@ -1,0 +1,18 @@
+# Keep the payloads embedded by the native CLI identical across build hosts.
+crates/goverun-cli/src/*.txt text eol=lf
+crates/goverun-cli/src/**/*.sql text eol=lf
+compose.yaml text eol=lf
+examples/tasks/** text=auto eol=lf
+examples/hello-rust/** text=auto eol=lf
+examples/expenses/** text=auto eol=lf
+examples/static/** text=auto eol=lf
+next/** text=auto eol=lf
+starter/** text=auto eol=lf
+skills/goverun/** text=auto eol=lf
+LICENSE.md text eol=lf
+NOTICE text eol=lf
+
+# These scripts run under a Unix shell, including inside Linux containers.
+goverun text eol=lf
+*.sh text eol=lf
+scripts/install.sh.in text eol=lf

@@ -144,7 +144,7 @@ async fn entry(State(web): State<Web>, req: Request) -> Response {
             },
         );
     }
-    headers::response(res.headers_mut(), trace);
+    headers::response(res.headers_mut(), trace, audit.is_none());
     res
 }
 

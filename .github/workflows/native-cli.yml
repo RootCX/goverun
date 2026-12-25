@@ -1,0 +1,169 @@
+name: Native Goverun CLI
+on:
+  workflow_dispatch:
+    inputs:
+      prisma:
+        description: Include the third-party Next.js and Prisma application in its own container
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - 'Cargo.*'
+      - 'goverun'
+      - 'goverun.ps1'
+      - 'site/index.html'
+      - 'examples/static/**'
+      - 'starter/**'
+      - 'tests/distribution/archive/**'
+      - 'crates/goverun-cli/**'
+      - 'crates/goverun-local/**'
+      - 'deploy/onprem/chart/**'
+      - 'deploy/onprem/workload/**'
+      - 'deploy/onprem/connector/**'
+      - 'tests/distribution/kind.sh'
+      - 'examples/onprem-governance/apps/expenses/**'
+      - 'skills/goverun/**'
+      - 'tests/distribution/charts.sh'
+      - 'tests/distribution/cluster.sh'
+      - 'examples/tasks/**'
+      - 'examples/hello-rust/**'
+      - 'examples/expenses/**'
+      - 'examples/orm-expenses/**'
+      - 'next/**'
+      - 'compose.yaml'
+      - 'Dockerfile'
+      - 'docker/**'
+      - 'tests/web/fixture/**'
+      - 'tests/web/isolation.py'
+      - 'scripts/install.*.in'
+      - 'scripts/render-installers.sh'
+      - 'tests/distribution/native-*'
+      - 'tests/distribution/catalog.sh'
+      - 'tests/distribution/issuer/**'
+      - 'tests/distribution/rehearsal.json'
+      - 'tests/orm/**'
+      - '.github/workflows/native-cli.yml'
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+          - runner: macos-15
+            target: aarch64-apple-darwin
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install native musl and PostgreSQL test tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools postgresql-16
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo fmt -p goverun-cli --check
+      - run: cargo clippy --locked -p goverun-cli --target ${{ matrix.target }} --all-targets -- -D warnings
+      - run: cargo test --locked -p goverun-cli --target ${{ matrix.target }} --all-targets --no-fail-fast
+      - name: Check catalog inspection against disposable PostgreSQL
+        if: runner.os == 'Linux'
+        run: PATH="/usr/lib/postgresql/16/bin:$PATH" sh tests/distribution/catalog.sh "$PWD/target/$TARGET/debug/goverun"
+      - name: Install and upgrade without a JS or Rust runtime on PATH
+        if: runner.os != 'Windows'
+        run: |
+          sh tests/distribution/native-install.sh "target/$TARGET/debug/goverun"
+          GOVERUN_TEST_BINARY="$PWD/target/$TARGET/debug/goverun" cargo test --locked --target "$TARGET" -p goverun-cli --example release curl:: -- --ignored
+      - name: Install and upgrade in Windows PowerShell
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./tests/distribution/native-install.ps1 -Binary "target/$env:TARGET/debug/goverun.exe"
+      - name: Verify the documented curl.exe command over loopback HTTPS in both PowerShell editions
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:GOVERUN_TEST_BINARY = "$PWD/target/$env:TARGET/debug/goverun.exe"
+          cargo test --locked --target $env:TARGET -p goverun-cli --example release curl:: -- --ignored
+      - name: Install and upgrade in PowerShell Core
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tests/distribution/native-install.ps1 -Binary "target/$env:TARGET/debug/goverun.exe"
+      - name: Check the developer launcher on Unix
+        if: runner.os != 'Windows'
+        run: ./goverun --version
+      - name: Check the developer launcher in PowerShell
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./goverun.ps1 --version
+  compose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+      GOVERUN_BUILD_CORE_IMAGE: goverun-core:local
+      GOVERUN_BUILD_SQL_IMAGE: goverun-sql:local
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check standalone Rust applications
+        run: |
+          rustfmt --check --edition 2024 examples/static/page.rs
+          cargo clippy --locked -p goverun-cli --features checkout --all-targets -- -D warnings
+          cargo test --locked -p goverun-cli --features checkout --bin goverun checkout::
+          for app in examples/tasks examples/hello-rust tests/distribution/issuer; do
+            file="$app/Cargo.toml"
+            cargo fmt --manifest-path "$file" --check
+            cargo clippy --locked --manifest-path "$file" --all-targets -- -D warnings
+            cargo test --locked --manifest-path "$file"
+          done
+      - run: cargo fmt -p goverun-local --check
+      - run: cargo clippy --locked -p goverun-local --all-targets -- -D warnings
+      - run: cargo test --locked -p goverun-local
+      - name: Render embedded Helm packages with synthetic image digests
+        run: |
+          export GOVERUN_RELEASE_IMAGES="$PWD/tests/distribution/rehearsal.json"
+          cargo test --locked -p goverun-cli --bin goverun release_pins_are_shared
+          cargo build --locked -p goverun-cli
+          sh tests/distribution/cluster.sh "$PWD/target/debug/goverun"
+          sh tests/distribution/charts.sh target/debug/goverun "$GOVERUN_RELEASE_IMAGES"
+          cargo test --locked -p goverun-cli --test remote setup:: -- --ignored
+      - run: docker build -t goverun-core:local .
+      - run: docker build -f docker/Sql.Dockerfile -t goverun-sql:local docker
+      - name: Exercise local deployments, ORM migrations and the task list in Chrome
+        env:
+          GOVERUN_TEST_PRISMA: ${{ inputs.prisma && '1' || '0' }}
+        run: |
+          GOVERUN_TEST_CHROMIUM=$(command -v google-chrome)
+          export GOVERUN_TEST_CHROMIUM GOVERUN_TEST_SCALE=1
+          cargo test --locked -p goverun-cli --test compose -- --ignored --test-threads=1
+      - name: Verify native SSO, role assignment and transactional evidence
+        run: |
+          docker build -t goverun-test-identity:local tests/distribution/issuer
+          bash tests/distribution/native-identity.sh
+      - name: Deploy and revoke workloads in a disposable Kubernetes cluster
+        run: |
+          GOBIN="$RUNNER_TEMP" go install sigs.k8s.io/kind@v0.32.0
+          export PATH="$RUNNER_TEMP:$PATH"
+          docker build -t goverun-connector:local deploy/onprem/connector
+          docker build -t goverun-expenses:local examples/onprem-governance/apps/expenses
+          bash tests/distribution/kind.sh

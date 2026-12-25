@@ -1,0 +1,166 @@
+name: Build native downloads
+on:
+  workflow_call:
+    inputs:
+      release:
+        type: boolean
+        required: true
+  # Rehearse assembly when the distribution contract changes. PRs and
+  # manual rehearsals use invalid registry addresses and never publish.
+  pull_request:
+    paths:
+      - '.github/workflows/native-distribution.yml'
+      - '.github/workflows/release.yml'
+      - 'crates/goverun-cli/Cargo.toml'
+      - 'crates/goverun-cli/build.rs'
+      - 'crates/goverun-cli/examples/release.rs'
+      - 'crates/goverun-cli/examples/release/**'
+      - 'scripts/install.*.in'
+      - 'scripts/render-installers.sh'
+      - 'tests/distribution/native-install.*'
+      - 'tests/distribution/rehearsal.json'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  candidates:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+          - runner: macos-15
+            target: aarch64-apple-darwin
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 50
+    env:
+      TARGET: ${{ matrix.target }}
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+      # Keep the CLI usable on Windows without a separately installed VC runtime.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+      CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+      GOVERUN_RELEASE_IMAGES: ${{ github.workspace }}/images.json
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: inputs.release
+        with:
+          name: image-pins
+      - name: Use synthetic pins for a rehearsal
+        if: ${{ !inputs.release }}
+        shell: bash
+        run: cp tests/distribution/rehearsal.json images.json
+      - name: Install native build and database tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools postgresql-16
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo build --locked --release --target ${{ matrix.target }} -p goverun-cli --bin goverun --example release
+      - run: cargo test --locked --release --target ${{ matrix.target }} -p goverun-cli --all-targets --no-fail-fast
+      - name: Verify the shipped PostgreSQL driver
+        if: runner.os == 'Linux'
+        run: PATH="/usr/lib/postgresql/16/bin:$PATH" sh tests/distribution/catalog.sh "$PWD/target/$TARGET/release/goverun"
+      - name: Install, upgrade and stage the tested executable
+        if: runner.os != 'Windows'
+        run: |
+          src="target/$TARGET/release"
+          sh tests/distribution/native-install.sh "$src/goverun"
+          GOVERUN_TEST_BINARY="$PWD/$src/goverun" cargo test --locked --release --target "$TARGET" -p goverun-cli --example release curl:: -- --ignored
+          "$src/examples/release" stage "$src/goverun" staged
+      - name: Install and upgrade in Windows PowerShell
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./tests/distribution/native-install.ps1 -Binary "target/$env:TARGET/release/goverun.exe"
+      - name: Verify the documented curl.exe command over loopback HTTPS in both PowerShell editions
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:GOVERUN_TEST_BINARY = "$PWD/target/$env:TARGET/release/goverun.exe"
+          cargo test --locked --release --target $env:TARGET -p goverun-cli --example release curl:: -- --ignored
+      - name: Install and upgrade in PowerShell Core
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tests/distribution/native-install.ps1 -Binary "target/$env:TARGET/release/goverun.exe"
+      - name: Stage the tested Windows executable
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $src = "target/$env:TARGET/release"
+          & "$src/examples/release.exe" stage "$src/goverun.exe" staged
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: native-${{ matrix.target }}
+          path: staged/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  assemble:
+    needs: candidates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GOVERUN_RELEASE_IMAGES: ${{ github.workspace }}/images.json
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: inputs.release
+        with:
+          name: image-pins
+      - name: Use synthetic pins for a rehearsal
+        if: ${{ !inputs.release }}
+        run: cp tests/distribution/rehearsal.json images.json
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: native-*
+          merge-multiple: true
+          path: candidates
+      - name: Check Windows imports for external runtimes
+        run: |
+          if ! command -v llvm-objdump >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y llvm
+          fi
+          for binary in candidates/goverun-windows-{aarch64,x86_64}.exe; do
+            echo "$binary"
+            llvm-objdump -p "$binary" > imports.txt
+            grep -i 'DLL Name:' imports.txt
+            grep -Eiq 'DLL Name: +kernel32\.dll' imports.txt
+            if grep -Eiq 'DLL Name: +(vcruntime|msvcp|node|libnode)[^ ]*\.dll' imports.txt; then
+              echo "::error::Unexpected runtime dependency in $binary"
+              exit 1
+            fi
+          done
+      - name: Match the six receipts, generate installers and verify the downloads
+        run: |
+          cargo build --locked -p goverun-cli --example release
+          target/debug/examples/release assemble candidates dist
+          target/debug/examples/release verify dist
+          (cd dist && sha256sum -c SHA256SUMS)
+          chmod +x dist/goverun-linux-x86_64
+          GOVERUN_TEST_DOWNLOADS="$PWD/dist" GOVERUN_TEST_BINARY="$PWD/dist/goverun-linux-x86_64" \
+            cargo test --locked -p goverun-cli --example release curl:: -- --ignored
+          sh tests/distribution/charts.sh "$PWD/dist/goverun-linux-x86_64" "$GOVERUN_RELEASE_IMAGES"
+          sh tests/distribution/cluster.sh "$PWD/dist/goverun-linux-x86_64"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: assembled-downloads
+          path: dist/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7

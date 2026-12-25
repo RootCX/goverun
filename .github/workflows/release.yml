@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       verify_only:
-        description: Verify the current CLI release on npm without building or publishing
+        description: Check public downloads and curl installation without publishing
         type: boolean
         default: false
   pull_request:
@@ -14,6 +14,8 @@ permissions:
   contents: read
 concurrency: ${{ (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'goverun-release' || github.ref }}
 env:
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
   REGISTRY: ghcr.io/rootcx/goverun
 jobs:
   checks:
@@ -25,13 +27,9 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 24
-          package-manager-cache: false
       - id: version
         run: |
-          version=$(node -p "require('./cli/package.json').version")
+          version=$(cargo metadata --locked --format-version 1 --no-deps | jq -er '.packages[] | select(.name=="goverun-cli") | .version')
           if [[ "$GITHUB_REF_TYPE" == tag || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           else
@@ -40,23 +38,22 @@ jobs:
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF_NAME" = "v$version"; fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - run: |
-          node --check goverun
-          node --test tests/distribution/checks.mjs
+          cargo test --locked -p goverun-cli -p goverun-local --all-targets --no-fail-fast
           python3 -B deploy/onprem/tests/build_contract.py
           python3 -B deploy/onprem/tests/direct_contract.py
           python3 -B deploy/onprem/tests/replica_contract.py
   windows:
     runs-on: windows-2025
-    timeout-minutes: 10
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 24
-          package-manager-cache: false
-      - run: node --test tests/distribution/windows.mjs
+      - run: cargo test --locked -p goverun-cli --all-targets --no-fail-fast
+      - shell: powershell
+        run: ./tests/distribution/native-install.ps1 -Binary target/debug/goverun.exe
+      - shell: pwsh
+        run: ./tests/distribution/native-install.ps1 -Binary target/debug/goverun.exe
   # Build once on main. A version tag promotes the tested archives for the same commit.
   images:
     if: >-
@@ -100,23 +97,14 @@ jobs:
               sleep $((attempt * 5))
             done
           done
-  distribution:
-    needs: [checks, images]
+  pins:
+    needs: images
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: write
-    env:
-      VERSION: ${{ needs.checks.outputs.version }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 24
-          package-manager-cache: false
-      - name: Pin both architectures and package the CLI and charts
+      - name: Pin the tested architectures for all four repositories
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -128,36 +116,79 @@ jobs:
               "$repo:$GITHUB_RUN_ID-amd64" "$repo:$GITHUB_RUN_ID-arm64"
             digest=$(docker buildx imagetools inspect "$repo:candidate-$GITHUB_RUN_ID" | awk '/^Digest:/{print $2}')
             [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-            docker buildx imagetools inspect --raw "$repo@$digest" | jq -e '[.manifests[].platform.architecture] | sort == ["amd64","arm64"]'
+            docker buildx imagetools inspect --raw "$repo@$digest" | jq -e '[.manifests[].platform | .os + "/" + .architecture] | sort == ["linux/amd64","linux/arm64"]'
             jq --arg key "$image" --arg ref "$repo@$digest" '.[$key]=$ref' images.json > next.json
             mv next.json images.json
           done
-          node scripts/package-release.mjs dist images.json
-          mv "dist/npm/goverun-$VERSION.tgz" "dist/goverun-cli-$VERSION.tgz"
-          rmdir dist/npm
-          (cd dist && sha256sum "goverun-$VERSION.tgz" "goverun-cli-$VERSION.tgz" images.json > SHA256SUMS)
-      - name: Test release artifacts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: image-pins
+          path: images.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  downloads:
+    needs: pins
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/native-distribution.yml
+    with:
+      release: true
+
+  distribution:
+    needs: [checks, downloads]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    env:
+      GOVERUN_RELEASE_IMAGES: ${{ github.workspace }}/images.json
+      GOVERUN_TEST_BINARY: ${{ github.workspace }}/dist/goverun-linux-x86_64
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: image-pins
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: assembled-downloads
+          path: dist
+      - name: Verify the full set against the original image pins
         run: |
-          npm ci --prefix tests/web --ignore-scripts
-          tests/web/node_modules/.bin/playwright-core install --with-deps chromium
-          tests/distribution/package.sh "$PWD/dist/goverun-cli-$VERSION.tgz"
-          GOVERUN_TEST_SCALE=1 bash tests/distribution/accounts.sh "$PWD/dist/goverun-cli-$VERSION.tgz"
-          GOVERUN_TEST_PASSKEYS=1 bash tests/distribution/accounts.sh "$PWD/dist/goverun-cli-$VERSION.tgz"
-          GOVERUN_TEST_NO_WEB=1 bash tests/distribution/accounts.sh "$PWD/dist/goverun-cli-$VERSION.tgz"
-          bash tests/distribution/identity.sh "$PWD/dist/goverun-cli-$VERSION.tgz"
-          tests/orm/run.sh "$PWD/dist/goverun-cli-$VERSION.tgz"
-          helm template goverun "dist/goverun-$VERSION.tgz" --set delivery=true >/dev/null
-          helm template app "dist/goverun-workload-$VERSION.tgz" --set appId=portal,gatewayIP=192.0.2.1 --set-string image="$(jq -r .core images.json)" >/dev/null
-          helm template db "dist/goverun-database-$VERSION.tgz" --set-string 'apiCidrs[0]=192.0.2.1/32' --set-string image="registry.invalid/db:16.13@sha256:$(printf 'a%.0s' {1..64})" >/dev/null
+          cargo run --locked -p goverun-cli --example release -- subjects dist > subjects.txt
+          test "$(wc -l < subjects.txt)" -eq 17
+          chmod +x "$GOVERUN_TEST_BINARY"
+          test "$("$GOVERUN_TEST_BINARY" --version)" = "${{ needs.checks.outputs.version }}"
+      - name: Preload the pinned service images
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          docker pull "$(jq -er .core dist/images.json)"
+          docker pull "$(jq -er .sql dist/images.json)"
+      - name: Test the actual release binary with Docker, PostgreSQL, Chrome and SSO
+        run: |
+          GOVERUN_TEST_CHROMIUM=$(command -v google-chrome)
+          GOVERUN_BUILD_CORE_IMAGE=$(jq -er .core dist/images.json)
+          export GOVERUN_TEST_CHROMIUM GOVERUN_BUILD_CORE_IMAGE GOVERUN_TEST_SCALE=1
+          cargo test --locked -p goverun-cli --test compose -- --ignored --test-threads=1
+          docker build -t goverun-test-identity:local tests/distribution/issuer
+          bash tests/distribution/native-identity.sh "$GOVERUN_TEST_BINARY"
+          target/debug/examples/release subjects dist | cmp subjects.txt -
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: distribution
-          path: |
-            dist/goverun-${{ env.VERSION }}.tgz
-            dist/goverun-cli-${{ env.VERSION }}.tgz
-            dist/SHA256SUMS
-            dist/images.json
+          path: dist/
           if-no-files-found: error
+          overwrite: true
+
   provenance:
     if: github.repository == 'RootCX/goverun' && github.event_name == 'push' && github.ref_type == 'tag'
     needs: [checks, windows]
@@ -168,47 +199,46 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
       - name: Retrieve the successful main build for this exact commit
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           api="repos/$GITHUB_REPOSITORY/actions"
-          runs=$(gh api "$api/workflows/release.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=workflow_dispatch&status=success" \
+          runs=$(gh api --paginate "$api/workflows/release.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=workflow_dispatch&status=success" \
             --jq '.workflow_runs[].id')
           for run in $runs; do
             if gh api "$api/runs/$run/artifacts" --jq '.artifacts[] | select(.expired == false) | .name' | grep -qx distribution; then
-              gh run download "$run" -R "$GITHUB_REPOSITORY" -n distribution
+              gh run download "$run" -R "$GITHUB_REPOSITORY" -n distribution -D dist
               break
             fi
           done
-          test -f SHA256SUMS || { echo "::error::Build and test this commit on main before tagging it."; exit 1; }
-      - name: Bind the tested downloads and multi-platform image indexes to this release
+          test -f dist/SHA256SUMS || { echo "::error::Build and test this commit on main before tagging it."; exit 1; }
+      - name: Bind all thirteen downloads and the four multi-platform indexes to this release
+        env:
+          GOVERUN_RELEASE_IMAGES: ${{ github.workspace }}/dist/images.json
         run: |
-          sha256sum -c SHA256SUMS
-          cp SHA256SUMS subjects.txt
-          for image in core sql connector builder; do
-            ref=$(jq -er --arg key "$image" '.[$key]' images.json)
-            digest=${ref##*@sha256:}
-            [[ "$digest" =~ ^[a-f0-9]{64}$ && "$ref" == "$REGISTRY/$image@sha256:$digest" ]]
-            printf '%s  %s\n' "$digest" "$REGISTRY/$image" >> subjects.txt
-          done
+          cargo run --locked -p goverun-cli --example release -- subjects dist > subjects.txt
+          test "$(wc -l < subjects.txt)" -eq 17
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-checksums: subjects.txt
+          create-storage-record: false
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: distribution
-          path: |
-            *.tgz
-            images.json
-            SHA256SUMS
+          path: dist/
           if-no-files-found: error
+          overwrite: true
   publish:
     if: github.ref_type == 'tag'
     needs: [checks, provenance]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+      actions: read
       packages: write
     env:
       VERSION: ${{ needs.checks.outputs.version }}
@@ -221,66 +251,55 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum -c SHA256SUMS
+          released=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+          if grep -Fqx "$GITHUB_REF_NAME" <<<"$released"; then
+            echo "::error::This version already has a release. Choose a new version."
+            exit 1
+          fi
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           echo "$GH_TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           for image in core sql connector builder; do
-            docker buildx imagetools create -t "$REGISTRY/$image:$VERSION" "$(jq -r --arg key "$image" '.[$key]' images.json)"
+            source=$(jq -er --arg key "$image" '.[$key]' images.json)
+            target="$REGISTRY/$image:$VERSION"
+            docker buildx imagetools create -t "$target" "$source"
+            digest=$(docker buildx imagetools inspect "$target" | awk '/^Digest:/{print $2}')
+            test "$digest" = "${source##*@}"
           done
           helm push "goverun-$VERSION.tgz" oci://ghcr.io/rootcx/charts
-  npm:
+  release:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [checks, publish]
-    environment: npm
+    needs: publish
     runs-on: ubuntu-24.04
     permissions:
-      contents: read
-      id-token: write
+      contents: write
+      actions: read
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 24
-          package-manager-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: distribution
           path: dist
-      - name: Publish the tested archive with npm trusted publishing
-        working-directory: dist
-        env:
-          VERSION: ${{ needs.checks.outputs.version }}
-        run: |
-          sha256sum -c SHA256SUMS
-          npm publish --ignore-scripts --access public --provenance "./goverun-cli-$VERSION.tgz"
-  release:
-    needs: npm
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: distribution
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha256sum -c SHA256SUMS
+          (cd dist && sha256sum -c SHA256SUMS)
           version="${GITHUB_REF_NAME#v}"
           cat > notes.md <<'END'
-          Run `npx goverun` to try Goverun locally, connect to your organization, or install it on Kubernetes or OpenShift.
+          Install Goverun VERSION on macOS and Linux with a single command.
 
           ```sh
-          npx goverun@VERSION
+          goverun_install=$(curl -q -fsSL --proto '=https' --proto-redir '=https' https://github.com/RootCX/goverun/releases/download/vVERSION/install.sh) && sh -c "$goverun_install"
           ```
 
-          ### Try it locally
+          On Windows, run this command in PowerShell.
 
-          Install Node.js 22.20+ and Docker with Compose 2.33.1+. The CLI now includes a PostgreSQL client. You no longer need Bash, the OpenSSL command or `psql` on your computer.
+          ```powershell
+          $script = curl.exe -q -fsSL --proto '=https' --proto-redir '=https' https://github.com/RootCX/goverun/releases/download/vVERSION/install.ps1 | Out-String; if ($LASTEXITCODE -ne 0) { throw 'Download failed' }; & ([scriptblock]::Create($script))
+          ```
 
-          - **Explore governance** with [Expenses](https://github.com/RootCX/goverun/tree/vVERSION/examples/expenses). Give a second account read access, try to submit a receipt, change the permissions and check the audit log.
-          - **Deploy an existing app** to a temporary environment. Verify sign-in and database access before you deploy locally.
+          Both installers select the native executable and check its version and SHA-256. Run the same command to reinstall. You can also download the binary for your OS and CPU directly. Run `goverun up` to start. Local deployments require Docker with Linux containers and Compose 2.33.1 or later.
+
+          - **Try a demo app** with [Expenses](https://github.com/RootCX/goverun/tree/vVERSION/examples/expenses). Give a second account read access, try to submit a receipt, change the permissions and check the audit log.
+          - **Deploy my app** checks your Dockerfile and asks for confirmation before deploying locally.
 
           See the [local setup guide](https://github.com/RootCX/goverun/tree/vVERSION#try-goverun-locally) for supported platforms and Docker settings.
 
@@ -292,43 +311,85 @@ jobs:
           END
           sed -i "s/VERSION/$version/g" notes.md
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "Goverun $version" --notes-file notes.md *.tgz images.json SHA256SUMS
-  verify-npm:
+            --title "Goverun $version" --notes-file notes.md dist/*
+
+  verify-downloads:
     needs: [checks, release]
     if: >-
       ${{ !cancelled() && needs.checks.result == 'success' &&
           (inputs.verify_only || needs.release.result == 'success') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       contents: read
+      attestations: read
     env:
       VERSION: ${{ needs.checks.outputs.version }}
+    outputs:
+      shell_digest: ${{ steps.installers.outputs.shell_digest }}
+      powershell_digest: ${{ steps.installers.outputs.powershell_digest }}
     steps:
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 24
-          package-manager-cache: false
-      - name: Fetch the released CLI
+      - name: Fetch and authenticate the released checksum list
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --pattern "goverun-cli-$VERSION.tgz"
-      - name: Check public npm availability and archive integrity
         run: |
-          # npm can acknowledge publication before latest points to the new version.
-          for attempt in {1..40}; do
-            if curl -fsS --max-time 10 https://registry.npmjs.org/goverun |
-              jq -e --arg v "$VERSION" '
-                ."dist-tags".latest == $v and
-                .versions[$v].dist.attestations.provenance.predicateType == "https://slsa.dev/provenance/v1"
-              ' >/dev/null; then
-              npm pack goverun@latest --ignore-scripts --registry=https://registry.npmjs.org/
-              cmp "goverun-$VERSION.tgz" "goverun-cli-$VERSION.tgz"
-              test "$(npx --offline --yes --package="./goverun-$VERSION.tgz" goverun --version)" = "$VERSION"
-              echo "Verified goverun@$VERSION against the GitHub release"
-              exit 0
-            fi
-            sleep 15
+          source_args=(--source-ref "refs/tags/v$VERSION")
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then source_args+=(--source-digest "$GITHUB_SHA"); fi
+          for _ in {1..30}; do
+            if curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 20 \
+                "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/SHA256SUMS" -o SHA256SUMS &&
+              gh attestation verify SHA256SUMS --repo "$GITHUB_REPOSITORY" \
+                --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+                --deny-self-hosted-runners "${source_args[@]}"; then exit 0; fi
+            sleep 10
           done
-          echo "::error::npm latest did not reach $VERSION with provenance"
           exit 1
+      - name: Compare all public assets with the attested checksums
+        id: installers
+        run: |
+          test "$(wc -l < SHA256SUMS)" -eq 12
+          while read -r sha name; do
+            [[ "$sha" =~ ^[0-9a-f]{64}$ && "$name" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]]
+            curl -q -fsSL --proto '=https' --proto-redir '=https' --retry 5 \
+              "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/$name" -o "$name"
+          done < SHA256SUMS
+          sha256sum -c SHA256SUMS
+          echo "shell_digest=$(sha256sum install.sh | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "powershell_digest=$(sha256sum install.ps1 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+  public-install:
+    needs: [checks, verify-downloads]
+    if: ${{ !cancelled() && needs.verify-downloads.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15-intel, macos-15, windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ needs.checks.outputs.version }}
+      SHELL_DIGEST: ${{ needs.verify-downloads.outputs.shell_digest }}
+      POWERSHELL_DIGEST: ${{ needs.verify-downloads.outputs.powershell_digest }}
+      GOVERUN_NO_MODIFY_PATH: '1'
+      DOWNLOAD: https://github.com/RootCX/goverun/releases/latest/download
+    steps:
+      - name: Test the public curl installation and upgrade
+        if: runner.os != 'Windows'
+        run: |
+          export GOVERUN_INSTALL_DIR="$RUNNER_TEMP/clean install"
+          curl -q -fsSL --proto '=https' --proto-redir '=https' --retry 5 "$DOWNLOAD/install.sh" -o install.sh
+          printf '%s  install.sh\n' "$SHELL_DIGEST" | shasum -a 256 -c -
+          sh install.sh
+          sh install.sh
+          test "$("$GOVERUN_INSTALL_DIR/goverun" --version)" = "$VERSION"
+      - name: Test the public PowerShell installation and upgrade
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:GOVERUN_INSTALL_DIR = Join-Path $env:RUNNER_TEMP 'clean install'
+          curl.exe -q -fsSL --proto '=https' --proto-redir '=https' --retry 5 "$env:DOWNLOAD/install.ps1" -o install.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Download failed' }
+          if ((Get-FileHash install.ps1 -Algorithm SHA256).Hash -ne $env:POWERSHELL_DIGEST) { throw 'Unexpected installer' }
+          ./install.ps1
+          ./install.ps1
+          if ((& "$env:GOVERUN_INSTALL_DIR\goverun.exe" --version) -ne $env:VERSION) { throw 'Unexpected version' }

@@ -1,0 +1,28 @@
+* { box-sizing: border-box }
+body { margin: 0; color: #18181b; background: #fff; font: 14px/1.5 system-ui, sans-serif }
+header { border-bottom: 1px solid #e4e4e7 }
+header div, section, form, label { display: flex; align-items: center; gap: .75rem }
+header div { height: 4rem; max-width: 64rem; margin: auto; padding: 0 1.25rem }
+header span, small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+header span:first-of-type { color: #a1a1aa }
+small { margin-left: auto; font-size: .75rem; color: #52525b }
+main { max-width: 42rem; margin: clamp(3rem, 10vh, 6rem) auto; padding: 0 1.25rem }
+section { justify-content: space-between }
+h1 { margin: 0; line-height: 1.2; font-size: clamp(1.5rem, 5vw, 1.875rem); letter-spacing: -.035em; font-weight: 630 }
+output { background: #f4f4f5; font-weight: 550; font-size: .75rem; border-radius: 2rem; padding: .18rem .65rem; white-space: nowrap }
+form { margin: 1.5rem 0; gap: .5rem }
+button, input { font: inherit; border-radius: .55rem; padding: .55rem .8rem; box-shadow: 0 1px 2px #0000000c }
+input { accent-color: #18181b; border: 1px solid #d4d4d8 }
+input[type=text] { flex: 1; min-width: 0 }
+button { color: white; background: #18181b; border: 1px solid transparent; font-weight: 550; cursor: pointer }
+button::before { content: "+"; margin-right: .4rem }
+button:disabled, input:disabled { opacity: .55; cursor: default }
+:focus-visible { outline: 3px solid #a1a1aa; outline-offset: 2px }
+ul { padding: 0; border: 1px solid #e4e4e7; border-radius: .75rem; list-style: none }
+li + li { border-top: 1px solid #e4e4e7 }
+label { padding: .9rem 1rem; cursor: pointer; overflow-wrap: anywhere }
+input[type=checkbox] { margin: 0; height: 1.05rem; width: 1.05rem; flex-shrink: 0; cursor: pointer }
+input:checked + span { text-decoration: line-through; color: #71717a }
+[role=alert] { color: #b91c1c }
+[role=status] { text-align: center; color: #71717a; border: 1px dashed #d4d4d8; border-radius: .75rem; padding: 3rem 0 }
+ul:empty, ul:not(:empty) + p, [role=alert]:not([hidden]) ~ [role=status] { display: none }
