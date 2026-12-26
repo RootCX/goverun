@@ -16,3 +16,4 @@ NOTICE text eol=lf
 goverun text eol=lf
 *.sh text eol=lf
 scripts/install.sh.in text eol=lf
+site/install.ps1 text eol=lf

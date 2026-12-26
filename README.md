@@ -14,7 +14,22 @@ Enforce access policies across applications, data, and tools. Manage identities,
 
 The native CLI targets macOS, Linux and Windows on x86-64 and ARM64. You can install the precompiled executable without Node.js or a Rust toolchain.
 
-> **Release status** — The commands below require a [Goverun release](https://github.com/RootCX/goverun/releases/latest) with `install.sh` and `install.ps1`. Until the first native release, [run this branch from source](./crates/goverun-cli/README.md#working-from-source).
+**macOS and Linux**
+
+```sh
+curl -fsSL https://goverun.com/install.sh | sh
+```
+
+**Windows PowerShell**
+
+```powershell
+irm https://goverun.com/install.ps1 | iex
+```
+
+<details>
+<summary>Install directly from GitHub Releases</summary>
+
+Use these commands in automation to check that the installer download completed before running it. A shell pipeline can hide an initial curl failure.
 
 **macOS and Linux**
 
@@ -27,6 +42,8 @@ goverun_install=$(curl -q -fsSL --proto '=https' --proto-redir '=https' https://
 ```powershell
 $script = curl.exe -q -fsSL --proto '=https' --proto-redir '=https' https://github.com/RootCX/goverun/releases/latest/download/install.ps1 | Out-String; if ($LASTEXITCODE -ne 0) { throw 'Download failed' }; & ([scriptblock]::Create($script))
 ```
+
+</details>
 
 On macOS and Linux, add `$HOME/.local/bin` to the front of your `PATH` if needed. On Windows, the installer adds `%LOCALAPPDATA%\Goverun\bin` to your user path. [Install and upgrade details](./cli/README.md#install-or-upgrade).
 
