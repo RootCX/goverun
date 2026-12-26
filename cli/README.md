@@ -2,7 +2,24 @@
 
 ## Install or upgrade
 
-The native CLI targets x86-64 and ARM64. These commands require the [latest release](https://github.com/RootCX/goverun/releases/latest) to include both native installers. Until the first native release, [run the CLI from this checkout](../crates/goverun-cli/README.md#working-from-source).
+The native CLI supports x86-64 and ARM64. Run the same command to install or upgrade.
+
+**macOS and Linux**
+
+```sh
+curl -fsSL https://goverun.com/install.sh | sh
+```
+
+**Windows PowerShell**
+
+```powershell
+irm https://goverun.com/install.ps1 | iex
+```
+
+<details>
+<summary>Install directly from GitHub Releases</summary>
+
+Use these commands in automation to check that the installer download completed before running it. A shell pipeline can hide an initial curl failure.
 
 **macOS and Linux**
 
@@ -15,6 +32,8 @@ goverun_install=$(curl -q -fsSL --proto '=https' --proto-redir '=https' https://
 ```powershell
 $script = curl.exe -q -fsSL --proto '=https' --proto-redir '=https' https://github.com/RootCX/goverun/releases/latest/download/install.ps1 | Out-String; if ($LASTEXITCODE -ne 0) { throw 'Download failed' }; & ([scriptblock]::Create($script))
 ```
+
+</details>
 
 The installer downloads the matching executable and checks the SHA-256 digest and version before replacing an existing binary. Run the same command to upgrade. To pin a version, use the commands on its release page. Only run an installer from a source you trust. To review it first, download the script and check its contents before running it.
 

@@ -1,16 +1,20 @@
 name: Publish goverun.com
 on:
+  pull_request:
+    paths: ['site/install.sh', 'site/install.ps1', '.github/workflows/site.yml']
   push:
     branches: [main]
     paths: ['site/**', '.github/workflows/site.yml']
   workflow_dispatch:
 permissions:
   contents: read
-  id-token: write
-concurrency: goverun-site
+concurrency: goverun-site-${{ github.ref }}
 jobs:
   publish:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
@@ -27,9 +31,50 @@ jobs:
       # Logos and fonts first, so a new page never points to a missing file.
       - run: |
           aws s3 cp site "s3://$BUCKET" --recursive --exclude '*' --include 'fonts/*' --include 'logos/*' --cache-control 'public, max-age=86400'
-          aws s3 sync site "s3://$BUCKET" --delete --exclude 'fonts/*' --exclude 'logos/*' --cache-control 'public, max-age=0, must-revalidate'
+          aws s3 cp site "s3://$BUCKET" --recursive --exclude '*' --include 'install.sh' --include 'install.ps1' --content-type 'text/plain; charset=utf-8' --cache-control 'no-cache'
+          aws s3 sync site "s3://$BUCKET" --delete --exclude 'install.sh' --exclude 'install.ps1' --exclude 'fonts/*' --exclude 'logos/*' --cache-control 'public, max-age=0, must-revalidate'
           id=$(aws cloudfront create-invalidation --distribution-id "$DISTRIBUTION" --paths '/*' --query Invalidation.Id --output text)
           aws cloudfront wait invalidation-completed --distribution-id "$DISTRIBUTION" --id "$id"
       - run: |
           curl -fsS https://goverun.com/ | cmp - site/index.html
           test "$(curl -sS -o /dev/null -w '%{redirect_url}' 'https://gove.run/compliance.html?a=1')" = 'https://goverun.com/compliance.html?a=1'
+
+  installers:
+    needs: publish
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || needs.publish.result == 'success') }}
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    env:
+      GOVERUN_NO_MODIFY_PATH: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Test the shell installer
+        if: runner.os != 'Windows'
+        run: |
+          export GOVERUN_INSTALL_DIR="$RUNNER_TEMP/clean install"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            sh < site/install.sh
+          else
+            curl -fsSL https://goverun.com/install.sh -o install.sh
+            cmp install.sh site/install.sh
+            sh < install.sh
+          fi
+          "$GOVERUN_INSTALL_DIR/goverun" --version
+      - name: Test the PowerShell installer
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $env:GOVERUN_INSTALL_DIR = Join-Path $env:RUNNER_TEMP 'clean install'
+          $script = Get-Content -Raw -LiteralPath site/install.ps1
+          if ($env:GITHUB_EVENT_NAME -ne 'pull_request') {
+              $public = Invoke-RestMethod https://goverun.com/install.ps1
+              if ($public -cne $script) { throw 'Unexpected installer' }
+              $script = $public
+          }
+          $script | Invoke-Expression
+          & "$env:GOVERUN_INSTALL_DIR\goverun.exe" --version
