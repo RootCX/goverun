@@ -166,18 +166,58 @@ if (!still) {
 }
 addEventListener('resize', layout)
 
-$('copy').addEventListener('click', async () => {
-  try {
-    await navigator.clipboard.writeText($('command').textContent)
-    $('copy').classList.add('copied')
-    $('copied').textContent = 'Command copied'
-    setTimeout(() => { $('copy').classList.remove('copied'); $('copied').textContent = '' }, 2000)
-  } catch {
-    // No clipboard access: select the command so the visitor can copy it.
-    getSelection().selectAllChildren($('command'))
+{
+  const platforms = document.querySelector('.platforms')
+  const command = $('install-command')
+  const shell = command.textContent
+  const copy = $('copy')
+  const feedback = $('copied')
+  let timer
+
+  function resetCopy() {
+    clearTimeout(timer)
+    copy.classList.remove('copied')
+    copy.querySelector('span').textContent = 'Copy'
+    feedback.classList.add('sr')
+    feedback.textContent = ''
   }
-})
-$('copy').hidden = false
+
+  function showPlatform(value) {
+    const windows = value === 'windows'
+    command.textContent = windows ? command.dataset.powershell : shell
+    command.parentElement.classList.toggle('windows', windows)
+    copy.title = windows ? 'Copy PowerShell command' : 'Copy shell command'
+    resetCopy()
+  }
+
+  const os = navigator.userAgentData?.platform || navigator.platform || ''
+  const windows = /^win/i.test(os) || /Windows/i.test(navigator.userAgent)
+  const linux = /linux/i.test(os) || /Linux/i.test(navigator.userAgent)
+  const selected = windows ? 'windows' : linux ? 'linux' : 'mac'
+  platforms.querySelector(`[value="${selected}"]`).checked = true
+  showPlatform(selected)
+  platforms.addEventListener('change', event => showPlatform(event.target.value))
+  platforms.hidden = false
+  copy.hidden = false
+
+  copy.addEventListener('click', async () => {
+    const text = command.textContent
+    resetCopy()
+    try {
+      await navigator.clipboard.writeText(text)
+      if (text !== command.textContent) return
+      copy.classList.add('copied')
+      copy.querySelector('span').textContent = 'Copied'
+      feedback.textContent = 'Install command copied'
+    } catch {
+      if (text !== command.textContent) return
+      getSelection().selectAllChildren(command)
+      feedback.classList.remove('sr')
+      feedback.textContent = 'Command selected. Use your device’s Copy action.'
+    }
+    timer = setTimeout(resetCopy, 2000)
+  })
+}
 
 // 2 requests travel in turn from Emily to Goverun. Only the allowed one reaches an app. Each stop shows its own answer.
 {

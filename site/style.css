@@ -47,23 +47,34 @@ h1{font-size:clamp(34px,4.6vw,56px);line-height:1.04;letter-spacing:-.05em;font-
 .plain:hover{background:none;box-shadow:inset 0 0 0 1px var(--ink)}
 .actions{display:flex;flex-wrap:wrap;justify-content:center;gap:10px}
 
-/* The command comes first, then the source, then where it can run. */
-.start{display:flex;justify-content:center;gap:12px;margin:32px 20px 0}
-.command,.source{display:flex;justify-content:center;align-items:center;height:50px;padding:0 20px}
-.command{border-radius:var(--round);padding-right:0;background:var(--ink);color:var(--paper)}
-.command code{padding-right:20px;font:600 16px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+/* Install command and system picker */
+.start{max-width:570px;margin:22px auto 0;padding-inline:16px}
+.platforms{display:flex;align-items:center;justify-content:center;gap:4px;margin-bottom:10px;font-size:14px;color:var(--muted)}
+.platforms>span{margin-right:8px}
+.platforms label{position:relative;font-weight:500;cursor:pointer}
+.platforms input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+.platforms label span{display:block;margin:0 10px;padding:9px 0 7px;border-bottom:2px solid transparent}
+.platforms label:hover span,.platforms :checked+span{color:var(--ink)}
+.platforms :checked+span{border-color:var(--brand)}
+.platforms :focus-visible+span{outline:2px solid var(--ink);outline-offset:2px}
+.command{display:flex;align-items:center;min-height:52px;border-radius:var(--round);background:var(--ink);color:var(--paper)}
+.command code{flex:1;padding:13px 15px;font:600 14px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;text-align:left;overflow-wrap:anywhere;text-wrap:balance;user-select:all}
 .command code::before{content:"$ ";font-weight:400;user-select:none}
-.command button{display:grid;place-items:center;align-self:stretch;width:50px;padding:0;border:0;border-left:1px solid #ccc;background:none;color:inherit;cursor:pointer}
-.command button{border-radius:0 var(--round) var(--round) 0}
-.command button:hover{background:var(--hover)}
-.command .px{width:22px;height:22px}
+.command.windows code::before{content:"PS> "}
+.command button{display:flex;flex:none;gap:7px;align-items:center;justify-content:center;align-self:stretch;width:98px;padding:0;border:0;border-left:1px solid #ccc;border-radius:0 var(--round) var(--round) 0;background:none;color:inherit;font:600 14px Geist,sans-serif;cursor:pointer}
+.command button:hover{background:#e2e2e0}
+.command button:focus-visible{outline-color:var(--brand);outline-offset:-4px}
+.command .px{width:20px;height:20px}
 .command .done,.copied .copy{display:none}
 .copied .done{display:inline}
-.source{border-radius:var(--round);gap:9px;border:1px solid var(--line);font-weight:500;font-size:15px;text-decoration:none}
-.source:hover{border-color:var(--ink)}
-.source .logo{width:20px;height:20px}
-.deploy{display:inline-block;margin-top:14px;padding:4px 0;font-size:14px;line-height:20px;color:var(--muted);text-decoration:none}
-.deploy:hover{color:var(--ink)}
+#copied:not(.sr){margin-top:8px;font-size:14px}
+.next-steps{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:0 16px;margin:12px 16px 0;font-size:14px;line-height:20px;color:var(--muted)}
+.next-steps a{padding:4px 0;text-decoration:none}
+.next-steps a:hover,.source code{color:var(--ink)}
+.source code{font:500 14px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.source:hover code{text-decoration:underline;text-underline-offset:3px}
+.next-steps .deploy{position:relative;padding-left:17px}
+.deploy::before{content:"";position:absolute;left:0;top:7px;height:14px;border-left:1px solid var(--line)}
 .deploy span{white-space:nowrap}
 .deploy .logo{width:16px;height:16px;margin:0 5px 0 3px;vertical-align:-3px}
 .github{display:inline-flex;align-items:center;gap:7px}
@@ -494,10 +505,17 @@ footer{padding-block:28px;font-size:13px}
   .who.walk path{animation:none}
 }
 @media(hover:none){.norm a::after{visibility:visible}}
+@media(max-width:559px){
+  .start{max-width:490px;margin-top:18px;padding-inline:12px}
+  .command code{font-size:clamp(12px,3.25vw,14px);padding:12px 9px}
+  .command button{width:44px}
+  .command button span{display:none}
+  .next-steps{flex-direction:column}
+  .next-steps .deploy{padding-left:0}
+  .deploy::before{display:none}
+}
 @media(max-width:480px){
   header nav{gap:16px}
   header nav .github{gap:0;font-size:0}
   header nav .logo{width:20px;height:20px}
-  .start{flex-direction:column}
-  .command code{flex:1}
 }
