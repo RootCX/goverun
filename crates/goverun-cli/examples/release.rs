@@ -272,6 +272,18 @@ fn main() -> Result<()> {
     }
 }
 
+// Exercise the command from the release notes against the latest download URL.
+#[cfg(test)]
+fn latest_install_command(filename: &str) -> String {
+    let url = format!("https://github.com/RootCX/goverun/releases/download/vVERSION/{filename}");
+    include_str!("../../../.github/workflows/release.yml")
+        .lines()
+        .map(str::trim)
+        .find(|line| line.contains(&url))
+        .expect("Missing installer command in the release notes")
+        .replace("download/vVERSION", "latest/download")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -322,49 +334,51 @@ mod tests {
     }
 
     #[test]
-    fn quickstarts_use_the_rehearsed_commands_and_builtin_examples() {
+    fn release_installers_match_the_offline_tests() {
         let unix = include_str!("../../../tests/distribution/native-install.sh");
         let windows = include_str!("../../../tests/distribution/native-install.ps1")
             .replace("Invoke-GoverunOfflineDownload", "curl.exe");
-        let workflow = include_str!("../../../.github/workflows/release.yml");
-        for doc in [
-            include_str!("../../../README.md"),
-            include_str!("../../../cli/README.md"),
-        ] {
-            for (file, test) in [("install.sh", unix), ("install.ps1", windows.as_str())] {
-                let url =
-                    format!("https://github.com/RootCX/goverun/releases/latest/download/{file}");
-                let line = doc.lines().find(|line| line.contains(&url)).unwrap();
-                assert!(
-                    test.lines().any(|entry| entry.trim() == line),
-                    "The quickstart must match the offline {file} test."
-                );
-                let pinned = line.replace("latest/download", "download/vVERSION");
-                assert!(
-                    workflow.lines().any(|entry| entry.trim() == pinned),
-                    "The release and quickstart installers differ."
-                );
-            }
-            for phrase in [
-                "goverun up",
-                "Docker Compose",
-                "Kubernetes",
-                "OpenShift",
-                "Try a demo app",
-                "Deploy my app",
-                "goverun skill install",
-                "goverun init hello --template hello",
-            ] {
-                assert!(doc.contains(phrase), "Missing {phrase}");
-            }
-            for obsolete in ["npx ", "npm install", "npm root", "npm ci", "node --test"] {
-                assert!(
-                    !doc.contains(obsolete),
-                    "Remove the old requirement for {obsolete}"
-                );
-            }
+        for (file, test) in [("install.sh", unix), ("install.ps1", windows.as_str())] {
+            let command = latest_install_command(file);
+            assert!(
+                test.lines().any(|entry| entry.trim() == command),
+                "Release notes and offline {file} test differ."
+            );
         }
+    }
+
+    #[test]
+    fn quickstart_matches_the_website_and_cli() {
+        let doc = include_str!("../../../README.md");
         let site = include_str!("../../../site/index.html");
+        for command in [
+            "curl -fsSL https://goverun.com/install.sh | sh",
+            "irm https://goverun.com/install.ps1 | iex",
+            "goverun up",
+        ] {
+            assert!(doc.lines().any(|line| line == command), "Missing {command}");
+            assert!(site.contains(command), "Missing {command} on goverun.com");
+        }
+        for phrase in [
+            "Docker Compose",
+            "Kubernetes",
+            "OpenShift",
+            "Try a demo app",
+            "Deploy my app",
+        ] {
+            assert!(doc.contains(phrase), "Missing {phrase}");
+        }
+        for obsolete in ["npx ", "npm install", "npm root", "npm ci", "node --test"] {
+            assert!(
+                !doc.contains(obsolete),
+                "Remove the old requirement for {obsolete}"
+            );
+        }
+        let help = include_str!("../src/help.txt");
+        assert!(help.contains("goverun skill install"));
+        assert!(help.contains("goverun init --template hello"));
+        assert!(doc.contains("## Getting started") && doc.contains("## For teams"));
+        assert!(site.contains("https://github.com/RootCX/goverun#for-teams"));
         assert!(site.contains(r#"<code id="command">goverun up</code>"#));
         assert!(site.contains("https://github.com/RootCX/goverun#getting-started"));
         let hello = include_str!("../../../examples/hello-rust/src/main.rs");

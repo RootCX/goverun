@@ -157,10 +157,7 @@ fn exercise(shell: &str) -> Result<()> {
     };
     let latest = format!("/RootCX/goverun/releases/latest/download/{filename}");
     let latest = latest.as_str();
-    let command = include_str!("../../../../README.md")
-        .lines()
-        .find(|line| line.contains(latest) && line.contains("curl"))
-        .context("Missing documented curl command")?;
+    let command = latest_install_command(filename);
     let local = |text: &str| {
         let text = text.replace("https://github.com", &origin);
         // Schannel does not read CURL_CA_BUNDLE. Scope trust to these two
@@ -169,7 +166,7 @@ fn exercise(shell: &str) -> Result<()> {
         let text = text.replace("curl.exe -q ", "curl.exe -q --cacert $env:GOVERUN_TEST_CA ");
         text
     };
-    let (command, script) = (local(command), local(&script));
+    let (command, script) = (local(&command), local(&script));
     let home = root.join("user home");
     fs::create_dir(&home)?;
     let installed = home

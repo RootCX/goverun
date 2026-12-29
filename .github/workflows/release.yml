@@ -301,11 +301,11 @@ jobs:
           - **Try a demo app** with [Expenses](https://github.com/RootCX/goverun/tree/vVERSION/examples/expenses). Give a second account read access, try to submit a receipt, change the permissions and check the audit log.
           - **Deploy my app** checks your Dockerfile and asks for confirmation before deploying locally.
 
-          See the [local setup guide](https://github.com/RootCX/goverun/tree/vVERSION#try-goverun-locally) for supported platforms and Docker settings.
+          See [Getting started](https://github.com/RootCX/goverun/tree/vVERSION#getting-started) for the local demo.
 
           ### Deploy with your team
 
-          Administrators can [install Goverun with Helm](https://github.com/RootCX/goverun/blob/vVERSION/deploy/onprem/README.md#guided-installation), configure isolated builds and invite a developer. Developers can [deploy from a Git checkout](https://github.com/RootCX/goverun/tree/vVERSION#connect-to-your-organization) with `goverun deploy`. An independent operator approves the image before rollout.
+          To [set up a shared server](https://github.com/RootCX/goverun/tree/vVERSION#for-teams), run `goverun up` and choose Kubernetes or OpenShift. Developers submit a commit with `goverun deploy`. An independent operator approves the image before rollout.
 
           The images in `images.json` support Linux AMD64 and ARM64. Verify the downloads with `sha256sum -c SHA256SUMS`.
           END
