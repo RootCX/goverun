@@ -2,20 +2,21 @@
 
 **Run anything. Govern everything.**
 
-Goverun is a self-hosted application server for internal apps and AI agents.
+Goverun is an open-source, self-hosted application server for internal apps and AI agents.
 
-Give every team the freedom to build with the tools they choose, while keeping your organization in control of what runs on your infrastructure, who can access your data, and what AI agents can do on behalf of employees.
+Give every team in your organization the freedom to build the internal tools they need and deploy the AI agents they choose, using any language, framework or AI coding assistant.
 
-Enforce access policies across applications, data, and tools. Manage identities, delegate permissions, and audit who did what, when, and on whose behalf.
+Your IT team sets the policies. Goverun enforces them across every application, agent and data access on your infrastructure.
 
 ## Features
 
-- **Any stack.** Bring existing apps or build new ones in any language.
-- **Access control.** Manage identities and permissions across all apps and agents.
-- **AI governance.** Agents inherit your limits. Require human approval for sensitive actions.
+- **Any stack.** Build new apps or bring existing ones.
+- **Deployment control.** Teams build freely. IT decides what goes live.
+- **Identity and access.** Manage users, roles and permissions across all apps and agents.
+- **AI governance.** Agents can never exceed the permissions of the people they represent.
+- **Human approval.** Require approval before agents perform sensitive actions.
 - **Data security.** PostgreSQL enforces row and column permissions.
-- **Isolation.** Control which services each app can reach.
-- **Deployment control.** Teams build freely. IT approves what goes live.
+- **Isolation.** Control which services each application can reach.
 - **Audit logs.** Track who did what, when, and on whose behalf.
 - **Self-hosted.** Run on Docker Compose, Kubernetes or OpenShift.
 
