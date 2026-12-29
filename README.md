@@ -50,26 +50,9 @@ Choose **Docker Compose**. Enter your organization name and email, then create a
 
 - **Try a demo app** opens [Expenses](./examples/expenses). Add a €42 train ticket. Follow the prompts to give a second user permission to submit a taxi receipt. Your train ticket stays private.
 - **Deploy my app** lets you [run your own project](#deploy-your-app) from a local folder.
-- **Finish setup** leaves Goverun running so you can try [Hello World](#hello-world).
+- **Finish setup** leaves Goverun running without deploying an app.
 
 Run `goverun stop` to pause the server. Run `goverun up` again to continue with the same local organization.
-
-### Hello World
-
-With Goverun running locally, create the bundled [Rust app](./examples/hello-rust/src/main.rs) and try opening it without signing in.
-
-```sh
-goverun init hello --template hello
-curl -i http://hello.localhost:9101/
-```
-
-You should see **401 Unauthorized**. Goverun blocked the request before it reached the app. Now sign in.
-
-```sh
-goverun login hello
-```
-
-Open the private link within 90 seconds. You’ll see `Hello, you@example.com!` with your own address. Run `goverun audit hello` to see both requests.
 
 ## Deploy your app
 
