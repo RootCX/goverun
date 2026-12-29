@@ -58,7 +58,6 @@ Open your project in a new agent session and paste this prompt.
 
 ```text
 Use the Goverun skill to connect my existing app.
-Test it locally and show me who can read or change each record.
 ```
 
 Your agent prepares the Dockerfile and integrates Goverun sign-in. For PostgreSQL apps, it adapts your database code and proposes access rules based on your development schema.
