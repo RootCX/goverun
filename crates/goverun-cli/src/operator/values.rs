@@ -15,7 +15,8 @@ use serde_json::{Value, json};
 use std::{fs, path::PathBuf};
 use url::Url;
 
-pub(super) const DOCS: &str = "https://github.com/RootCX/goverun/tree/main/deploy/onprem";
+pub(super) const DOCS: &str =
+    "https://github.com/RootCX/goverun/blob/v0.6.0/deploy/onprem/README.md";
 const BUNDLE: &str = "Supply public CA certificates only. Never put keys in Helm values.";
 
 pub(super) fn expand(path: &str) -> Result<PathBuf> {
