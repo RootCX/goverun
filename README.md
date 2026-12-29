@@ -8,6 +8,17 @@ Give every team the freedom to build with the tools they choose, while keeping y
 
 Enforce access policies across applications, data, and tools. Manage identities, delegate permissions, and audit who did what, when, and on whose behalf.
 
+## Features
+
+- **Any stack.** Bring existing apps or build new ones in any language.
+- **Access control.** Manage identities and permissions across all apps and agents.
+- **AI governance.** Agents inherit your limits. Require human approval for sensitive actions.
+- **Data security.** PostgreSQL enforces row and column permissions.
+- **Isolation.** Control which services each app can reach.
+- **Deployment control.** Teams build freely. IT approves what goes live.
+- **Audit logs.** Track who did what, when, and on whose behalf.
+- **Self-hosted.** Run on Docker Compose, Kubernetes or OpenShift.
+
 **Table of contents**
 
 [Getting started](#getting-started) · [New app](#start-with-a-new-app) · [Existing app](#start-with-an-existing-app) · [How it works](#how-it-works) · [Permissions and audit logs](#permissions-and-audit-logs) · [Examples](#examples) · [For teams](#for-teams)
