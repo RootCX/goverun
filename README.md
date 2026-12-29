@@ -76,13 +76,13 @@ Each app runs in its own container. When Core allows a request, it forwards the 
 
 ### Connect your ORM
 
-Keep your models and migrations. Define which rows and columns each user can read or change in `governance.json`. In the [SQLAlchemy example](./examples/orm-expenses/app.py), the app binds the request ticket to each transaction before the first query.
+In [Expenses](./examples/expenses/app.py), the app uses SQLAlchemy to bind the request ticket to each transaction before the first query.
 
 ```python
-ticket = self.headers["X-Goverun-Ticket"]
+ticket = request.headers["X-Goverun-Ticket"]
 with Session(engine) as db, db.begin():
     db.execute(text("SELECT pooled.bind(:ticket)"), {"ticket": ticket})
-    titles = db.scalars(select(Expense.title)).all()
+    rows = db.execute(select(Expense.description, Expense.amount)).all()
 ```
 
 There’s no `WHERE` clause. PostgreSQL enforces the policy on the table, so Léa and Paul can run the same query and each see only their own expenses.
@@ -116,18 +116,10 @@ When Paul refreshes the page, Goverun blocks his request. Run `goverun audit exp
 
 ## Examples
 
-Run `goverun init tasks` to create and deploy a Rust task list.
-
-| App | Stack | What to look for |
+| Example | Stack | What to look for |
 | --- | --- | --- |
-| [Task list](./examples/tasks) | Rust and PostgreSQL | Server rendering and private rows |
-| [Static task list](./examples/static) | HTML and a Rust API | The browser loads each user's tasks on the app's own domain |
-| [Next.js task list](./next/app) | Next.js and Postgres.js | Server Actions |
-| [Expenses](./examples/expenses) | Python and SQLAlchemy | Private rows and live permission changes |
-| [Existing expense schema](./examples/orm-expenses) | Python and SQLAlchemy | ORM migrations |
-| [Purchase requests](./examples/onprem-governance/apps/procurement/pooled.mjs) | Node.js and Prisma | Connection pooling |
-| [Support tickets](./examples/onprem-governance/apps/support/src/main/java/demo/Pooled.java) | Java and Hibernate | Transaction binding |
-| [Review agent](./examples/onprem-governance/apps/review-agent) | TypeScript and Python | Delegated tool calls |
+| [Expenses](./examples/expenses) | Python and SQLAlchemy | Employees see only their own receipts. You can change their permissions while the app runs. |
+| [Review Agent](./examples/onprem-governance/apps/review-agent) | TypeScript and Python | Goverun checks both the employee’s and the agent’s permissions before allowing a review. |
 
 ## For teams
 
