@@ -10,7 +10,7 @@ Enforce access policies across applications, data, and tools. Manage identities,
 
 **Table of contents**
 
-[Getting started](#getting-started) · [Deploy your app](#deploy-your-app) · [How it works](#how-it-works) · [Permissions and audit logs](#permissions-and-audit-logs) · [Examples](#examples) · [For teams](#for-teams)
+[Getting started](#getting-started) · [New app](#start-with-a-new-app) · [Existing app](#start-with-an-existing-app) · [How it works](#how-it-works) · [Permissions and audit logs](#permissions-and-audit-logs) · [Examples](#examples) · [For teams](#for-teams)
 
 ## Getting started
 
@@ -28,43 +28,42 @@ curl -fsSL https://goverun.com/install.sh | sh
 irm https://goverun.com/install.ps1 | iex
 ```
 
-Then start Goverun in the same terminal.
+Already have a Goverun server? [Connect to your organization](#connect-to-your-organization).
+
+To run Goverun locally, start Docker with Compose 2.33.1 or later. Keep ports `9100` and `9101` free. On Windows, use Docker Desktop in Linux container mode.
 
 ```sh
 goverun up
 ```
 
-| Destination | What happens next |
-| --- | --- |
-| [Docker Compose](#try-goverun-locally) | Run Goverun on this computer. Try a sample app or deploy your own. |
-| [Kubernetes](#install-for-your-team) | Choose a cluster and namespace, then review the installation. |
-| [OpenShift](#install-for-your-team) | Install Goverun on your OpenShift cluster. |
-
-Already have a Goverun server? [Connect to your organization](#connect-to-your-organization).
-
-### Try Goverun locally
-
-Start Docker Desktop or Docker Engine with Compose 2.33.1 or later. Keep ports `9100` and `9101` free. On Windows, use Docker Desktop in Linux container mode.
-
 Choose **Docker Compose**. Enter your organization name and email, then create a passkey in your browser.
 
-- **Try a demo app** opens [Expenses](./examples/expenses). Add a €42 train ticket. Follow the prompts to give a second user permission to submit a taxi receipt. Your train ticket stays private.
-- **Deploy my app** lets you [run your own project](#deploy-your-app) from a local folder.
-- **Finish setup** leaves Goverun running without deploying an app.
+## Start with a new app
 
-Run `goverun stop` to pause the server. Run `goverun up` again to continue with the same local organization.
+Start with [Expenses](./examples/expenses), a working expense tracker built with Python and PostgreSQL.
 
-## Deploy your app
+- To try it, choose **Try a demo app**.
+- To edit the code, choose **Finish setup** instead. Run `goverun example expenses` in your workspace to create an `expenses` folder and deploy the app locally.
 
-Your app needs a Dockerfile and must listen on `0.0.0.0:8080` inside the container. Run `goverun up`, choose **Docker Compose** and **Deploy my app**, then select your project folder. Goverun builds and opens your app after you confirm.
+Add a €42 train ticket, then follow the prompts to sign in as a second user in a private window. Give that user permission to submit a taxi receipt. Your train ticket stays private.
 
-### Optional setup with a coding agent
+## Start with an existing app
 
-Run `goverun skill install`, then open your project in a new session with your coding agent.
+Choose **Finish setup** to leave Goverun running. Install the Goverun skill for your coding agent.
 
-> Use the Goverun skill to connect my existing app.
+```sh
+goverun skill install
+```
 
-Review the changes and access rules before deploying.
+Open your project in a new session with your coding agent and paste this prompt.
+
+```text
+Use the Goverun skill to connect my existing app. Test it locally and show me who can read or change what.
+```
+
+Your agent prepares the Dockerfile, integrates Goverun sign-in and tests the app in a temporary environment. If you use PostgreSQL, the agent adapts your database code and proposes access rules based on your existing schema.
+
+Review the changes and access rules. Once the checks pass, run `goverun guide`, choose **Deploy my app** and select your project folder.
 
 ## How it works
 
@@ -74,26 +73,13 @@ Goverun sits between your users and the apps you deploy. Your app handles busine
 
 Each app runs in its own container. When Core allows a request, it forwards the user’s identity and a short-lived ticket. Revoking access blocks the next request.
 
-### Connect your ORM
-
-In [Expenses](./examples/expenses/app.py), the app uses SQLAlchemy to bind the request ticket to each transaction before the first query.
-
-```python
-ticket = request.headers["X-Goverun-Ticket"]
-with Session(engine) as db, db.begin():
-    db.execute(text("SELECT pooled.bind(:ticket)"), {"ticket": ticket})
-    rows = db.execute(select(Expense.description, Expense.amount)).all()
-```
-
-There’s no `WHERE` clause. PostgreSQL enforces the policy on the table, so Léa and Paul can run the same query and each see only their own expenses.
-
 ### Connect an assistant
 
 Employees can connect an MCP client and grant access to the operations you publish. When an agent acts on an employee’s behalf, both the employee and every agent in the chain must have permission. Delegation can only narrow access.
 
 ## Permissions and audit logs
 
-In the [Expenses demo](#try-goverun-locally), give the second user read access. Replace `paul@example.com` with their email.
+In the [Expenses demo](#start-with-a-new-app), give the second user read access. Replace `paul@example.com` with their email.
 
 ```sh
 goverun access expenses viewer paul@example.com
