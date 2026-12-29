@@ -37,11 +37,13 @@ $script = curl.exe -q -fsSL --proto '=https' --proto-redir '=https' https://gith
 
 The installer downloads the matching executable and checks the SHA-256 digest and version before replacing an existing binary. Run the same command to upgrade. To pin a version, use the commands on its release page. Only run an installer from a source you trust. To review it first, download the script and check its contents before running it.
 
-- On macOS and Linux the default destination is `$HOME/.local/bin`. If needed, add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile and open a new terminal.
+- On macOS and Linux, `goverun.com/install.sh` looks for `$HOME/.local/bin`, `$HOME/bin` and `/usr/local/bin` in that order. It uses the first one already on your `PATH`. Only the last location may require `sudo`. You can run `goverun up` in the same terminal. The installer leaves shell profiles alone.
+- Upgrades keep the active installation in its original directory. A `.goverun.sha256` file next to the executable lets the installer detect local changes and avoid replacing an unrelated binary.
+- The direct GitHub release script for macOS and Linux defaults to `$HOME/.local/bin`. For a custom location, set `GOVERUN_INSTALL_DIR` to an absolute directory already on your `PATH`.
 - On Windows, run the command in PowerShell 5.1 or later with `curl.exe` available. The destination is `%LOCALAPPDATA%\Goverun\bin`. The installer updates the user and current process paths. Set `GOVERUN_NO_MODIFY_PATH=1` to skip the persistent path change.
-- Set `GOVERUN_INSTALL_DIR` to an absolute directory to choose a different location. On Windows, use a local drive.
+- On Windows, set `GOVERUN_INSTALL_DIR` to an absolute path on a local drive to choose a different location.
 
-If you used the previous CLI, keep your private profile (`~/.goverun` or `GOVERUN_HOME`), project name (`GOVERUN_PROJECT`, default `goverun-local`) and local ports. The installer only replaces the executable. Check which copy your shell finds with `command -v goverun` on Unix or `Get-Command goverun` in PowerShell. Run `goverun --version` and confirm your existing organization and apps with `goverun whoami` and `goverun ps` once the server is running. If you have been using a source checkout, keep using its [source launcher](../crates/goverun-cli/README.md#working-from-source) for that Compose installation.
+If you used the previous CLI, keep your private profile (`~/.goverun` or `GOVERUN_HOME`), project name (`GOVERUN_PROJECT`, default `goverun-local`) and local ports. The installer leaves your profile and application data intact. Check which copy your shell finds with `command -v goverun` on Unix or `Get-Command goverun` in PowerShell. Run `goverun --version` and confirm your existing organization and apps with `goverun whoami` and `goverun ps` once the server is running. If you have been using a source checkout, keep using its [source launcher](../crates/goverun-cli/README.md#working-from-source) for that Compose installation.
 
 Run `goverun up` and choose where to run Goverun.
 
