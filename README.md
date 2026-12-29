@@ -45,7 +45,7 @@ $script = curl.exe -q -fsSL --proto '=https' --proto-redir '=https' https://gith
 
 </details>
 
-On macOS and Linux, add `$HOME/.local/bin` to the front of your `PATH` if needed. On Windows, the installer adds `%LOCALAPPDATA%\Goverun\bin` to your user path. [Install and upgrade details](./cli/README.md#install-or-upgrade).
+The `goverun.com` commands let you use `goverun` in the same terminal. On macOS and Linux, installing in `/usr/local/bin` may require an administrator password. [Install and upgrade details](./cli/README.md#install-or-upgrade).
 
 Run `goverun up` and choose where Goverun should run.
 
